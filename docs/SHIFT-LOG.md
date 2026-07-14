@@ -72,3 +72,11 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   unreadable-pdf paths, while all events fire. Full gate green throughout. *Scope deferred (noted in
   the last commit):* per-parser extraction lines + a redacted diagnostic-export (an R-PII-1/R-OBS-1
   follow-up). Next: red-team the logging.
+- **T3 — Red-team of the logging (4 lenses + adversarial verify): 8 raw, 1 confirmed LOW, fixed.**
+  No content-leak, INV-1, or correctness defect survived (the structural sink, the AST gate, the
+  contextvar resets, and `raiseExceptions=False` all held under attack). The one confirmed finding:
+  the C0 escaper missed the Unicode line-separators (U+0085/U+2028/U+2029) and bidi override (U+202E)
+  in the two attacker-influenced free-text fields (`route=` from `request.url.path`, `ext=` from an
+  upload filename) — a **log-forgery/anti-forensics** gap (a Unicode-aware `splitlines()`/editor could
+  be fooled), **not** a content leak. Fixed: those code points are now escaped, with a regression
+  test. **197 tests, all gates green. Logging: DONE + red-teamed.**
