@@ -52,32 +52,95 @@ async function prepare() {
   renderConfirm(await resp.json());
 }
 
+// The one human gate (INV-8): the recruiter reviews a NAMED rubric grouped by category and approves
+// it deliberately. Never auto-advances; "عدّل" returns to the form to change the criteria or files.
 function renderConfirm(rubric) {
   confirmEl.innerHTML = "";
+  rubricById = {};
+  for (const r of rubric.requirements) rubricById[r.id] = r.text; // labels for the evidence panel (S3)
+
   const head = document.createElement("p");
   head.className = "lbl";
   head.textContent = "راجِع المعايير قبل الاعتماد — القرار لك:";
   confirmEl.appendChild(head);
 
-  rubricById = {};
-  const list = document.createElement("ul");
-  list.className = "criteria";
-  for (const r of rubric.requirements) {
-    rubricById[r.id] = r.text; // so the evidence panel can label each requirement by its text
-    const item = document.createElement("li");
-    const bdi = document.createElement("bdi");
-    bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
-    item.appendChild(bdi);
-    list.appendChild(item);
-  }
-  confirmEl.appendChild(list);
+  const meta = document.createElement("p");
+  meta.className = "confirm-meta muted";
+  const nCvs = cvsEl.files ? cvsEl.files.length : 0;
+  // Scope + provenance, so the human approves a SPECIFIC, versioned rubric (INV-8), not a vague list.
+  meta.textContent =
+    rubric.requirements.length +
+    " معايير · " +
+    nCvs +
+    " سيرة مختارة · النسخة " +
+    rubric.version.slice(0, 8);
+  confirmEl.appendChild(meta);
 
+  // Mandatory criteria first; render a group only if it has members (typed-only today = all إلزامي).
+  const GROUPS = [
+    { key: "must_have", title: "إلزامي", must: true },
+    { key: "nice_to_have", title: "مفضّل", must: false },
+  ];
+  for (const g of GROUPS) {
+    const reqs = rubric.requirements.filter((r) => r.category === g.key);
+    if (reqs.length) confirmEl.appendChild(renderCriteriaGroup(g, reqs));
+  }
+
+  const trust = document.createElement("p");
+  trust.className = "confirm-trust";
+  trust.textContent = "لن يُرفض أحد تلقائيًا — القرار النهائي لك.";
+  confirmEl.appendChild(trust);
+
+  const actions = document.createElement("div");
+  actions.className = "confirm-actions";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "secondary";
+  edit.textContent = "عدّل";
+  edit.addEventListener("click", () => {
+    confirmEl.hidden = true; // back to the form to change criteria/files, then re-prepare
+  });
   const approve = document.createElement("button");
   approve.type = "button";
   approve.className = "primary";
   approve.textContent = "اعتمد المعايير وحلّل السِّيَر";
   approve.addEventListener("click", () => approveAndAnalyze(rubric.version));
-  confirmEl.appendChild(approve);
+  actions.appendChild(edit);
+  actions.appendChild(approve);
+  confirmEl.appendChild(actions);
+}
+
+function renderCriteriaGroup(group, reqs) {
+  const box = document.createElement("section");
+  box.className = "cat-group";
+  const h = document.createElement("p");
+  h.className = "cat-head";
+  const title = document.createElement("span");
+  title.textContent = group.title;
+  const count = document.createElement("span");
+  count.className = "band-count";
+  count.textContent = "(" + reqs.length + ")";
+  h.appendChild(title);
+  h.appendChild(count);
+  box.appendChild(h);
+
+  const list = document.createElement("ul");
+  list.className = "criteria";
+  for (const r of reqs) {
+    const li = document.createElement("li");
+    if (group.must) {
+      const badge = document.createElement("span");
+      badge.className = "must-badge";
+      badge.textContent = "إلزامي";
+      li.appendChild(badge);
+    }
+    const bdi = document.createElement("bdi");
+    bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
+    li.appendChild(bdi);
+    list.appendChild(li);
+  }
+  box.appendChild(list);
+  return box;
 }
 
 function readFiles(fileList) {

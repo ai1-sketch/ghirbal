@@ -47,9 +47,26 @@ textarea {
   background: #fff;
 }
 
+/* the confirm screen — the one human approval gate, criteria grouped by category (INV-8) */
+.confirm-meta { margin: 0 0 0.7rem; font-variant-numeric: tabular-nums; }
+.cat-group { margin-bottom: 0.7rem; }
+.cat-head { display: flex; align-items: baseline; gap: 0.5rem; font-weight: 700; margin: 0 0 0.4rem; }
+.must-badge {
+  font-size: 0.72rem; font-weight: 700; color: var(--gap); background: #f8e6e1;
+  padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap;
+}
+.confirm-trust { color: var(--go); font-weight: 600; margin: 0.7rem 0; }
+.confirm-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+button.secondary {
+  background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+  padding: 0.6rem 1.2rem; font: inherit; font-weight: 700; cursor: pointer;
+}
+button.secondary:hover { border-color: var(--accent); }
+
 /* the assembled criteria, shown for review before the human approves (INV-8) */
-.criteria { list-style: none; margin: 0.4rem 0 1rem; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.criteria { list-style: none; margin: 0.4rem 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
 .criteria li {
+  display: flex; align-items: center; gap: 0.5rem;
   border: 1px solid var(--line); border-radius: 10px; padding: 0.5rem 0.8rem; background: var(--bg);
 }
 
