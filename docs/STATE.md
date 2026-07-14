@@ -34,8 +34,10 @@ _Last updated: 2026-07-14_
 
 - **PDF adapter (ADR-0012):** `PdfDocumentParser` (pypdfium2 text-layer extraction, byte budget, fail-closed on scanned/corrupt PDFs) + `RegistryDocumentParser` (routes by extension) wired in composition. **Proved the extensibility seam: a new format was a new adapter + one registry entry + an ADR, ZERO core change** (import-linter confirmed the layers held). **56 tests, all gates green.**
 
+- **DOCX adapter:** `DocxDocumentParser` (python-docx; paragraph + table-cell text; fail-closed on empty/corrupt; text-boxes/headers a documented gap) registered in composition. **Input surface complete (text/md + PDF + DOCX)** — three parsers behind one port, three ADR-0011 proofs. **60 tests, all gates green.**
+
 ## In progress
-- First slice + a real PDF adapter done and committed. Next real adapters behind the existing ports: **DOCX** (python-docx) and the **real llama.cpp inference backend** (the big one — needs the GGUF model file + the founder's 3 validation gates).
+- Input formats complete. The one remaining substantial piece is the **real llama.cpp inference backend** (replaces `FakeInferenceBackend` behind the same port) — it is **founder-blocked**: it needs the GGUF model file and the 3 validation gates (Arabic bake-off, license, throughput) on the founder's hardware. Everything else is built, tested, and committed.
 
 ## Next (1–3 steps)
 1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).

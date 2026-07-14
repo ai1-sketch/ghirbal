@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
@@ -31,7 +32,10 @@ def build_application() -> Application:
 
     text_parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
     pdf_parser = PdfDocumentParser(max_bytes=settings.max_cv_bytes)
-    parser = RegistryDocumentParser({".txt": text_parser, ".md": text_parser, ".pdf": pdf_parser})
+    docx_parser = DocxDocumentParser(max_bytes=settings.max_cv_bytes)
+    parser = RegistryDocumentParser(
+        {".txt": text_parser, ".md": text_parser, ".pdf": pdf_parser, ".docx": docx_parser}
+    )
     backend = FakeInferenceBackend()  # a real llama.cpp backend replaces this later
     repo = SqliteScorecardRepository(settings.db_path)
 
