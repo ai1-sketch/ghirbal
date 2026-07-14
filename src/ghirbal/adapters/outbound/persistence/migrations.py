@@ -26,6 +26,16 @@ _MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX IF NOT EXISTS idx_scorecards_cv_id ON scorecards (cv_id);
     """,
+    # v2 — the rubrics table: server-side approval state keyed by content-hash version
+    # (ADR-0016). The requirements are a JSON payload; ``approved`` is the INV-8 gate.
+    """
+    CREATE TABLE IF NOT EXISTS rubrics (
+        version      TEXT PRIMARY KEY,
+        approved     INTEGER NOT NULL DEFAULT 0,
+        created_at   TEXT    NOT NULL,
+        payload_json TEXT    NOT NULL
+    );
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)

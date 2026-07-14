@@ -49,3 +49,11 @@ class InvalidBackendResponse(GhirbalError):
 
 class EmptyRubric(GhirbalError):
     """Rubric assembly had no requirements from any source — never score an empty rubric (INV-8)."""
+
+
+class RubricNotFound(GhirbalError):
+    """No stored rubric matches the requested version — cannot approve or score it (INV-8)."""
+
+
+class CorruptRubric(GhirbalError):
+    """A stored rubric payload could not be read — fail closed, not a crash (INV-9)."""
