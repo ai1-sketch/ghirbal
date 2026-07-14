@@ -22,17 +22,18 @@ import logging.handlers
 import sys
 import time
 import traceback
-from contextvars import ContextVar
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING
 
+# The correlation ids live in the application layer so adapters + the batch runner can set them
+# without a reverse-layer import; the sink (here, in bootstrap) only reads them (ADR-0020).
+from ghirbal.application.correlation import job_id_var, request_id_var
+
 if TYPE_CHECKING:
     from ghirbal.bootstrap.settings import Settings
 
-# Correlation ids stamped onto every record; default "-" so the format string always resolves.
-request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
-job_id_var: ContextVar[str] = ContextVar("job_id", default="-")
+__all__ = ["configure_logging", "job_id_var", "request_id_var"]
 
 _ALLOWED_ROOTS = frozenset({"ghirbal", "uvicorn"})
 _MAX_LINE = 2000  # a formatted line longer than this is truncated — no payload can be dumped

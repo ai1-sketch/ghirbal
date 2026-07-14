@@ -12,7 +12,10 @@ locally — no CDN (INV-1). Ports are injected; this adapter never imports boots
 
 from __future__ import annotations
 
+import logging
 import secrets
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +39,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     rubric_to_out,
     to_response,
 )
+from ghirbal.application.correlation import request_id_var
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
@@ -61,6 +65,7 @@ _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 _STATIC_DIR = Path(__file__).parent / "static"
 
 Handler = Callable[[Request], Awaitable[Response]]
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -81,18 +86,74 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
         if request.method in _MUTATING:
             origin = request.headers.get("origin")
             if origin is None or urlparse(origin).hostname not in host_set:
+                logger.warning(
+                    "event=guard_rejected method=%s route=%s status=403 reason=%s",
+                    request.method,
+                    request.url.path,
+                    "bad_origin",
+                )
                 return Response("request origin missing or not allowed", status_code=403)
             if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), csrf_token):
+                logger.warning(
+                    "event=guard_rejected method=%s route=%s status=403 reason=%s",
+                    request.method,
+                    request.url.path,
+                    "csrf",
+                )
                 return Response("missing or invalid CSRF token", status_code=403)
             # Reject an oversized body by its declared size before it is buffered + parsed, so a
             # huge payload isn't read into memory ahead of the per-field caps (R-SEC-2, red-team).
             declared = request.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+                logger.warning(
+                    "event=guard_rejected method=%s route=%s status=413 reason=%s",
+                    request.method,
+                    request.url.path,
+                    "oversized",
+                )
                 return Response("request body too large", status_code=413)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
+
+
+def _install_request_logging(api: FastAPI) -> None:
+    # Registered AFTER the guards so it is the OUTERMOST middleware (Starlette wraps last-added
+    # first): it observes the guards' early 403/413 and the final status, and mints the request_id
+    # that every downstream use-case/adapter log line carries (ADR-0020). Route = the path only,
+    # never the query string; a CV never rides in a URL.
+    @api.middleware("http")
+    async def request_logging(request: Request, call_next: Handler) -> Response:
+        token = request_id_var.set(uuid.uuid4().hex[:12])
+        started = time.perf_counter()
+        try:
+            try:
+                response = await call_next(request)
+            except Exception:
+                elapsed = round((time.perf_counter() - started) * 1000, 1)
+                logger.error(
+                    "event=request_failed method=%s route=%s status=500 duration_ms=%s",
+                    request.method,
+                    request.url.path,
+                    elapsed,
+                    exc_info=True,
+                )
+                raise
+            elapsed = round((time.perf_counter() - started) * 1000, 1)
+            response.headers["X-Request-Id"] = (
+                request_id_var.get()
+            )  # map a report back to log lines
+            logger.info(
+                "event=request_done method=%s route=%s status=%s duration_ms=%s",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed,
+            )
+            return response
+        finally:
+            request_id_var.reset(token)
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
@@ -219,6 +280,7 @@ def create_app(
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _install_guards(api, set(hosts), csrf_token)
+    _install_request_logging(api)  # after guards -> outermost -> sees the final status (ADR-0020)
     runner = BatchJobRunner(AnalysisPorts(parser, backend, repo))
     _register_routes(api, _Deps(parser, backend, repo, rubric_store, runner), csrf_token)
     return api
