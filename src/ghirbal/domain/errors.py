@@ -21,3 +21,15 @@ class InvalidEvidenceAnchor(GhirbalError):
 
 class RubricNotApproved(GhirbalError):
     """Scoring was attempted against a rubric a human has not approved (INV-8)."""
+
+
+class DuplicateRequirementIds(GhirbalError):
+    """A rubric contains repeated requirement ids — the approved set is ambiguous (INV-8)."""
+
+
+class ResourceLimitExceeded(GhirbalError):
+    """Input exceeded a published size/count budget (R-SEC-2)."""
+
+
+class CorruptScorecard(GhirbalError):
+    """A stored scorecard payload could not be read — fail closed, not a crash (INV-9)."""

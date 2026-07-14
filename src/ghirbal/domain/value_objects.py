@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import NewType
@@ -42,9 +43,10 @@ class RequirementResult:
     weight: float = 1.0
 
     def __post_init__(self) -> None:
-        # Make illegal states unrepresentable at the boundary (R-CODE-2).
-        if self.weight < 0:
-            raise ValueError(f"weight must be non-negative, got {self.weight}")
+        # Make illegal states unrepresentable at the boundary (R-CODE-2). A NaN
+        # weight would otherwise slip past a `< 0` check and poison coverage (INV-4).
+        if not math.isfinite(self.weight) or self.weight < 0:
+            raise ValueError(f"weight must be a finite, non-negative number, got {self.weight}")
 
 
 @dataclass(frozen=True)

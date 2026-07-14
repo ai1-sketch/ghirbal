@@ -18,6 +18,7 @@ ghirbal = "ghirbal.__main__:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-cov>=5",
     "ruff>=0.12",
     "pyright>=1.1",
     "import-linter>=2.1",
@@ -53,7 +54,17 @@ addopts = "-q"
 filterwarnings = [
     # Known third-party deprecation from Starlette's TestClient — not our code.
     "ignore:Using .httpx. with .starlette.testclient. is deprecated",
+    # White-box tests intentionally leave a SQLite connection open (GC closes it).
+    "ignore:unclosed database:ResourceWarning",
 ]
+
+[tool.coverage.run]
+source = ["ghirbal.domain", "ghirbal.application"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
 
 # --- Architecture contracts (enforced by `lint-imports`) ---
 [tool.importlinter]

@@ -23,6 +23,7 @@ class ScoredRequirement:
     requirement_id: str
     verdict: Verdict
     evidence_block_ids: tuple[BlockId, ...]  # validated anchors only (INV-3)
+    evidence_quotes: tuple[str, ...]  # the anchored block TEXTS — the applicant's claim (INV-3)
 
 
 @dataclass(frozen=True)

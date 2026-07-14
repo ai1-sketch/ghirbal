@@ -90,13 +90,26 @@ function render(card, reqById) {
     label.textContent = known ? known.text : s.requirement_id;
     head.append(label, chip(s.verdict));
 
-    const evidence = document.createElement("div");
-    evidence.className = "evidence";
-    evidence.textContent = s.evidence_block_ids.length
-      ? "الدليل: " + s.evidence_block_ids.join("، ") + " (ادّعاء المرشّح)"
-      : "لا دليل مربوط";
-
-    item.append(head, evidence);
+    item.appendChild(head);
+    if (s.evidence.length) {
+      const label = document.createElement("div");
+      label.className = "evidence-label";
+      label.textContent = "الدليل (ادّعاء المرشّح):";
+      item.appendChild(label);
+      for (const quote of s.evidence) {
+        const q = document.createElement("blockquote");
+        q.className = "quote";
+        const bdi = document.createElement("bdi");
+        bdi.textContent = quote; // textContent, never innerHTML — XSS-safe
+        q.appendChild(bdi);
+        item.appendChild(q);
+      }
+    } else {
+      const none = document.createElement("div");
+      none.className = "evidence";
+      none.textContent = "لا دليل مربوط";
+      item.appendChild(none);
+    }
     list.appendChild(item);
   }
   resultEl.appendChild(list);

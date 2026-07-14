@@ -18,8 +18,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from ghirbal.adapters.outbound.persistence.migrations import SCHEMA_VERSION, apply_migrations
-from ghirbal.adapters.outbound.persistence.serde import scorecard_from_dict, scorecard_to_dict
+from ghirbal.adapters.outbound.persistence.migrations import apply_migrations
+from ghirbal.adapters.outbound.persistence.serde import (
+    SERDE_SCHEMA_VERSION,
+    scorecard_from_dict,
+    scorecard_to_dict,
+)
 from ghirbal.domain.scorecard import Scorecard
 
 _INSERT = (
@@ -49,7 +53,7 @@ class SqliteScorecardRepository:
                     scorecard_id,
                     scorecard.cv_id,
                     created_at,
-                    SCHEMA_VERSION,
+                    int(SERDE_SCHEMA_VERSION),  # payload schema version, not the DB migration count
                     int(scorecard.needs_review),
                     scorecard.coverage.percent,
                     payload,

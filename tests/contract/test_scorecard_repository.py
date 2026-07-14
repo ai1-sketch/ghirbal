@@ -9,6 +9,7 @@ import pytest
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.application.ports.repository import ScorecardRepository
+from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
 
@@ -17,8 +18,8 @@ def _sample() -> Scorecard:
     return Scorecard(
         cv_id="cv1",
         scored=(
-            ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),)),
-            ScoredRequirement("r2", Verdict.UNASSESSABLE, ()),
+            ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("Python for 6 years",)),
+            ScoredRequirement("r2", Verdict.UNASSESSABLE, (), ()),
         ),
         coverage=Coverage(percent=50.0, assessed=1, unassessable=1, must_have_gap=False),
         provenance=Provenance("fake", "0" * 64, "v1", "1", "1"),
@@ -47,3 +48,14 @@ def test_saves_are_independent_ids(repo: ScorecardRepository) -> None:
     id_a = repo.save(_sample())
     id_b = repo.save(_sample())
     assert id_a != id_b  # append-only: each save is a new row
+
+
+def test_corrupt_payload_fails_closed(tmp_path: Path) -> None:
+    repo = SqliteScorecardRepository(tmp_path / "corrupt.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute(  # white-box: corrupt the stored row on purpose
+        'UPDATE scorecards SET payload_json = \'{"cv_id": "x"}\' WHERE id = ?', (scorecard_id,)
+    )
+    repo._conn.commit()
+    with pytest.raises(CorruptScorecard):
+        repo.get(scorecard_id)  # a corrupt row is a typed error, never a raw 500 (INV-9)

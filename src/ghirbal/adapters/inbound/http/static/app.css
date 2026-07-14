@@ -76,6 +76,12 @@ button.ghost {
 .scored-head { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; }
 .req-label { font-weight: 700; }
 .evidence { color: var(--muted); font-size: 0.9rem; margin-top: 0.35rem; }
+.evidence-label { color: var(--muted); font-size: 0.82rem; margin-top: 0.5rem; }
+.quote {
+  margin: 0.35rem 0 0; padding: 0.4rem 0.7rem; background: var(--bg);
+  border-inline-start: 3px solid var(--line); border-radius: 8px;
+  font-size: 0.9rem; color: var(--ink);
+}
 
 .chip { font-size: 0.82rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 999px; white-space: nowrap; }
 .v-supported { color: var(--go); background: #e4f2ea; }

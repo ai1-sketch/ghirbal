@@ -19,4 +19,4 @@ jobs:
       - run: uv run python scripts/check_file_length.py   # CON-SIZE
       - run: uv run python scripts/check_no_score_prompts.py  # INV-2
       - run: uv run lint-imports                          # R-ARCH-1
-      - run: uv run pytest                                # includes the offline guard (INV-1)
+      - run: uv run pytest --cov                          # offline guard (INV-1) + coverage gate (R-TEST-4)

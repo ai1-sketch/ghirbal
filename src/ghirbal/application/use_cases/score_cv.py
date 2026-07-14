@@ -66,15 +66,20 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
 
 
 def _resolve(
-    judgment: _Judgment | None, known_ids: set[BlockId]
-) -> tuple[Verdict, tuple[BlockId, ...]]:
-    """Validate evidence anchors (INV-3): a positive verdict needs a real block."""
+    judgment: _Judgment | None, blocks_by_id: dict[BlockId, str]
+) -> tuple[Verdict, tuple[BlockId, ...], tuple[str, ...]]:
+    """Validate evidence anchors and resolve them to their block TEXT (INV-3).
+
+    A positive verdict needs a real anchor; the anchored text is carried so the
+    scorecard can show the applicant's actual claim, not an opaque id.
+    """
     if judgment is None:
-        return Verdict.UNASSESSABLE, ()
-    valid = tuple(b for b in judgment.support_block_ids if b in known_ids)
+        return Verdict.UNASSESSABLE, (), ()
+    valid = tuple(b for b in judgment.support_block_ids if b in blocks_by_id)
     if judgment.verdict in (Verdict.SUPPORTED, Verdict.PARTIAL) and not valid:
-        return Verdict.UNASSESSABLE, ()
-    return judgment.verdict, valid
+        return Verdict.UNASSESSABLE, (), ()
+    quotes = tuple(blocks_by_id[b] for b in valid)
+    return judgment.verdict, valid, quotes
 
 
 def _build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
@@ -94,15 +99,15 @@ def score_cv(
     if not rubric.approved:
         raise RubricNotApproved(rubric.version)
 
-    known_ids = {b.id for b in blocks}
+    blocks_by_id = {b.id: b.text for b in blocks}
     result = backend.infer(InferenceRequest(prompt=_build_prompt(rubric, blocks), seed=0))
     judgments = _parse_judgments(result.text)
 
     scored: list[ScoredRequirement] = []
     coverage_inputs: list[RequirementResult] = []
     for req in rubric.requirements:
-        verdict, anchors = _resolve(judgments.get(req.id), known_ids)
-        scored.append(ScoredRequirement(req.id, verdict, anchors))
+        verdict, anchors, quotes = _resolve(judgments.get(req.id), blocks_by_id)
+        scored.append(ScoredRequirement(req.id, verdict, anchors, quotes))
         coverage_inputs.append(RequirementResult(req.id, req.category, verdict, req.weight))
 
     coverage = compute_coverage(coverage_inputs)

@@ -49,6 +49,11 @@ def test_negative_weight_is_rejected() -> None:
         RequirementResult("r", RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, -1.0)
 
 
+def test_nan_weight_is_rejected() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        RequirementResult("r", RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, float("nan"))
+
+
 def test_missing_must_have_is_flagged_not_rejected() -> None:
     cov = compute_coverage([_req(Verdict.UNSUPPORTED, RequirementCategory.MUST_HAVE)])
     assert cov.must_have_gap is True  # flagged for review, never auto-rejected (INV-5)

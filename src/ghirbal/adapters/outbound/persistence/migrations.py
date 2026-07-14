@@ -1,18 +1,21 @@
-"""Forward-only, numbered SQLite migrations (R-DATA-1).
+"""Forward-only, numbered, checksummed SQLite migrations (R-DATA-1).
 
-The database refuses to open under a build older than its schema, and migrations
-are append-only — a released migration is never edited.
+Statements are idempotent (``IF NOT EXISTS``) so a concurrent or repeated open is
+safe; ``schema_meta`` is a single row; the database refuses to open under a build
+older than its schema; and a released migration is never edited — an edit is
+detected as a checksum mismatch on open.
 """
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 
 _MIGRATIONS: tuple[str, ...] = (
     # v1 — the scorecards table (append-only; the full card is a schema-versioned
     # JSON payload, with key columns promoted for querying).
     """
-    CREATE TABLE scorecards (
+    CREATE TABLE IF NOT EXISTS scorecards (
         id               TEXT PRIMARY KEY,
         cv_id            TEXT    NOT NULL,
         created_at       TEXT    NOT NULL,
@@ -21,26 +24,47 @@ _MIGRATIONS: tuple[str, ...] = (
         coverage_percent REAL,
         payload_json     TEXT    NOT NULL
     );
-    CREATE INDEX idx_scorecards_cv_id ON scorecards (cv_id);
+    CREATE INDEX IF NOT EXISTS idx_scorecards_cv_id ON scorecards (cv_id);
     """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 
+def _checksum(sql: str) -> str:
+    return hashlib.sha256(sql.encode("utf-8")).hexdigest()
+
+
 def apply_migrations(conn: sqlite3.Connection) -> None:
-    conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)")
-    row = conn.execute("SELECT version FROM schema_meta").fetchone()
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_meta ("
+        "  id INTEGER PRIMARY KEY CHECK (id = 0),"
+        "  version INTEGER NOT NULL,"
+        "  checksums TEXT NOT NULL DEFAULT ''"
+        ")"
+    )
+    row = conn.execute("SELECT version, checksums FROM schema_meta WHERE id = 0").fetchone()
     current = int(row[0]) if row else 0
+    applied: list[str] = str(row[1]).split("\n") if row and row[1] else []
+
     if current > SCHEMA_VERSION:
         raise RuntimeError(
             f"database schema v{current} is newer than this build "
             f"(v{SCHEMA_VERSION}); refusing to open"
         )
+    for index in range(min(current, len(applied))):
+        if applied[index] != _checksum(_MIGRATIONS[index]):
+            raise RuntimeError(
+                f"migration v{index + 1} checksum mismatch — DB built by another version"
+            )
+
     for index in range(current, SCHEMA_VERSION):
         conn.executescript(_MIGRATIONS[index])
-    if row is None:
-        conn.execute("INSERT INTO schema_meta (version) VALUES (?)", (SCHEMA_VERSION,))
-    else:
-        conn.execute("UPDATE schema_meta SET version = ?", (SCHEMA_VERSION,))
+
+    checksums = "\n".join(_checksum(migration) for migration in _MIGRATIONS)
+    conn.execute(
+        "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET version = excluded.version, checksums = excluded.checksums",
+        (SCHEMA_VERSION, checksums),
+    )
     conn.commit()

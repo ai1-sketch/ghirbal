@@ -50,6 +50,10 @@ def test_happy_path_full_coverage() -> None:
     assert card.coverage.percent == 100.0
     assert card.needs_review is False
     assert card.provenance.model_id == "fake"
+    r1 = next(s for s in card.scored if s.requirement_id == "r1")
+    assert r1.evidence_quotes == (
+        "Python for 6 years",
+    )  # the actual claim text, not the id (INV-3)
 
 
 def test_positive_verdict_without_valid_anchor_is_downgraded() -> None:

@@ -1,28 +1,32 @@
 """HTTP request/response models and the mapping to/from the domain (R-ARCH-6).
 
 The API shape is versioned independently of the domain; nothing here leaks into
-the core.
+the core. Inputs are bounded at the edge (R-SEC-2).
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import RequirementCategory, Verdict
 
+# CV text budget (R-SEC-2). The parser also enforces a byte budget as defense-in-depth.
+MAX_CONTENT_CHARS = 200_000
+MAX_REQUIREMENTS = 100
+
 
 class RequirementIn(BaseModel):
-    id: str
-    text: str
+    id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=2000)
     category: RequirementCategory
-    weight: float = 1.0
+    weight: float = Field(default=1.0, ge=0, allow_inf_nan=False)
 
 
 class RubricIn(BaseModel):
-    requirements: list[RequirementIn]
-    version: str
+    requirements: list[RequirementIn] = Field(max_length=MAX_REQUIREMENTS)
+    version: str = Field(min_length=1, max_length=64)
     approved: bool = False
 
     def to_domain(self) -> Rubric:
@@ -36,16 +40,16 @@ class RubricIn(BaseModel):
 
 
 class AnalyzeRequest(BaseModel):
-    cv_id: str
-    filename: str
-    content: str
+    cv_id: str = Field(min_length=1, max_length=128)
+    filename: str = Field(min_length=1, max_length=256)
+    content: str = Field(max_length=MAX_CONTENT_CHARS)
     rubric: RubricIn
 
 
 class ScoredRequirementOut(BaseModel):
     requirement_id: str
     verdict: Verdict
-    evidence_block_ids: list[str]
+    evidence: list[str]  # the anchored block TEXT — the applicant's claim (INV-3)
 
 
 class CoverageOut(BaseModel):
@@ -94,7 +98,7 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
             ScoredRequirementOut(
                 requirement_id=s.requirement_id,
                 verdict=s.verdict,
-                evidence_block_ids=[str(b) for b in s.evidence_block_ids],
+                evidence=list(s.evidence_quotes),
             )
             for s in card.scored
         ],

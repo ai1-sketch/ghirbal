@@ -1,20 +1,28 @@
 """A dependency-free parser for plain-text / Markdown CVs (a DocumentParser adapter).
 
 The first real parser behind the port. PDF/DOCX adapters are added as siblings.
-Input is treated as hostile (INV-9): only known extensions, strict UTF-8 decode,
-and a fail-closed error when nothing usable is extracted (INV-4).
+Input is treated as hostile (INV-9): a byte budget (R-SEC-2), only known extensions,
+strict UTF-8 decode, and a fail-closed error when nothing usable is extracted (INV-4).
 """
 
 from __future__ import annotations
 
 from ghirbal.domain.cv import Block, segment_blocks
-from ghirbal.domain.errors import ExtractionError, UnsupportedFormat
+from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 _SUPPORTED = (".txt", ".md")
+_DEFAULT_MAX_BYTES = 2_000_000
 
 
 class TextDocumentParser:
+    def __init__(self, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
+        self._max_bytes = max_bytes
+
     def parse(self, data: bytes, filename: str) -> tuple[Block, ...]:
+        if len(data) > self._max_bytes:
+            raise ResourceLimitExceeded(
+                f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
+            )
         if not filename.lower().endswith(_SUPPORTED):
             raise UnsupportedFormat(filename)
         try:

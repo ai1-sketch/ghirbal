@@ -1,14 +1,20 @@
 """Map a Scorecard to/from its stored JSON shape (adapter-layer concern).
 
-Untrusted-at-read: the stored payload is parsed defensively at the boundary.
+The stored payload is treated as untrusted at read time (INV-9): a malformed row
+raises a typed ``CorruptScorecard`` rather than crashing the request.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, cast
 
+from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
+
+# Version of THIS payload shape (distinct from the DB migration version).
+SERDE_SCHEMA_VERSION = "1"
 
 
 def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
@@ -33,6 +39,7 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
                 "requirement_id": s.requirement_id,
                 "verdict": s.verdict.value,
                 "evidence_block_ids": list(s.evidence_block_ids),
+                "evidence_quotes": list(s.evidence_quotes),
             }
             for s in card.scored
         ],
@@ -40,18 +47,18 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
 
 
 def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
-    cov: Any = data["coverage"]
-    prov: Any = data["provenance"]
-    scored = tuple(
-        ScoredRequirement(
-            requirement_id=str(item["requirement_id"]),
-            verdict=Verdict(str(item["verdict"])),
-            evidence_block_ids=tuple(BlockId(str(b)) for b in item["evidence_block_ids"]),
-        )
-        for item in data["scored"]
-    )
+    try:
+        return _parse(data)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise CorruptScorecard(str(exc) or "malformed scorecard payload") from exc
+
+
+def _parse(data: dict[str, Any]) -> Scorecard:
+    cov = cast(dict[str, Any], data["coverage"])
+    prov = cast(dict[str, Any], data["provenance"])
+    scored = tuple(_parse_scored(cast(dict[str, Any], s)) for s in cast(list[Any], data["scored"]))
     coverage = Coverage(
-        percent=cov["percent"],
+        percent=_parse_percent(cov["percent"]),
         assessed=int(cov["assessed"]),
         unassessable=int(cov["unassessable"]),
         must_have_gap=bool(cov["must_have_gap"]),
@@ -64,3 +71,22 @@ def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
         schema_version=str(prov["schema_version"]),
     )
     return Scorecard(str(data["cv_id"]), scored, coverage, provenance, bool(data["needs_review"]))
+
+
+def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
+    return ScoredRequirement(
+        requirement_id=str(item["requirement_id"]),
+        verdict=Verdict(str(item["verdict"])),
+        evidence_block_ids=tuple(
+            BlockId(str(b)) for b in cast(list[Any], item.get("evidence_block_ids", []))
+        ),
+        evidence_quotes=tuple(str(q) for q in cast(list[Any], item.get("evidence_quotes", []))),
+    )
+
+
+def _parse_percent(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and math.isfinite(raw):
+        return float(raw)
+    raise TypeError(f"bad coverage.percent: {raw!r}")

@@ -14,6 +14,7 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+_BROWSER_HOSTS = ["localhost", "127.0.0.1"]  # single source for Host/Origin allow-listing
 
 
 def _default_data_dir() -> Path:
@@ -27,6 +28,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8756
     data_dir: Path = _default_data_dir()
+    max_cv_bytes: int = 2_000_000  # CV upload budget (R-SEC-2)
 
     @field_validator("host")
     @classmethod
@@ -38,6 +40,10 @@ class Settings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return self.data_dir / "ghirbal.db"
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        return list(_BROWSER_HOSTS)
 
 
 def load_settings() -> Settings:

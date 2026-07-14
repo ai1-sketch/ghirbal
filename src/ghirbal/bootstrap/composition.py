@@ -27,9 +27,9 @@ def build_application() -> Application:
     settings = load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
-    parser = TextDocumentParser()
+    parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
     backend = FakeInferenceBackend()  # a real llama.cpp backend replaces this later
     repo = SqliteScorecardRepository(settings.db_path)
 
-    api = create_app(parser, backend, repo)
+    api = create_app(parser, backend, repo, allowed_hosts=settings.allowed_hosts)
     return Application(settings=settings, api=api)

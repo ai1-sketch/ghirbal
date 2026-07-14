@@ -30,8 +30,10 @@ _Last updated: 2026-07-14_
 - **Bug found by RUNNING the real app (not unit tests):** `SqliteScorecardRepository` was used across uvicorn's worker threads → 500. Fixed (`check_same_thread=False` + a serializing lock, R-DATA-3) and locked with a real-SQLite-through-API regression test.
 - **Live-verified:** the wired server boots (uvicorn); `/health`, `/`, `/static/*`, and `POST /analyze` all work end-to-end (fail-closed visible when the model returns nothing); the UI renders in the browser. **39 tests, all gates green.**
 
+- **Red-team gate on the full slice (3 lenses):** 16 findings; **14 fixed, 2 consciously deferred.** Headline: evidence is now the persisted + rendered **claim TEXT**, not opaque block ids (INV-3 actually delivered). Also: reject duplicate requirement ids (INV-8) and negative/NaN weights (INV-4); defensive scorecard read → typed `CorruptScorecard` not a 500 (INV-9); idempotent/checksummed/single-row migrations (R-DATA-1); Origin check + settings-sourced TrustedHost (R-SEC-1); CV size budget + zero-width/bidi stripping (R-SEC-2/INV-7); a CI branch-coverage gate at 96% (R-TEST-4). **49 tests, all gates green.**
+
 ## In progress
-- **First vertical slice COMPLETE end-to-end, live-verified, and committed.** Next: red-team the whole slice, then swap in real adapters.
+- **First vertical slice COMPLETE, red-teamed, hardened, and committed.** Next: swap in real adapters (PDF/DOCX/llama.cpp) behind the existing ports.
 
 ## Next (1–3 steps)
 1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).
