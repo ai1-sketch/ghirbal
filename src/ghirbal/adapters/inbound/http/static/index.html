@@ -20,18 +20,14 @@
 
 قاد فريقًا من خمسة مهندسين على مدى سنتين.</textarea>
 
-      <label class="lbl">المتطلبات</label>
-      <div id="reqs"></div>
-      <button id="add" type="button" class="ghost">+ إضافة متطلب</button>
+      <label class="lbl" for="musts">المتطلبات الإلزامية (متطلب في كل سطر)</label>
+      <textarea id="musts" rows="5">خبرة في Python
+قيادة فريق</textarea>
 
-      <label class="approve">
-        <input type="checkbox" id="approved" checked />
-        اعتمدتُ هذه المعايير للمراجعة (مطلوب قبل التحليل)
-      </label>
-
-      <button id="analyze" type="button" class="primary">حلّل</button>
+      <button id="prepare" type="button" class="primary">حضّر المعايير</button>
     </section>
 
+    <section id="confirm" class="panel" hidden></section>
     <section id="result" class="result" hidden></section>
   </main>
 

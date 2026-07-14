@@ -1,7 +1,6 @@
 "use strict";
 
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
-const CATEGORIES = [["must_have", "إلزامي"], ["nice_to_have", "مفضّل"]];
 const VERDICT_LABELS = {
   supported: "متحقّق",
   partial: "جزئي",
@@ -10,52 +9,18 @@ const VERDICT_LABELS = {
   unassessable: "غير قابل للتقييم",
 };
 
-const reqsEl = document.getElementById("reqs");
+const cvEl = document.getElementById("cv");
+const mustsEl = document.getElementById("musts");
+const confirmEl = document.getElementById("confirm");
 const resultEl = document.getElementById("result");
-let reqCount = 0;
 
-function addReq(text) {
-  reqCount += 1;
-  const id = "r" + reqCount;
-  const row = document.createElement("div");
-  row.className = "req-row";
-  row.dataset.id = id;
-
-  const input = document.createElement("input");
-  input.type = "text";
-  input.className = "req-text";
-  input.placeholder = "نص المتطلب (مثلاً: خبرة 5 سنوات Python)";
-  input.value = text || "";
-
-  const select = document.createElement("select");
-  select.className = "req-cat";
-  for (const [value, label] of CATEGORIES) {
-    const opt = document.createElement("option");
-    opt.value = value;
-    opt.textContent = label;
-    select.appendChild(opt);
+async function postJson(url, body) {
+  const opts = { method: "POST", headers: { "X-CSRF-Token": CSRF_TOKEN } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
   }
-
-  const del = document.createElement("button");
-  del.type = "button";
-  del.className = "req-del";
-  del.textContent = "×";
-  del.addEventListener("click", () => row.remove());
-
-  row.append(input, select, del);
-  reqsEl.appendChild(row);
-}
-
-function collectRequirements() {
-  const rows = Array.from(reqsEl.querySelectorAll(".req-row"));
-  return rows
-    .map((row) => ({
-      id: row.dataset.id,
-      text: row.querySelector(".req-text").value.trim(),
-      category: row.querySelector(".req-cat").value,
-      weight: 1.0,
-    }))
-    .filter((r) => r.text.length > 0);
+  return fetch(url, opts);
 }
 
 function chip(verdict) {
@@ -63,6 +28,77 @@ function chip(verdict) {
   span.className = "chip v-" + verdict;
   span.textContent = VERDICT_LABELS[verdict] || verdict;
   return span;
+}
+
+// Step 1: assemble the criteria on the server (stored PENDING) and show them for review.
+async function prepare() {
+  confirmEl.hidden = true;
+  resultEl.hidden = true;
+  const resp = await postJson("/rubric", { must_have_text: mustsEl.value });
+  confirmEl.hidden = false;
+  if (resp.status === 422) {
+    confirmEl.innerHTML = "<p class='review'>أضِف متطلبًا إلزاميًا واحدًا على الأقل.</p>";
+    return;
+  }
+  if (!resp.ok) {
+    confirmEl.innerHTML = "<p class='review'>تعذّر تحضير المعايير.</p>";
+    return;
+  }
+  renderConfirm(await resp.json());
+}
+
+function renderConfirm(rubric) {
+  confirmEl.innerHTML = "";
+  const head = document.createElement("p");
+  head.className = "lbl";
+  head.textContent = "راجِع المعايير قبل الاعتماد — القرار لك:";
+  confirmEl.appendChild(head);
+
+  const list = document.createElement("ul");
+  list.className = "criteria";
+  for (const r of rubric.requirements) {
+    const item = document.createElement("li");
+    const bdi = document.createElement("bdi");
+    bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
+    item.appendChild(bdi);
+    list.appendChild(item);
+  }
+  confirmEl.appendChild(list);
+
+  const reqById = Object.fromEntries(rubric.requirements.map((r) => [r.id, r]));
+  const approve = document.createElement("button");
+  approve.type = "button";
+  approve.className = "primary";
+  approve.textContent = "اعتمد المعايير وحلّل";
+  approve.addEventListener("click", () => approveAndAnalyze(rubric.version, reqById));
+  confirmEl.appendChild(approve);
+}
+
+// Step 2: the human approves (the INV-8 gate) and the CV is scored against the approved version.
+async function approveAndAnalyze(version, reqById) {
+  resultEl.hidden = false;
+  resultEl.innerHTML = "<p class='muted'>يقرأ السيرة…</p>";
+  try {
+    const approved = await postJson("/rubric/" + version + "/approve");
+    if (!approved.ok) {
+      resultEl.innerHTML = "<p class='review'>تعذّر الاعتماد.</p>";
+      return;
+    }
+    const body = {
+      cv_id: "cv-" + Date.now(),
+      filename: "cv.txt",
+      content: cvEl.value,
+      rubric_version: version,
+    };
+    const resp = await postJson("/analyze", body);
+    if (!resp.ok) {
+      resultEl.innerHTML = "<p class='review'>تعذّر التحليل.</p>";
+      return;
+    }
+    render(await resp.json(), reqById);
+  } catch (err) {
+    resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
+  }
 }
 
 function render(card, reqById) {
@@ -93,10 +129,10 @@ function render(card, reqById) {
 
     item.appendChild(head);
     if (s.evidence.length) {
-      const label = document.createElement("div");
-      label.className = "evidence-label";
-      label.textContent = "الدليل (ادّعاء المرشّح):";
-      item.appendChild(label);
+      const evLabel = document.createElement("div");
+      evLabel.className = "evidence-label";
+      evLabel.textContent = "الدليل (ادّعاء المرشّح):";
+      item.appendChild(evLabel);
       for (const quote of s.evidence) {
         const q = document.createElement("blockquote");
         q.className = "quote";
@@ -131,44 +167,4 @@ function render(card, reqById) {
   resultEl.appendChild(coverage);
 }
 
-async function analyze() {
-  const requirements = collectRequirements();
-  const body = {
-    cv_id: "cv-" + Date.now(),
-    filename: "cv.txt",
-    content: document.getElementById("cv").value,
-    rubric: {
-      requirements: requirements,
-      version: "v1",
-      approved: document.getElementById("approved").checked,
-    },
-  };
-
-  resultEl.hidden = false;
-  resultEl.innerHTML = "<p class='muted'>يقرأ السيرة…</p>";
-
-  try {
-    const response = await fetch("/analyze", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
-      body: JSON.stringify(body),
-    });
-    if (response.status === 422) {
-      resultEl.innerHTML = "<p class='review'>يجب اعتماد المعايير أولًا.</p>";
-      return;
-    }
-    if (!response.ok) {
-      resultEl.innerHTML = "<p class='review'>تعذّر التحليل.</p>";
-      return;
-    }
-    const card = await response.json();
-    const reqById = Object.fromEntries(requirements.map((r) => [r.id, r]));
-    render(card, reqById);
-  } catch (err) {
-    resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
-  }
-}
-
-document.getElementById("add").addEventListener("click", () => addReq(""));
-document.getElementById("analyze").addEventListener("click", analyze);
-addReq("خبرة في Python");
+document.getElementById("prepare").addEventListener("click", prepare);
