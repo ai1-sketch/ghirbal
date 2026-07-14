@@ -87,6 +87,6 @@ def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
 def _parse_percent(raw: Any) -> float | None:
     if raw is None:
         return None
-    if isinstance(raw, (int, float)) and math.isfinite(raw):
+    if isinstance(raw, int | float) and math.isfinite(raw):
         return float(raw)
     raise TypeError(f"bad coverage.percent: {raw!r}")
