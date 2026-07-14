@@ -7,6 +7,18 @@ const cvsEl = document.getElementById("cvs");
 const confirmEl = document.getElementById("confirm");
 const resultEl = document.getElementById("result");
 
+// The approved criteria, id -> human text, so the evidence panel labels each requirement (not "R1").
+// Populated from the rubric the human just approved; scoring is against that same version.
+let rubricById = {};
+
+const VERDICT_AR = {
+  supported: "مؤيَّد",
+  partial: "جزئي",
+  unsupported: "غير مؤيَّد",
+  contradicted: "متعارض",
+  unassessable: "غير قابل للتقييم",
+};
+
 async function postJson(url, body) {
   const opts = { method: "POST", headers: { "X-CSRF-Token": CSRF_TOKEN } };
   if (body !== undefined) {
@@ -47,9 +59,11 @@ function renderConfirm(rubric) {
   head.textContent = "راجِع المعايير قبل الاعتماد — القرار لك:";
   confirmEl.appendChild(head);
 
+  rubricById = {};
   const list = document.createElement("ul");
   list.className = "criteria";
   for (const r of rubric.requirements) {
+    rubricById[r.id] = r.text; // so the evidence panel can label each requirement by its text
     const item = document.createElement("li");
     const bdi = document.createElement("bdi");
     bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
@@ -176,6 +190,8 @@ function renderBand(section, rows) {
 }
 
 function candidateRow(item) {
+  const wrap = document.createElement("div");
+  wrap.className = "cv-item";
   const row = document.createElement("div");
   row.className = "cv-row";
   const name = document.createElement("span");
@@ -184,17 +200,90 @@ function candidateRow(item) {
   bdi.textContent = item.filename; // textContent, never innerHTML — XSS-safe
   name.appendChild(bdi);
   row.appendChild(name);
-  if (item.error) {
+  wrap.appendChild(row);
+
+  if (item.error || !item.scorecard_id) {
     row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
-    return row;
+    return wrap;
   }
+
   const pct = document.createElement("span");
   pct.className = "cv-pct";
   const p = item.summary ? item.summary.percent : null;
   // "—" only for a null percent (fail-closed); a real 0% stays "0%" — never coalesce either way (INV-4).
   pct.textContent = p === null || p === undefined ? "—" : p + "%";
   row.appendChild(pct);
-  return row;
+
+  // Evidence-first: the row expands to the per-requirement verdicts + the applicant's own quotes.
+  // Fetched lazily on first open — one request per row a human actually reads, never N+1 (ADR-0017).
+  const caret = document.createElement("span");
+  caret.className = "caret";
+  caret.textContent = "▸";
+  row.appendChild(caret);
+  row.classList.add("expandable");
+  const detail = document.createElement("div");
+  detail.className = "cv-detail";
+  detail.hidden = true;
+  wrap.appendChild(detail);
+  row.addEventListener("click", () => toggleDetail(item, row, detail, caret));
+  return wrap;
+}
+
+async function toggleDetail(item, row, detail, caret) {
+  const opening = detail.hidden;
+  detail.hidden = !opening;
+  row.classList.toggle("open", opening);
+  caret.textContent = opening ? "▾" : "▸";
+  if (opening && !detail.dataset.loaded) await loadEvidence(item, detail);
+}
+
+async function loadEvidence(item, detail) {
+  detail.dataset.loaded = "1"; // set before the await so a fast double-click can't double-fetch
+  detail.textContent = "يقرأ الأدلّة…";
+  try {
+    const resp = await fetch("/scorecard/" + item.scorecard_id);
+    if (!resp.ok) throw new Error("scorecard unreadable");
+    const card = await resp.json();
+    detail.textContent = "";
+    detail.appendChild(renderEvidence(card));
+  } catch {
+    // one unreadable scorecard affects only THIS row's panel — the roster is untouched (INV-5)
+    detail.dataset.loaded = ""; // allow a retry on the next open
+    detail.textContent = "";
+    const err = document.createElement("p");
+    err.className = "review";
+    err.textContent = "تعذّرت قراءة الأدلّة.";
+    detail.appendChild(err);
+  }
+}
+
+function renderEvidence(card) {
+  const list = document.createElement("div");
+  list.className = "scored";
+  for (const s of card.scored) {
+    const box = document.createElement("div");
+    box.className = "scored-item";
+    const head = document.createElement("div");
+    head.className = "scored-head";
+    const label = document.createElement("span");
+    label.className = "req-label";
+    const lbdi = document.createElement("bdi");
+    lbdi.textContent = rubricById[s.requirement_id] || s.requirement_id; // text, fall back to id
+    label.appendChild(lbdi);
+    head.appendChild(label);
+    head.appendChild(chip("v-" + s.verdict, VERDICT_AR[s.verdict] || s.verdict));
+    box.appendChild(head);
+    for (const quote of s.evidence) {
+      const q = document.createElement("p");
+      q.className = "quote";
+      const qbdi = document.createElement("bdi");
+      qbdi.textContent = quote; // the applicant's own CV text — textContent, never innerHTML (INV-3)
+      q.appendChild(qbdi);
+      box.appendChild(q);
+    }
+    list.appendChild(box);
+  }
+  return list;
 }
 
 // Sort a band by coverage descending; a null/unreadable percent sorts last.

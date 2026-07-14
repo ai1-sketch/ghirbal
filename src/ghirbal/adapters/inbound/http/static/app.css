@@ -66,12 +66,24 @@ input[type="file"] { display: block; margin: 0.2rem 0 0.6rem; font: inherit; }
 .band-review .band-head { color: var(--amber); }
 .band-strong .band-head { color: var(--go); }
 
+.cv-item { margin-bottom: 0.4rem; }
 .cv-row {
   display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.8rem;
-  border: 1px solid var(--line); border-radius: 10px; margin-bottom: 0.4rem;
+  border: 1px solid var(--line); border-radius: 10px;
 }
+.cv-row.expandable { cursor: pointer; }
+.cv-row.expandable:hover { border-color: var(--accent); }
+.cv-row.open { border-color: var(--accent); border-end-start-radius: 0; border-end-end-radius: 0; }
 .cv-name { flex: 1; font-weight: 700; }
 .cv-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.caret { color: var(--muted); font-size: 0.8rem; }
+
+/* the expanded evidence panel — reuses the evidence-first .scored/.quote styles below */
+.cv-detail {
+  border: 1px solid var(--accent); border-top: 0;
+  border-end-start-radius: 10px; border-end-end-radius: 10px;
+  padding: 0.7rem 0.9rem; color: var(--muted);
+}
 
 button.primary {
   background: var(--accent); color: #fff; border: 0; border-radius: 10px;
