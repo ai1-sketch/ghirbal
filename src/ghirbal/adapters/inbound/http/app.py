@@ -43,7 +43,7 @@ from ghirbal.application.ports.rubric_store import RubricStore
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.application.use_cases.batch_runner import BatchJobRunner
-from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv
+from ghirbal.application.use_cases.batch_score import AnalysisPorts, Band, BatchCv
 from ghirbal.application.use_cases.create_rubric import create_rubric
 from ghirbal.domain.errors import (
     CorruptRubric,
@@ -54,6 +54,7 @@ from ghirbal.domain.errors import (
     RubricNotFound,
 )
 from ghirbal.domain.rubric import Rubric
+from ghirbal.domain.value_objects import Verdict
 
 _DEFAULT_HOSTS = ["localhost", "127.0.0.1"]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
@@ -95,10 +96,14 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
+    # Inject the enum vocabularies so the client reads them from ONE source (these enums), never
+    # hardcodes them (ADR-0018). Values are enum members — no untrusted content, safe to inject.
     index_html = (
         (_STATIC_DIR / "index.html")
         .read_text(encoding="utf-8")
         .replace("{{CSRF_TOKEN}}", csrf_token)
+        .replace("{{BANDS}}", ",".join(b.value for b in Band))
+        .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
     )
 
     @api.get("/", response_class=HTMLResponse)

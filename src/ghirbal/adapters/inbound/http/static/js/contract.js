@@ -1,0 +1,27 @@
+// The Py↔JS contract guard (ADR-0018). The server injects its Band/Verdict enum values into the page;
+// this checks the UI's label vocabulary (vocab.js) covers every one of them at load. A band/verdict
+// the server added or renamed but the UI forgot to mirror throws HERE, loudly — never a silent drift
+// where a candidate lands in the wrong section or shows a raw enum string.
+
+import { BAND_AR, SECTIONS, VERDICT_AR } from "./vocab.js";
+
+function injected(name) {
+  const el = document.querySelector('meta[name="' + name + '"]');
+  const raw = el && el.content ? el.content : "";
+  return raw ? raw.split(",") : [];
+}
+
+export function assertContract() {
+  for (const b of injected("ghirbal-bands")) {
+    if (!(b in BAND_AR)) throw new Error("contract drift: band '" + b + "' has no label in vocab.js");
+    const sections = SECTIONS.filter((s) => s.bands.includes(b));
+    if (sections.length !== 1) {
+      throw new Error("contract drift: band '" + b + "' must be in exactly ONE section, got " + sections.length);
+    }
+  }
+  for (const v of injected("ghirbal-verdicts")) {
+    if (!(v in VERDICT_AR)) {
+      throw new Error("contract drift: verdict '" + v + "' has no label in vocab.js");
+    }
+  }
+}

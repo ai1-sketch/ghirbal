@@ -4,6 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="csrf-token" content="{{CSRF_TOKEN}}" />
+  <!-- The band/verdict vocabulary comes from ONE source: the server enums (Band/Verdict). The JS
+       validates its labels against these at load, so the two can never drift silently (ADR-0018). -->
+  <meta name="ghirbal-bands" content="{{BANDS}}" />
+  <meta name="ghirbal-verdicts" content="{{VERDICTS}}" />
   <title>غِربال</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>

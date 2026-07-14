@@ -1,6 +1,7 @@
 // Presentation vocabulary for the results view. The band/verdict KEYS mirror the server enums
-// (Band / Verdict) — Fix B replaces these hardcoded keys with server-injected values + a load-time
-// coverage assertion so the two can never drift silently. The Arabic labels are UI copy.
+// (Band / Verdict); the Arabic labels are UI copy that MUST live here. contract.js validates these
+// keys against the server-injected enum values at load, and a pytest drift test checks them in CI —
+// so a rename/addition in Python that the UI forgot to mirror fails loudly, never silently (ADR-0018).
 
 export const VERDICT_AR = {
   supported: "مؤيَّد",

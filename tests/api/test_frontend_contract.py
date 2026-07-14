@@ -1,0 +1,57 @@
+"""The Py↔JS contract has ONE source: the Band/Verdict enums (ADR-0018).
+
+The server injects the enum values into the page and the UI validates its labels against them at
+load; these tests are the CI guard that catches a rename/addition in Python the UI forgot to mirror
+BEFORE it ships, rather than at runtime in the browser.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
+from ghirbal.adapters.outbound.persistence.memory import (
+    InMemoryRubricStore,
+    InMemoryScorecardRepository,
+)
+from ghirbal.application.use_cases.batch_score import Band
+from ghirbal.domain.value_objects import Verdict
+
+_VOCAB_JS = (
+    Path(__file__).resolve().parents[2]
+    / "src/ghirbal/adapters/inbound/http/static/js/vocab.js"
+).read_text(encoding="utf-8")
+
+
+def _served_index() -> str:
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+    )
+    return TestClient(app, base_url="http://localhost").get("/").text
+
+
+def test_page_injects_the_current_enum_vocabulary() -> None:
+    html = _served_index()
+    assert ",".join(b.value for b in Band) in html  # the JS reads bands from here, not a hardcode
+    assert ",".join(v.value for v in Verdict) in html
+    assert "{{BANDS}}" not in html and "{{VERDICTS}}" not in html  # placeholders were replaced
+
+
+def test_frontend_labels_cover_every_enum_value() -> None:
+    # vocab.js must define a label for every Band + Verdict value. A value present in Python but
+    # missing from vocab.js fails HERE, in CI — the exact "change one, forget the other" drift.
+    for b in Band:
+        assert f"{b.value}:" in _VOCAB_JS or f'"{b.value}"' in _VOCAB_JS, (
+            f"band '{b.value}' has no label/section in vocab.js"
+        )
+    for v in Verdict:
+        assert f"{v.value}:" in _VOCAB_JS or f'"{v.value}"' in _VOCAB_JS, (
+            f"verdict '{v.value}' has no label in vocab.js"
+        )
