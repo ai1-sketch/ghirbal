@@ -6,7 +6,7 @@ import pytest
 from fpdf import FPDF
 
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
-from ghirbal.domain.errors import ExtractionError, UnsupportedFormat
+from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 
 def _make_pdf(text: str) -> bytes:
@@ -39,3 +39,12 @@ def test_corrupt_pdf_fails_closed() -> None:
 def test_non_pdf_extension_rejected() -> None:
     with pytest.raises(UnsupportedFormat):
         PdfDocumentParser().parse(b"x", "cv.txt")
+
+
+def test_page_bomb_fails_closed() -> None:
+    # Many small pages pass the byte budget but must be capped before iterating (INV-7).
+    pdf = FPDF()
+    for _ in range(201):
+        pdf.add_page()
+    with pytest.raises(ResourceLimitExceeded):
+        PdfDocumentParser().parse(bytes(pdf.output()), "cv.pdf")

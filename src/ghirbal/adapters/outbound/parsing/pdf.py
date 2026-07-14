@@ -16,6 +16,7 @@ from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 _DEFAULT_MAX_BYTES = 5_000_000
+_MAX_PAGES = 200  # a real CV is a handful of pages; bound a page-bomb PDF (INV-7, R-SEC-2)
 
 
 class PdfDocumentParser:
@@ -42,6 +43,9 @@ class PdfDocumentParser:
 def _extract_text(data: bytes) -> str:
     pdf = pdfium.PdfDocument(data)
     try:
+        pages = len(pdf)
+        if pages > _MAX_PAGES:  # fail closed BEFORE iterating a page-bomb (INV-4/7)
+            raise ResourceLimitExceeded(f"PDF has {pages} pages, over the {_MAX_PAGES}-page budget")
         parts: list[str] = []
         for page in pdf:
             textpage = page.get_textpage()

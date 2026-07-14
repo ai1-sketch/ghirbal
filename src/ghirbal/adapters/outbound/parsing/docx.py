@@ -19,6 +19,11 @@ from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 _DEFAULT_MAX_BYTES = 5_000_000
+# A DOCX is a zip; the byte budget bounds only the COMPRESSED input. Bound the decompression too, so
+# a zip-bomb (tiny compressed, huge inflated) can't OOM the process (INV-7, R-SEC-2).
+_MAX_UNCOMPRESSED = 50_000_000
+_MAX_ENTRIES = 2_000
+_MAX_RATIO = 200
 
 
 class DocxDocumentParser:
@@ -42,7 +47,23 @@ class DocxDocumentParser:
         return ParseResult(blocks, has_injection_markers(text))
 
 
+def _guard_zip(data: bytes) -> None:
+    # Inspect the archive's declared sizes BEFORE python-docx inflates it. A BadZipFile here
+    # propagates to parse() -> ExtractionError; a bomb raises ResourceLimitExceeded (fail closed).
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        infos = archive.infolist()
+        if len(infos) > _MAX_ENTRIES:
+            raise ResourceLimitExceeded(f"docx: {len(infos)} zip entries over budget")
+        total = sum(i.file_size for i in infos)
+        if total > _MAX_UNCOMPRESSED:
+            raise ResourceLimitExceeded(f"docx: {total} uncompressed bytes over budget")
+        for info in infos:
+            if info.compress_size > 0 and info.file_size // info.compress_size > _MAX_RATIO:
+                raise ResourceLimitExceeded(f"docx: compression ratio over {_MAX_RATIO}")
+
+
 def _extract_text(data: bytes) -> str:
+    _guard_zip(data)  # bound decompression before python-docx opens the zip (INV-7)
     document = Document(io.BytesIO(data))
     parts: list[str] = [p.text for p in document.paragraphs if p.text.strip()]
     for table in document.tables:
