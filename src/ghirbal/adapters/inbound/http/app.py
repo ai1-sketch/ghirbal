@@ -44,6 +44,7 @@ from ghirbal.domain.errors import (
     ResourceLimitExceeded,
     RubricNotFound,
 )
+from ghirbal.domain.rubric import Rubric
 
 _DEFAULT_HOSTS = ["localhost", "127.0.0.1"]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
@@ -118,6 +119,21 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
         return rubric_to_out(approved)
 
 
+def _resolve_rubric(body: AnalyzeRequest, store: RubricStore) -> Rubric:
+    # A server-approved version (secure path) or the legacy inline rubric — the model validator
+    # guarantees exactly one. The stored rubric's `approved` reflects the store; score_cv refuses
+    # an unapproved one (INV-8, KILL-1).
+    if body.rubric is not None:
+        return body.rubric.to_domain()
+    version = body.rubric_version
+    if version is None:  # guaranteed by the validator; fail closed if it is ever bypassed
+        raise RubricNotFound("no rubric source")
+    rubric = store.get(version)
+    if rubric is None:
+        raise RubricNotFound(version)
+    return rubric
+
+
 def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
     @api.post("/analyze")
     def analyze(body: AnalyzeRequest) -> ScorecardOut:
@@ -126,7 +142,7 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
                 cv_id=body.cv_id,
                 data=body.content.encode("utf-8"),
                 filename=body.filename,
-                rubric=body.rubric.to_domain(),
+                rubric=_resolve_rubric(body, deps.rubric_store),
             )
             result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
         except ResourceLimitExceeded as exc:

@@ -6,7 +6,7 @@ the core. Inputs are bounded at the edge (R-SEC-2).
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.scorecard import Scorecard
@@ -43,7 +43,16 @@ class AnalyzeRequest(BaseModel):
     cv_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=256)
     content: str = Field(max_length=MAX_CONTENT_CHARS)
-    rubric: RubricIn
+    # Exactly one rubric source (expand phase, ADR-0016): a server-approved version (the new,
+    # secure path) or an inline rubric (the legacy path, removed in C7 once the UI has migrated).
+    rubric: RubricIn | None = None
+    rubric_version: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def _exactly_one_rubric_source(self) -> AnalyzeRequest:
+        if (self.rubric is None) == (self.rubric_version is None):
+            raise ValueError("provide exactly one of 'rubric' or 'rubric_version'")
+        return self
 
 
 class CreateRubricRequest(BaseModel):
