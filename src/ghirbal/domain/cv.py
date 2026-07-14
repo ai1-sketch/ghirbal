@@ -30,9 +30,10 @@ def strip_invisible(text: str) -> str:
     return "".join(ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc"))
 
 
-# A run of 3+ "<" — the fence-forgery payload prompt assembly neutralizes. One definition, shared
-# by the scoring prompt and injection detection (never reimplement — batch red team FIX-5).
-FENCE_RUN = re.compile(r"<{3,}")
+# A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared
+# definition for the scoring prompt (which breaks it) and injection detection (which flags it), so
+# the two never disagree (batch red team FIX-5; C1-C7 red team HIGH-1/2).
+FENCE_RUN = re.compile(r"[<>]{3,}")
 
 # Strong text-spoofing / instruction-smuggling code points (a subset of what we strip): bidi
 # controls, the Arabic letter mark, and the invisible Tags block. Plain zero-width spaces are benign
@@ -46,10 +47,12 @@ _TAGS_BLOCK = range(0xE0000, 0xE0080)  # invisible Unicode Tags — an instructi
 def has_injection_markers(text: str) -> bool:
     """True if the text carries a fence-forgery run or a text-spoofing control char (INV-7).
 
-    Flags a CV for human review when it tried to inject: sanitization still neutralizes it, but a
-    document that attacked the prompt is one a human should see, never a silent strong fit.
+    Flags a CV for review when it tried to inject: sanitization still neutralizes it, but a document
+    that attacked the prompt should be seen by a human, never a silent strong fit. The fence check
+    runs on the invisible-stripped text (what prompt assembly breaks), so a zero-width-split fence
+    that collapses to "<<<"/">>>" is caught, not missed.
     """
-    if FENCE_RUN.search(text) is not None:
+    if FENCE_RUN.search(strip_invisible(text)) is not None:
         return True
     return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
 

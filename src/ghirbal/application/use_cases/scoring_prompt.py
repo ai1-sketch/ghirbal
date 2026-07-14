@@ -22,9 +22,13 @@ _TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v1.txt").read_tex
 
 
 def _sanitize(text: str) -> str:
-    """Flatten to one line, strip invisibles, and break any forged data fence (INV-7)."""
+    """Flatten to one line, strip invisibles, and break any forged data fence (INV-7).
+
+    A run of 3+ "<" or ">" is space-separated ("<<<" -> "< < <", ">>>" -> "> > >"), so neither an
+    opening nor a closing fence marker can be forged inside injected data.
+    """
     flat = strip_invisible(text).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return FENCE_RUN.sub("< <<", flat)
+    return FENCE_RUN.sub(lambda m: " ".join(m.group()), flat)
 
 
 def build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
