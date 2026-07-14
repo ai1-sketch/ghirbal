@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from ghirbal.application.use_cases.batch_score import (
@@ -19,6 +20,8 @@ from ghirbal.application.use_cases.batch_score import (
     score_batch,
 )
 from ghirbal.domain.rubric import Rubric
+
+_MAX_TRACKED_JOBS = 64  # bound the in-memory tracker so a long-lived server can't grow unboundedly
 
 
 @dataclass
@@ -40,15 +43,26 @@ class BatchJobSnapshot:
 class BatchJobRunner:
     def __init__(self, ports: AnalysisPorts) -> None:
         self._ports = ports
-        self._jobs: dict[str, _Job] = {}
+        self._jobs: OrderedDict[str, _Job] = OrderedDict()
         self._lock = threading.Lock()
 
     def start(self, cvs: tuple[BatchCv, ...], rubric: Rubric) -> str:
         job_id = uuid.uuid4().hex
         with self._lock:
             self._jobs[job_id] = _Job(total=len(cvs), done=0, status="running", result=None)
+            self._evict_oldest_finished()
         threading.Thread(target=self._run, args=(job_id, cvs, rubric), daemon=True).start()
         return job_id
+
+    def _evict_oldest_finished(self) -> None:
+        # Called under self._lock. Drop the oldest TERMINAL jobs once the cap is exceeded — never a
+        # "running" one, whose poller still needs it. The UI only needs a job until its poll reads a
+        # terminal state, so evicting old finished jobs is safe (R-DATA-3, jobs are non-durable).
+        while len(self._jobs) > _MAX_TRACKED_JOBS:
+            victim = next((jid for jid, job in self._jobs.items() if job.status != "running"), None)
+            if victim is None:
+                break  # all live: bounded by real concurrency on a single-user local tool
+            del self._jobs[victim]
 
     def get(self, job_id: str) -> BatchJobSnapshot | None:
         with self._lock:

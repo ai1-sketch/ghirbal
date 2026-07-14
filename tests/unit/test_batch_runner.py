@@ -14,8 +14,8 @@ from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
 from ghirbal.application.use_cases import batch_runner as runner_mod
-from ghirbal.application.use_cases.batch_runner import BatchJobRunner
-from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv
+from ghirbal.application.use_cases.batch_runner import _MAX_TRACKED_JOBS, BatchJobRunner
+from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv, BatchResult
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory
 
@@ -52,3 +52,20 @@ def test_a_crash_in_scoring_fails_the_job_never_orphans_it(
     runner = BatchJobRunner(_ports())
     job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
     assert _wait_terminal(runner, job_id) == "failed"  # terminal, not stuck "running" (INV-4)
+
+
+def test_finished_jobs_are_evicted_so_the_tracker_stays_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner_mod, "score_batch", lambda *_a, **_k: BatchResult(()))
+    runner = BatchJobRunner(_ports())
+    ids: list[str] = []
+    for _ in range(_MAX_TRACKED_JOBS + 10):
+        job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
+        ids.append(job_id)
+        _wait_terminal(runner, job_id)  # finished before the next start -> deterministic eviction
+
+    survivors = [jid for jid in ids if runner.get(jid) is not None]
+    assert len(survivors) == _MAX_TRACKED_JOBS  # bounded, never unbounded growth
+    assert runner.get(ids[0]) is None  # oldest evicted
+    assert runner.get(ids[-1]) is not None  # most-recent kept
