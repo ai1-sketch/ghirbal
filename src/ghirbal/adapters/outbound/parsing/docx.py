@@ -48,18 +48,25 @@ class DocxDocumentParser:
 
 
 def _guard_zip(data: bytes) -> None:
-    # Inspect the archive's declared sizes BEFORE python-docx inflates it. A BadZipFile here
-    # propagates to parse() -> ExtractionError; a bomb raises ResourceLimitExceeded (fail closed).
+    # Bound decompression BEFORE python-docx inflates it. ZipInfo.file_size is attacker-controlled
+    # metadata, so the declared entry-count + ratio are only a cheap first gate; the REAL bound is a
+    # capped streaming read that aborts once the ACTUAL inflated bytes exceed the budget, so a lying
+    # file_size can't slip past. A BadZipFile propagates to parse() -> ExtractionError; a bomb
+    # raises ResourceLimitExceeded (fail closed, INV-4/7).
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         infos = archive.infolist()
         if len(infos) > _MAX_ENTRIES:
             raise ResourceLimitExceeded(f"docx: {len(infos)} zip entries over budget")
-        total = sum(i.file_size for i in infos)
-        if total > _MAX_UNCOMPRESSED:
-            raise ResourceLimitExceeded(f"docx: {total} uncompressed bytes over budget")
         for info in infos:
             if info.compress_size > 0 and info.file_size // info.compress_size > _MAX_RATIO:
                 raise ResourceLimitExceeded(f"docx: compression ratio over {_MAX_RATIO}")
+        inflated = 0
+        for info in infos:
+            with archive.open(info) as member:
+                while chunk := member.read(65536):
+                    inflated += len(chunk)
+                    if inflated > _MAX_UNCOMPRESSED:
+                        raise ResourceLimitExceeded("docx: decompressed size over budget")
 
 
 def _extract_text(data: bytes) -> str:
