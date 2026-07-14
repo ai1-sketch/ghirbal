@@ -197,9 +197,15 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
         except RubricNotFound as exc:
             raise HTTPException(status_code=404, detail="rubric not found") from exc
         except CorruptRubric as exc:
+            logger.error(
+                "event=corrupt_rubric rubric_version=%s exc_type=%s", version, "CorruptRubric"
+            )
             raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
         if approved is None:  # defensive: it existed a line ago
             raise HTTPException(status_code=404, detail="rubric not found")
+        logger.info(
+            "event=rubric_approved rubric_version=%s", version
+        )  # the INV-8 human-audit line
         return rubric_to_out(approved)
 
 
@@ -258,6 +264,11 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
         try:
             card = deps.repo.get(scorecard_id)
         except CorruptScorecard as exc:
+            logger.error(
+                "event=corrupt_scorecard scorecard_id=%s exc_type=%s",
+                scorecard_id,
+                "CorruptScorecard",
+            )
             raise HTTPException(status_code=500, detail="stored scorecard is unreadable") from exc
         if card is None:
             raise HTTPException(status_code=404, detail="scorecard not found")

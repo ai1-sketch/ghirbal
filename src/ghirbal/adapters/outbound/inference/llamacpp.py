@@ -10,6 +10,7 @@ becomes a typed, fail-closed error (INV-4) — never a raw crash.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
@@ -19,6 +20,8 @@ from ghirbal.domain.errors import BackendTimeout, BackendUnavailable, InvalidBac
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
 _HTTP_OK = 200
+
+logger = logging.getLogger(__name__)
 
 
 class LlamaCppBackend:
@@ -55,21 +58,33 @@ class LlamaCppBackend:
         try:
             return self._client.get("/health").status_code == _HTTP_OK
         except httpx.HTTPError:
+            logger.warning("event=backend_health_false base_url=%s", self._base_url)  # loopback
             return False
 
     def _post_completion(self, payload: dict[str, Any]) -> str:
+        # Only transport-level, content-free fields (base_url is loopback, INV-1) — never the
+        # prompt, grammar, or response body (R-PII-1). Failures fail closed upstream (INV-4).
         try:
             response = self._client.post("/completion", json=payload)
         except httpx.TimeoutException as exc:
+            logger.warning("event=backend_timeout base_url=%s", self._base_url)
             raise BackendTimeout(str(exc)) from exc
         except httpx.HTTPError as exc:
+            logger.warning(
+                "event=backend_unavailable base_url=%s exc_type=%s",
+                self._base_url,
+                type(exc).__name__,
+            )
             raise BackendUnavailable(str(exc)) from exc
         if response.status_code != _HTTP_OK:
+            logger.warning("event=invalid_backend_response status_code=%s", response.status_code)
             raise InvalidBackendResponse(f"llama-server returned status {response.status_code}")
         try:
             content = response.json()["content"]
         except (KeyError, ValueError) as exc:
+            logger.warning("event=invalid_backend_response reason=%s", "no_content_field")
             raise InvalidBackendResponse("response had no 'content' field") from exc
         if not isinstance(content, str):
+            logger.warning("event=invalid_backend_response reason=%s", "content_not_text")
             raise InvalidBackendResponse("response 'content' was not text")
         return content
