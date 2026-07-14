@@ -25,9 +25,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.schemas import (
     AnalyzeRequest,
+    BatchRequest,
+    BatchStartOut,
+    BatchStatusOut,
     CreateRubricRequest,
     RubricOut,
     ScorecardOut,
+    batch_status_to_out,
     rubric_to_out,
     to_response,
 )
@@ -37,12 +41,15 @@ from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.ports.rubric_store import RubricStore
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
+from ghirbal.application.use_cases.batch_runner import BatchJobRunner
+from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv
 from ghirbal.application.use_cases.create_rubric import create_rubric
 from ghirbal.domain.errors import (
     CorruptRubric,
     CorruptScorecard,
     GhirbalError,
     ResourceLimitExceeded,
+    RubricNotApproved,
     RubricNotFound,
 )
 from ghirbal.domain.rubric import Rubric
@@ -60,6 +67,7 @@ class _Deps:
     backend: InferenceBackend
     repo: ScorecardRepository
     rubric_store: RubricStore
+    batch_runner: BatchJobRunner
 
 
 def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
@@ -97,6 +105,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
 
     _register_rubric_routes(api, deps.rubric_store)
     _register_analysis_routes(api, deps)
+    _register_batch_routes(api, deps)
 
 
 def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
@@ -122,13 +131,35 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
         return rubric_to_out(approved)
 
 
-def _resolve_rubric(body: AnalyzeRequest, store: RubricStore) -> Rubric:
-    # A CV is scored ONLY against a server-stored, human-approved rubric (INV-8, KILL-1). The
-    # stored rubric's `approved` reflects the store; score_cv refuses an unapproved one.
-    rubric = store.get(body.rubric_version)
+def _approved_rubric(version: str, store: RubricStore) -> Rubric:
+    # A CV is scored ONLY against a server-stored, HUMAN-APPROVED rubric (INV-8, KILL-1). Shared by
+    # single-CV /analyze and the batch, so neither can score against a pending rubric.
+    rubric = store.get(version)
     if rubric is None:
-        raise RubricNotFound(body.rubric_version)
+        raise RubricNotFound(version)
+    if not rubric.approved:
+        raise RubricNotApproved(version)
     return rubric
+
+
+def _register_batch_routes(api: FastAPI, deps: _Deps) -> None:
+    @api.post("/batch")
+    def start_batch(body: BatchRequest) -> BatchStartOut:
+        try:
+            rubric = _approved_rubric(body.rubric_version, deps.rubric_store)
+        except CorruptRubric as exc:
+            raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
+        except GhirbalError as exc:
+            raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
+        cvs = tuple(BatchCv(c.cv_id, c.filename, c.content.encode("utf-8")) for c in body.cvs)
+        return BatchStartOut(job_id=deps.batch_runner.start(cvs, rubric), total=len(cvs))
+
+    @api.get("/batch/{job_id}")
+    def get_batch(job_id: str) -> BatchStatusOut:
+        snapshot = deps.batch_runner.get(job_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="batch not found")
+        return batch_status_to_out(snapshot)
 
 
 def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
@@ -139,7 +170,7 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
                 cv_id=body.cv_id,
                 data=body.content.encode("utf-8"),
                 filename=body.filename,
-                rubric=_resolve_rubric(body, deps.rubric_store),
+                rubric=_approved_rubric(body.rubric_version, deps.rubric_store),
             )
             result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
         except ResourceLimitExceeded as exc:
@@ -177,5 +208,6 @@ def create_app(
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _install_guards(api, set(hosts), csrf_token)
-    _register_routes(api, _Deps(parser, backend, repo, rubric_store), csrf_token)
+    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo))
+    _register_routes(api, _Deps(parser, backend, repo, rubric_store, runner), csrf_token)
     return api

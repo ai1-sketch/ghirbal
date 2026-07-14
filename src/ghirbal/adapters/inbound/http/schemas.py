@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
 # CV text budget (R-SEC-2). The parser also enforces a byte budget as defense-in-depth.
 MAX_CONTENT_CHARS = 200_000
+MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 
 
 class AnalyzeRequest(BaseModel):
@@ -108,5 +110,50 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
                 evidence=list(s.evidence_quotes),
             )
             for s in card.scored
+        ],
+    )
+
+
+class BatchCvIn(BaseModel):
+    cv_id: str = Field(min_length=1, max_length=128)
+    filename: str = Field(min_length=1, max_length=256)
+    content: str = Field(max_length=MAX_CONTENT_CHARS)
+
+
+class BatchRequest(BaseModel):
+    rubric_version: str = Field(min_length=1, max_length=128)
+    cvs: list[BatchCvIn] = Field(min_length=1, max_length=MAX_BATCH_CVS)
+
+
+class BatchStartOut(BaseModel):
+    job_id: str
+    total: int
+
+
+class BatchItemOut(BaseModel):
+    cv_id: str
+    filename: str
+    scorecard_id: str | None  # set when scored
+    error: str | None  # set when the CV could not be read — a visible review row (INV-5)
+
+
+class BatchStatusOut(BaseModel):
+    status: str
+    done: int
+    total: int
+    items: list[BatchItemOut]
+
+
+def batch_status_to_out(snap: BatchJobSnapshot) -> BatchStatusOut:
+    items = snap.result.items if snap.result is not None else ()
+    return BatchStatusOut(
+        status=snap.status,
+        done=snap.done,
+        total=snap.total,
+        items=[
+            BatchItemOut(
+                cv_id=i.cv_id, filename=i.filename, scorecard_id=i.scorecard_id, error=i.error
+            )
+            for i in items
         ],
     )
