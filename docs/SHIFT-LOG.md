@@ -55,3 +55,20 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   no secret, and required for `node --test` to parse the modules. No code change needed.
   *Considered, not actioned (YAGNI):* making `main.js` show a user-visible banner instead of a
   console-only throw on drift — it only triggers on a CI-caught dev error, so not worth the code.
+- **T2 — Comprehensive logging designed, built, and gated (ADR-0020).** Design via a 3-perspective
+  workflow (minimal / observability / **Fable**) + adversarial synthesis. **Fable's decisive insight:**
+  the CV-content leak vector is NOT our own log statements but **exception text + third-party log
+  bodies** — so the no-content guarantee (R-PII-1/R-OBS-1, mislabeled "INV-9" by the design; corrected)
+  is **structural at the sink**: a `NamespaceFilter` (only `ghirbal.*`/`uvicorn.*`) + a `SafeFormatter`
+  (strips exception messages, escapes control chars, caps length). Stdlib only (no dep, H-8), no port
+  (R-CODE-9), domain silent, two local handlers (~20 MB rotating file + stderr, no network handler,
+  INV-1). `cv_id`/`filename` are NEVER logged — server tokens (`request_id`/`job_id`+`cv_index`/
+  `scorecard_id`) correlate instead. Built in 6 clean commits: core sink + settings + `__main__`;
+  AST gate `scripts/check_no_cv_in_logs.py` (wired into the gate/CI); HTTP request logging +
+  `application/correlation.py`; pipeline instrumentation; adapters + rubric audit. **The AST gate
+  caught `result.text` reaching a log call and forced a precompute — it works.** **THE CANARY**
+  (`test_logging_canary.py`): a sentinel planted in the CV body, filename, cv_id, and model output
+  appears **zero** times in the real log file across analyze + batch + unparseable/injection/
+  unreadable-pdf paths, while all events fire. Full gate green throughout. *Scope deferred (noted in
+  the last commit):* per-parser extraction lines + a redacted diagnostic-export (an R-PII-1/R-OBS-1
+  follow-up). Next: red-team the logging.
