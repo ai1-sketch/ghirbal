@@ -31,3 +31,10 @@ def test_static_assets_served() -> None:
 def test_csp_header_is_self_only() -> None:
     resp = _client().get("/")
     assert "default-src 'self'" in resp.headers["content-security-policy"]
+
+
+def test_csrf_token_injected_into_page() -> None:
+    app = create_app(TextDocumentParser(), FakeInferenceBackend(), InMemoryScorecardRepository())
+    html = TestClient(app, base_url="http://localhost").get("/").text
+    assert "{{CSRF_TOKEN}}" not in html  # placeholder was replaced
+    assert app.state.csrf_token in html  # the real per-process token is embedded

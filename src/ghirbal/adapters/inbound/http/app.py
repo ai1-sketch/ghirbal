@@ -12,6 +12,7 @@ locally — no CDN (INV-1). Ports are injected; this adapter never imports boots
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlparse
@@ -36,16 +37,18 @@ _STATIC_DIR = Path(__file__).parent / "static"
 Handler = Callable[[Request], Awaitable[Response]]
 
 
-def _install_guards(api: FastAPI, host_set: set[str]) -> None:
+def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
     @api.middleware("http")
     async def guards(request: Request, call_next: Handler) -> Response:
-        # CSRF: a state-changing request must carry a loopback Origin. A MISSING Origin is
-        # rejected too (fail-closed) — a real browser sends Origin on same-origin POST, so a
-        # request without one is not the local UI (R-SEC-1; batch red team FIX-6).
+        # CSRF, two locks: a state-changing request must carry a loopback Origin (a MISSING one is
+        # rejected too — a real browser sends Origin on same-origin POST, R-SEC-1/FIX-6) AND the
+        # per-process token served in the page, so only the human-rendered UI can drive a mutation.
         if request.method in _MUTATING:
             origin = request.headers.get("origin")
             if origin is None or urlparse(origin).hostname not in host_set:
                 return Response("request origin missing or not allowed", status_code=403)
+            if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), csrf_token):
+                return Response("missing or invalid CSRF token", status_code=403)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -57,8 +60,13 @@ def _register_routes(
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
+    csrf_token: str,
 ) -> None:
-    index_html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    index_html = (
+        (_STATIC_DIR / "index.html")
+        .read_text(encoding="utf-8")
+        .replace("{{CSRF_TOKEN}}", csrf_token)
+    )
 
     @api.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -104,8 +112,11 @@ def create_app(
 ) -> FastAPI:
     hosts = allowed_hosts if allowed_hosts is not None else list(_DEFAULT_HOSTS)
     api = FastAPI(title="Ghirbal", docs_url=None, redoc_url=None, openapi_url=None)
+    csrf_token = secrets.token_urlsafe(32)
+    # Held server-side so tests can read app.state; clients only get it in the rendered page.
+    api.state.csrf_token = csrf_token
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
-    _install_guards(api, set(hosts))
-    _register_routes(api, parser, backend, repo)
+    _install_guards(api, set(hosts), csrf_token)
+    _register_routes(api, parser, backend, repo, csrf_token)
     return api

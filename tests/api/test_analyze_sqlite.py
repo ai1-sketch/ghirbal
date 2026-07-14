@@ -39,7 +39,11 @@ def test_analyze_and_fetch_with_real_sqlite(tmp_path: Path) -> None:
         }
     )
     app = create_app(TextDocumentParser(), FakeInferenceBackend(canned_text=canned), repo)
-    client = TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
+    client = TestClient(
+        app,
+        base_url="http://localhost",
+        headers={"Origin": "http://localhost", "X-CSRF-Token": app.state.csrf_token},
+    )
 
     resp = client.post("/analyze", json=_BODY)
     assert resp.status_code == 200  # would be 500 (cross-thread SQLite) before the fix

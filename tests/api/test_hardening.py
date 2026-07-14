@@ -28,8 +28,12 @@ def _client(canned: str = _SUPPORTED_R1) -> TestClient:
         FakeInferenceBackend(canned_text=canned),
         InMemoryScorecardRepository(),
     )
-    # Default Origin simulates the local browser UI (mutating requests now require one).
-    return TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
+    # Default Origin + CSRF token simulate the local browser UI (both required on mutations).
+    return TestClient(
+        app,
+        base_url="http://localhost",
+        headers={"Origin": "http://localhost", "X-CSRF-Token": app.state.csrf_token},
+    )
 
 
 def _body(**over: Any) -> dict[str, Any]:
@@ -102,4 +106,15 @@ def test_missing_origin_post_is_rejected() -> None:
         InMemoryScorecardRepository(),
     )
     client = TestClient(app, base_url="http://localhost")
+    assert client.post("/analyze", json=_body()).status_code == 403
+
+
+def test_missing_csrf_token_post_is_rejected() -> None:
+    # Valid Origin but no CSRF token → not the human-rendered UI → reject (batch red-team FIX-6).
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
+        InMemoryScorecardRepository(),
+    )
+    client = TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
     assert client.post("/analyze", json=_body()).status_code == 403

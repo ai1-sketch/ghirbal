@@ -1,5 +1,6 @@
 "use strict";
 
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
 const CATEGORIES = [["must_have", "إلزامي"], ["nice_to_have", "مفضّل"]];
 const VERDICT_LABELS = {
   supported: "متحقّق",
@@ -149,7 +150,7 @@ async function analyze() {
   try {
     const response = await fetch("/analyze", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN },
       body: JSON.stringify(body),
     });
     if (response.status === 422) {
