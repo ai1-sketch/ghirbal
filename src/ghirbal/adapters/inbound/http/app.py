@@ -39,6 +39,7 @@ from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.application.use_cases.create_rubric import create_rubric
 from ghirbal.domain.errors import (
+    CorruptRubric,
     CorruptScorecard,
     GhirbalError,
     ResourceLimitExceeded,
@@ -111,9 +112,11 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
     def approve_rubric_route(version: str) -> RubricOut:
         try:
             store.approve(version)  # the ONLY way approval is granted (INV-8)
+            approved = store.get(version)
         except RubricNotFound as exc:
             raise HTTPException(status_code=404, detail="rubric not found") from exc
-        approved = store.get(version)
+        except CorruptRubric as exc:
+            raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
         if approved is None:  # defensive: it existed a line ago
             raise HTTPException(status_code=404, detail="rubric not found")
         return rubric_to_out(approved)
@@ -141,6 +144,8 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
             result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
         except ResourceLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except CorruptRubric as exc:
+            raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
         return to_response(result.scorecard_id, result.scorecard)

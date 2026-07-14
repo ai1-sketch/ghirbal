@@ -13,7 +13,6 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
 
 from ghirbal.adapters.outbound.persistence.migrations import apply_migrations
 from ghirbal.adapters.outbound.persistence.rubric_serde import (
@@ -52,7 +51,7 @@ class SqliteRubricStore:
             ).fetchone()
         if row is None:
             return None
-        return rubric_from_stored(version, bool(row[0]), cast(list[Any], json.loads(row[1])))
+        return rubric_from_stored(version, bool(row[0]), str(row[1]))
 
     def approve(self, version: str) -> None:
         with self._lock:
