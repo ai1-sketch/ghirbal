@@ -15,10 +15,6 @@ class UnsupportedFormat(GhirbalError):
     """The input file type is not supported by this parser (INV-9)."""
 
 
-class InvalidEvidenceAnchor(GhirbalError):
-    """A verdict cited a block id that does not exist in the source (INV-3)."""
-
-
 class RubricNotApproved(GhirbalError):
     """Scoring was attempted against a rubric a human has not approved (INV-8)."""
 

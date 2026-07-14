@@ -37,7 +37,7 @@ main { max-width: 760px; margin: 1rem auto; padding: 0 1rem; }
 
 .lbl { display: block; font-weight: 700; margin: 0.8rem 0 0.35rem; }
 
-textarea, input[type="text"], select {
+textarea {
   width: 100%;
   font: inherit;
   color: inherit;
