@@ -1,0 +1,128 @@
+"""Fail if any log call could carry CV/rubric/model content (R-PII-1 / R-OBS-1, ADR-0020).
+
+Defense-in-depth over the structural sink (``logging_config.SafeFormatter`` / ``NamespaceFilter``).
+Two AST checks over ``src/ghirbal``:
+
+1. A log message must be a plain literal with lazy ``%``-args — never an f-string, ``str.format()``,
+   or a computed ``BinOp`` (concatenation / pre-``%``-format), all of which interpolate a value into
+   the message at the call site (also the R-OBS-1 lazy-formatting rule).
+2. No log-call argument may reference a taint-denylisted identifier (CV text/bytes, prompt, grammar,
+   model output, evidence quotes, DB payload, filename, cv_id, error string). Derive a safe scalar
+   (``ext``, ``size``, ``*_len``, an id) OUTSIDE the call and log that instead.
+
+The exception object itself is NOT denylisted — ``exc_info=...`` is safe because the sink strips the
+message. The directory is resolved relative to this file (never the CWD).
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC = REPO_ROOT / "src" / "ghirbal"
+
+_LOG_METHODS = frozenset(
+    {"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
+)
+_LOG_RECEIVERS = {"logger", "log", "_logger", "LOGGER", "_log"}
+_DENYLIST = {
+    "text",
+    "prompt",
+    "grammar",
+    "content",
+    "blocks",
+    "blocks_by_id",
+    "quotes",
+    "quote",
+    "payload",
+    "data",
+    "raw",
+    "filename",
+    "cv_id",
+    "cv_text",
+    "body",
+    "error",
+}
+
+
+def _receiver_is_logger(recv: ast.expr) -> bool:
+    if isinstance(recv, ast.Name):
+        return recv.id in _LOG_RECEIVERS
+    if isinstance(recv, ast.Attribute):
+        return recv.attr in _LOG_RECEIVERS
+    if isinstance(recv, ast.Call):  # logging.getLogger(__name__).info(...)
+        return isinstance(recv.func, ast.Attribute) and recv.func.attr == "getLogger"
+    return False
+
+
+def _message_offense(msg: ast.expr) -> str | None:
+    if isinstance(msg, ast.JoinedStr):
+        return "log message is an f-string (use a literal + lazy %-args)"
+    if isinstance(msg, ast.BinOp):
+        return "log message is computed (concat/%-format; use a literal + lazy %-args)"
+    if (
+        isinstance(msg, ast.Call)
+        and isinstance(msg.func, ast.Attribute)
+        and msg.func.attr == "format"
+    ):
+        return "log message uses .format() (use a literal + lazy %-args)"
+    return None
+
+
+def _tainted_names(args: list[ast.expr]) -> list[str]:
+    hits: list[str] = []
+    for arg in args:
+        for sub in ast.walk(arg):
+            name = None
+            if isinstance(sub, ast.Name):
+                name = sub.id
+            elif isinstance(sub, ast.Attribute):
+                name = sub.attr
+            if name in _DENYLIST:
+                hits.append(name)
+    return hits
+
+
+def scan_source(text: str, path: str) -> list[str]:
+    offenders: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if node.func.attr not in _LOG_METHODS or not _receiver_is_logger(node.func.value):
+            continue
+        loc = f"{path}:{node.lineno}"
+        msg_index = 1 if node.func.attr == "log" else 0
+        if len(node.args) > msg_index:
+            offense = _message_offense(node.args[msg_index])
+            if offense is not None:
+                offenders.append(f"{loc}: {offense}")
+        values = [*node.args, *(kw.value for kw in node.keywords)]
+        offenders.extend(
+            f"{loc}: log arg references tainted '{name}' (R-PII-1)"
+            for name in _tainted_names(values)
+        )
+    return offenders
+
+
+def main() -> int:
+    print(f"scanning for CV-in-log risks: {SRC}")
+    offenders: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        try:
+            offenders.extend(scan_source(path.read_text(encoding="utf-8"), str(path)))
+        except (OSError, SyntaxError) as exc:  # unreadable/unparseable source fails closed
+            offenders.append(f"{path}: cannot parse ({type(exc).__name__}) — fail closed")
+    for offender in offenders:
+        print(offender)
+    if offenders:
+        print(
+            f"\nR-PII-1: {len(offenders)} log-safety issue(s) — no CV/rubric/model content in logs."
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

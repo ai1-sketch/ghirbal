@@ -30,6 +30,7 @@ pyright                          # strict type check
 lint-imports                     # architecture (import-linter) contracts
 uv run python scripts/check_file_length.py       # CON-SIZE — ≤400 lines/file (incl. .js)
 uv run python scripts/check_no_score_prompts.py  # INV-2 — no numeric prompt to the model
+uv run python scripts/check_no_cv_in_logs.py     # R-PII-1 — no CV/rubric/model content in logs (ADR-0020)
 uv run pytest                    # unit + integration
 node --test "tests/js/**/*.test.mjs"  # front-end unit tests (zero deps, ADR-0018)
 uv run pytest -m golden          # golden-set eval gate
