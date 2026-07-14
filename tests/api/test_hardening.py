@@ -8,7 +8,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from ghirbal.adapters.inbound.http.app import create_app
-from ghirbal.adapters.inbound.http.schemas import MAX_CONTENT_CHARS
+from ghirbal.adapters.inbound.http.schemas import MAX_BODY_BYTES, MAX_CONTENT_CHARS
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import (
@@ -75,6 +75,19 @@ def test_oversized_content_is_422() -> None:
     client = _client()
     body = _body(_approved(client), content="x" * (MAX_CONTENT_CHARS + 1))
     assert client.post("/analyze", json=body).status_code == 422
+
+
+def test_oversized_body_is_413_before_it_is_buffered() -> None:
+    # A body whose declared size exceeds the ceiling is rejected at the guard, before parsing.
+    resp = _client().post(
+        "/analyze",
+        content=b'{"cv_id":"x"}',
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(MAX_BODY_BYTES + 1),
+        },
+    )
+    assert resp.status_code == 413
 
 
 def test_cross_origin_post_is_rejected() -> None:

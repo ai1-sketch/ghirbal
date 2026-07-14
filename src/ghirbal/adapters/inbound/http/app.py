@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.schemas import (
+    MAX_BODY_BYTES,
     AnalyzeRequest,
     BatchRequest,
     BatchStartOut,
@@ -82,6 +83,11 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
                 return Response("request origin missing or not allowed", status_code=403)
             if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), csrf_token):
                 return Response("missing or invalid CSRF token", status_code=403)
+            # Reject an oversized body by its declared size before it is buffered + parsed, so a
+            # huge payload isn't read into memory ahead of the per-field caps (R-SEC-2, red-team).
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+                return Response("request body too large", status_code=413)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"

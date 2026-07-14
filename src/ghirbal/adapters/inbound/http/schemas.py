@@ -17,6 +17,12 @@ from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verd
 MAX_CONTENT_CHARS = 200_000
 MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 
+# The largest a VALID request body can be: every batch CV at the char cap, worst-case 4-byte UTF-8,
+# plus JSON overhead per item (braces, field names, cv_id/filename). Bodies above this are rejected
+# by Content-Length BEFORE buffering + parsing, so an oversized body can't be read into memory first
+# (R-SEC-2, defense-in-depth over the per-field caps which only apply after the body is parsed).
+MAX_BODY_BYTES = MAX_BATCH_CVS * (MAX_CONTENT_CHARS * 4 + 512)
+
 
 class AnalyzeRequest(BaseModel):
     cv_id: str = Field(min_length=1, max_length=128)
