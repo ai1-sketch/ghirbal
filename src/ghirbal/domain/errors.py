@@ -11,6 +11,10 @@ class ExtractionError(GhirbalError):
     """A document could not be read reliably — fail closed to review (INV-4)."""
 
 
+class UnsupportedFormat(GhirbalError):
+    """The input file type is not supported by this parser (INV-9)."""
+
+
 class InvalidEvidenceAnchor(GhirbalError):
     """A verdict cited a block id that does not exist in the source (INV-3)."""
 

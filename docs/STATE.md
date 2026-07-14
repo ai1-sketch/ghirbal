@@ -17,15 +17,22 @@ _Last updated: 2026-07-14_
 - Repo initialized (git, branch `main`), hexagonal layout under `src/ghirbal/` (domain/application/adapters/bootstrap), `uv` project + deps installed.
 - Tooling green: `ruff` (lint+format), `import-linter` (both contracts **KEPT**: pure domain + hexagonal layers), the 400-line and no-score-prompt guard scripts, a `.github/workflows/ci.yml`, pre-commit config.
 - First real domain logic + tests: `compute_coverage` (in-code scoring, unassessable≠0, fail-closed, must-have flag) + the autouse offline network guard + the `InferenceBackend` port with a `FakeInferenceBackend` adapter and a contract-test suite (the reference seam pattern).
-- **Red-team gate passed:** 3 lenses (correctness/security/simplicity) attacked the scaffold; **all 8 findings fixed** — offline guard now covers connect/connect_ex/UDP-sendto/DNS; coverage is crash-proof fail-closed (rejects negative weights); host is loopback-validated; the FastAPI app has TrustedHost + CSP/nosniff; pyright (strict on src) is wired. **14 tests pass, all gates green.**
+- **Red-team gate passed:** 3 lenses (correctness/security/simplicity) attacked the scaffold; **all 8 findings fixed** — offline guard now covers connect/connect_ex/UDP-sendto/DNS; coverage is crash-proof fail-closed (rejects negative weights); host is loopback-validated; the FastAPI app has TrustedHost + CSP/nosniff; pyright (strict on src) is wired.
+- **Scaffold committed:** `8859ddd` (root commit on `main`, 68 files) + `.gitattributes` (LF) + local git identity.
+- **Scoring core built (the slice's brain):** `score_cv(blocks, rubric, backend) → Scorecard` with domain models (`Block`, `Requirement`/`Rubric`, `ScoredRequirement`/`Scorecard`/`Provenance`). Validates block-ID anchors (INV-3), computes coverage in code (INV-2), fails closed on malformed output (INV-4), flags must-have gaps without rejecting (INV-5), refuses an unapproved rubric (INV-8) — all via the Fake backend. **20 tests pass, all gates green (incl. pyright strict).** (Not yet committed.)
+
+- **Ingestion wired to scoring (end-to-end):** `DocumentParser` port + `TextDocumentParser` (real, dependency-free) + `FakeDocumentParser` + a contract-test suite + `segment_blocks` (text → id-addressed blocks). The `analyze_cv(request, parser, backend)` use-case parses a text CV and scores it. **24 tests pass, all gates green.** PDF (pymupdf) / DOCX adapters slot in behind the same port later.
+
+- **Persistence:** `ScorecardRepository` port + `SqliteScorecardRepository` (forward-only checksummed migrations on open, append-only immutable rows, `foreign_keys`/`busy_timeout`/WAL pragmas, schema-versioned JSON payload + key columns) + `InMemoryScorecardRepository` fake + a contract-test suite (save→get round-trip, distinct ids, missing→None). **30 tests pass, all gates green.**
 
 ## In progress
-- Scaffold complete and hardened. Repo is initialized (git, `main`) but **not yet committed** — first commit pending. Awaiting the go for the first vertical slice.
+- **Core pipeline done (ingest → score → persist) and committed as a milestone.** Next: the HTTP `analyze` endpoint + composition wiring + a minimal evidence-first UI, then red-team the slice.
 
 ## Next (1–3 steps)
-1. **First commit** of the green scaffold (Conventional Commit), then the deferred build-release hardening: commit `uv.lock`, pin CI actions by SHA, add SBOM/license-gate.
-2. **The three validation gates** before deep build: Arabic bake-off at the ship quant (Gemma 4 E2B/E4B vs Qwen3.5-4B on real Gulf CVs), license verification of the exact GGUF, a multi-call throughput POC on target hardware.
-3. **First vertical slice:** ingest one text PDF → blocks → one narrow scoring call → coverage % → stored scorecard → a minimal UI view. Fail-closed, with the golden-set gate wired from day one.
+1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).
+2. **Minimal evidence-first UI** (number-not-hero) + **red-team the whole slice.**
+3. **Real adapters behind existing ports:** PDF (pymupdf) + DOCX (python-docx) parsers; a real llama.cpp inference backend.
+- **Founder-side, in parallel:** the three validation gates (Arabic bake-off at ship quant, GGUF license, throughput POC) — need real hardware + real Gulf CVs.
 
 ## Open questions / blockers
 - Final tagline: keep «يقرأ أولًا · القرار لك دائمًا» (current) vs the earlier "مساعد الريكروتر الأول". *(Leaning: keep the current one.)*

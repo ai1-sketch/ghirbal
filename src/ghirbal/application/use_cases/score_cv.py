@@ -1,0 +1,121 @@
+"""Use-case: score one CV's blocks against an approved rubric (ADR-0004).
+
+The model returns per-requirement verdicts + evidence block ids only. This code
+validates the anchors (INV-3), computes coverage in code (INV-2), and fails closed
+to review on anything unassessable (INV-4). It never auto-rejects (INV-5), and it
+refuses to run against a rubric no human approved (INV-8).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, cast
+
+from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest
+from ghirbal.domain.cv import Block
+from ghirbal.domain.errors import RubricNotApproved
+from ghirbal.domain.rubric import Rubric
+from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
+from ghirbal.domain.value_objects import BlockId, RequirementResult, Verdict, compute_coverage
+
+SCHEMA_VERSION = "1"
+PROMPT_VERSION = "1"
+
+
+@dataclass(frozen=True)
+class _Judgment:
+    verdict: Verdict
+    support_block_ids: tuple[BlockId, ...]
+
+
+def _parse_judgments(raw: str) -> dict[str, _Judgment]:
+    """Parse the model's JSON into judgments keyed by requirement id.
+
+    The model output is untrusted: anything malformed is simply absent, so its
+    requirement becomes UNASSESSABLE downstream — fail closed, never a crash (INV-4).
+    """
+    out: dict[str, _Judgment] = {}
+    try:
+        data: Any = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    items: Any = cast(dict[str, Any], data).get("requirements")
+    if not isinstance(items, list):
+        return out
+
+    for raw_item in cast(list[Any], items):
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast(dict[str, Any], raw_item)
+        req_id = item.get("requirement_id")
+        verdict_raw = item.get("verdict")
+        if not isinstance(req_id, str) or not isinstance(verdict_raw, str):
+            continue
+        try:
+            verdict = Verdict(verdict_raw)
+        except ValueError:
+            continue
+        raw_blocks = item.get("support_block_ids")
+        blocks_src: list[Any] = cast(list[Any], raw_blocks) if isinstance(raw_blocks, list) else []
+        block_ids: tuple[BlockId, ...] = tuple(BlockId(b) for b in blocks_src if isinstance(b, str))
+        out[req_id] = _Judgment(verdict, block_ids)
+    return out
+
+
+def _resolve(
+    judgment: _Judgment | None, known_ids: set[BlockId]
+) -> tuple[Verdict, tuple[BlockId, ...]]:
+    """Validate evidence anchors (INV-3): a positive verdict needs a real block."""
+    if judgment is None:
+        return Verdict.UNASSESSABLE, ()
+    valid = tuple(b for b in judgment.support_block_ids if b in known_ids)
+    if judgment.verdict in (Verdict.SUPPORTED, Verdict.PARTIAL) and not valid:
+        return Verdict.UNASSESSABLE, ()
+    return judgment.verdict, valid
+
+
+def _build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
+    # Placeholder. The real grammar-constrained prompt (owned by the LLM/Scoring
+    # engineer) asks only for per-requirement verdicts + evidence block ids —
+    # never a number (INV-2).
+    req_ids = ", ".join(r.id for r in rubric.requirements)
+    return f"Judge each requirement against the CV. requirements=[{req_ids}] blocks={len(blocks)}"
+
+
+def score_cv(
+    cv_id: str,
+    blocks: tuple[Block, ...],
+    rubric: Rubric,
+    backend: InferenceBackend,
+) -> Scorecard:
+    if not rubric.approved:
+        raise RubricNotApproved(rubric.version)
+
+    known_ids = {b.id for b in blocks}
+    result = backend.infer(InferenceRequest(prompt=_build_prompt(rubric, blocks), seed=0))
+    judgments = _parse_judgments(result.text)
+
+    scored: list[ScoredRequirement] = []
+    coverage_inputs: list[RequirementResult] = []
+    for req in rubric.requirements:
+        verdict, anchors = _resolve(judgments.get(req.id), known_ids)
+        scored.append(ScoredRequirement(req.id, verdict, anchors))
+        coverage_inputs.append(RequirementResult(req.id, req.category, verdict, req.weight))
+
+    coverage = compute_coverage(coverage_inputs)
+    needs_review = (
+        coverage.percent is None
+        or coverage.must_have_gap
+        or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
+    )
+    provenance = Provenance(
+        model_id=result.model_id,
+        model_sha256=result.model_sha256,
+        rubric_version=rubric.version,
+        prompt_version=PROMPT_VERSION,
+        schema_version=SCHEMA_VERSION,
+    )
+    return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)
