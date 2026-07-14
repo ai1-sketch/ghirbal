@@ -90,6 +90,16 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   read scorecard evidence strictly (a tampered row fails closed, not silent-empty); reject a JSON bool
   as `coverage.percent`. Regression tests for all five. **204 tests, all gates green.**
 
+- **T5 — Binary-upload design (Phase 3.5) → ADR-0019 (Proposed), + 3 latent bugs it surfaced, fixed.**
+  Ran a design+red-team workflow (transport / security / simplicity) for PDF/DOCX upload. It produced a
+  sign-off-ready design (base64-in-JSON, a flat 512 MB wire cap, a subprocess sandbox for the native
+  parsers as the honest "never crash/hang" linchpin) — written up as **ADR-0019 (Proposed)** for the
+  founder to approve; **I did NOT ship the binary surface**. As a bonus it found — and I fixed — 3 real
+  latent gaps in shipped code: **PDF had no page cap** and **DOCX inflated the zip unbounded** (both
+  INV-7 violations — "parsers assume malice"; now `ResourceLimitExceeded` → review row, with the DOCX
+  guard doing a *capped streaming read* so a lying `ZipInfo.file_size` can't bypass); the third
+  (Content-Length gate skips a chunked/absent header) is scoped into the binary slice. **211 tests.**
+
 ## On your return — handoff
 
 **State: `main` is releasable, the whole gate is green.** Everything below is committed to `main` in
@@ -103,9 +113,12 @@ clean single-concern commits with rule-ID citations; every decision is in this l
 3. A core-pipeline correctness review (T4) — findings + fixes recorded below.
 
 **Decisions you may want to revisit (rationale in-line above):**
-- **Binary PDF/DOCX upload stays deferred** — I did NOT enable an untrusted-binary attack surface
-  unsupervised. If you want it, it needs its own ADR (0019) + a hard red-team; I can produce that
-  design ready for your sign-off.
+- **Binary PDF/DOCX upload — designed, NOT shipped.** [ADR-0019](adr/0019-binary-cv-upload.md) is
+  **Proposed** and sign-off-ready (base64-in-JSON + a subprocess sandbox for the native parsers). I did
+  NOT enable the untrusted-binary surface. The parser INV-7 caps it needs (page cap, DOCX
+  decompression bound) are **already shipped** this shift; the remaining slice is the input path + text
+  ceiling + XXE pin + streaming wire cap + the subprocess wrapper + the frontend, gated by a hard
+  red-team. **Your call: approve ADR-0019 and I implement it, or adjust the design.**
 - **Logging scope:** per-parser extraction lines and the **redacted diagnostic-export** (R-PII-1/
   R-OBS-1 asks for a user-triggered, redacted log-export) are consciously deferred follow-ups — small,
   safe, and additive whenever you want them.
@@ -114,5 +127,8 @@ clean single-concern commits with rule-ID citations; every decision is in this l
 **Still founder-blocked (unchanged):** the GGUF model + the 3 validation gates; the golden-set eval;
 the `llama-server` supervisor — all need the real model / labeled Gulf CVs / hardware.
 
-**Next safe steps if you want me to continue:** the diagnostic-export; the binary-upload design
-(sign-off only); or a durable/resumable batch runner (R-RUN-1 — currently in-memory, a known gap).
+**Next steps, in priority order:** (1) **approve ADR-0019** → I implement binary upload with its
+subprocess sandbox + hard red-team; (2) the redacted diagnostic-export (small); (3) a
+durable/resumable batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change).
+Founder-blocked items (model, golden-set eval, llama-server supervisor) still need the GGUF + real
+Gulf CVs.
