@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from ghirbal.domain.cv import Block
+from ghirbal.domain.cv import ParseResult
 
 
 class DocumentParser(Protocol):
-    def parse(self, data: bytes, filename: str) -> tuple[Block, ...]: ...
+    def parse(self, data: bytes, filename: str) -> ParseResult: ...

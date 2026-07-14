@@ -96,6 +96,7 @@ def score_cv(
     blocks: tuple[Block, ...],
     rubric: Rubric,
     backend: InferenceBackend,
+    injection_suspected: bool = False,
 ) -> Scorecard:
     if not rubric.approved:
         raise RubricNotApproved(rubric.version)
@@ -119,7 +120,8 @@ def score_cv(
 
     coverage = compute_coverage(coverage_inputs)
     needs_review = (
-        coverage.percent is None
+        injection_suspected  # a CV that attacked the prompt is never a silent strong fit (FIX-3)
+        or coverage.percent is None
         or coverage.must_have_gap
         or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
     )

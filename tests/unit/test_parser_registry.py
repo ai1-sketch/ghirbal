@@ -11,13 +11,13 @@ from ghirbal.domain.errors import UnsupportedFormat
 
 def test_routes_by_extension() -> None:
     registry = RegistryDocumentParser({".txt": TextDocumentParser(), ".md": TextDocumentParser()})
-    blocks = registry.parse(b"first\n\nsecond", "cv.md")
+    blocks = registry.parse(b"first\n\nsecond", "cv.md").blocks
     assert len(blocks) == 2
 
 
 def test_extension_match_is_case_insensitive() -> None:
     registry = RegistryDocumentParser({".txt": TextDocumentParser()})
-    assert registry.parse(b"hello", "CV.TXT")  # not empty
+    assert registry.parse(b"hello", "CV.TXT").blocks  # not empty
 
 
 def test_unknown_extension_rejected() -> None:

@@ -28,5 +28,11 @@ def analyze_cv(
     parser: DocumentParser,
     backend: InferenceBackend,
 ) -> Scorecard:
-    blocks = parser.parse(request.data, request.filename)
-    return score_cv(request.cv_id, blocks, request.rubric, backend)
+    result = parser.parse(request.data, request.filename)
+    return score_cv(
+        request.cv_id,
+        result.blocks,
+        request.rubric,
+        backend,
+        injection_suspected=result.injection_suspected,
+    )

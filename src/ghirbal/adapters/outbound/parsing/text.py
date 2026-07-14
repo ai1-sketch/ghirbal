@@ -7,7 +7,7 @@ strict UTF-8 decode, and a fail-closed error when nothing usable is extracted (I
 
 from __future__ import annotations
 
-from ghirbal.domain.cv import Block, segment_blocks
+from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 _SUPPORTED = (".txt", ".md")
@@ -18,7 +18,7 @@ class TextDocumentParser:
     def __init__(self, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
         self._max_bytes = max_bytes
 
-    def parse(self, data: bytes, filename: str) -> tuple[Block, ...]:
+    def parse(self, data: bytes, filename: str) -> ParseResult:
         if len(data) > self._max_bytes:
             raise ResourceLimitExceeded(
                 f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
@@ -32,4 +32,4 @@ class TextDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return blocks
+        return ParseResult(blocks, has_injection_markers(text))

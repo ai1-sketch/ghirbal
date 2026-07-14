@@ -21,6 +21,6 @@ def parser(request: pytest.FixtureRequest) -> DocumentParser:
 
 
 def test_parse_returns_nonempty_blocks_with_ids(parser: DocumentParser) -> None:
-    blocks = parser.parse(b"first paragraph\n\nsecond paragraph", "cv.txt")
-    assert len(blocks) >= 1
-    assert all(isinstance(b, Block) and b.id and b.text for b in blocks)
+    result = parser.parse(b"first paragraph\n\nsecond paragraph", "cv.txt")
+    assert len(result.blocks) >= 1
+    assert all(isinstance(b, Block) and b.id and b.text for b in result.blocks)

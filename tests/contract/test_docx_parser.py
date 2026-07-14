@@ -22,7 +22,7 @@ def _make_docx(paragraphs: list[str]) -> bytes:
 
 def test_docx_paragraphs_extracted() -> None:
     data = _make_docx(["Python developer, six years.", "Led a team of five."])
-    blocks = DocxDocumentParser().parse(data, "cv.docx")
+    blocks = DocxDocumentParser().parse(data, "cv.docx").blocks
     joined = " ".join(b.text for b in blocks)
     assert "Python developer" in joined
     assert "Led a team" in joined

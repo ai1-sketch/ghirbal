@@ -9,17 +9,13 @@ prove it asks for no number (INV-2); ``PROMPT_VERSION`` stamps provenance (INV-6
 
 from __future__ import annotations
 
-import re
 from importlib.resources import files
 
-from ghirbal.domain.cv import Block, strip_invisible
+from ghirbal.domain.cv import FENCE_RUN, Block, strip_invisible
 from ghirbal.domain.rubric import Rubric
 
 _REQ_PLACEHOLDER = "{{REQUIREMENTS}}"
 _CV_PLACEHOLDER = "{{CV_BLOCKS}}"
-# A whole run of 3+ "<" -> one broken run. Matching the FULL run (greedy) leaves no
-# residue that could re-form "<<<", which a single str.replace pass would (e.g. "<<<<").
-_FENCE_RUN = re.compile(r"<{3,}")
 
 # Loaded once at import from the packaged asset (a fixed constant, not external I/O).
 _TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v1.txt").read_text("utf-8")
@@ -28,7 +24,7 @@ _TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v1.txt").read_tex
 def _sanitize(text: str) -> str:
     """Flatten to one line, strip invisibles, and break any forged data fence (INV-7)."""
     flat = strip_invisible(text).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return _FENCE_RUN.sub("< <<", flat)
+    return FENCE_RUN.sub("< <<", flat)
 
 
 def build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:

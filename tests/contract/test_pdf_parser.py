@@ -20,7 +20,7 @@ def _make_pdf(text: str) -> bytes:
 
 def test_pdf_text_layer_is_extracted() -> None:
     data = _make_pdf("Python developer, six years.\n\nLed a team of five.")
-    blocks = PdfDocumentParser().parse(data, "cv.pdf")
+    blocks = PdfDocumentParser().parse(data, "cv.pdf").blocks
     joined = " ".join(b.text for b in blocks)
     assert "Python developer" in joined
     assert "Led a team" in joined

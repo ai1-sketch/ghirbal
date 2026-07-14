@@ -15,7 +15,7 @@ import zipfile
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 
-from ghirbal.domain.cv import Block, segment_blocks
+from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 
 _DEFAULT_MAX_BYTES = 5_000_000
@@ -25,7 +25,7 @@ class DocxDocumentParser:
     def __init__(self, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
         self._max_bytes = max_bytes
 
-    def parse(self, data: bytes, filename: str) -> tuple[Block, ...]:
+    def parse(self, data: bytes, filename: str) -> ParseResult:
         if len(data) > self._max_bytes:
             raise ResourceLimitExceeded(
                 f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
@@ -39,7 +39,7 @@ class DocxDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return blocks
+        return ParseResult(blocks, has_injection_markers(text))
 
 
 def _extract_text(data: bytes) -> str:

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from ghirbal.domain.cv import Block
+from ghirbal.domain.cv import Block, ParseResult
 
 
 class FakeDocumentParser:
-    def __init__(self, blocks: tuple[Block, ...]) -> None:
+    def __init__(self, blocks: tuple[Block, ...], injection_suspected: bool = False) -> None:
         self._blocks = blocks
+        self._injection_suspected = injection_suspected
 
-    def parse(self, data: bytes, filename: str) -> tuple[Block, ...]:
+    def parse(self, data: bytes, filename: str) -> ParseResult:
         _ = (data, filename)  # canned output regardless of input
-        return self._blocks
+        return ParseResult(self._blocks, self._injection_suspected)

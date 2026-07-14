@@ -30,10 +30,42 @@ def strip_invisible(text: str) -> str:
     return "".join(ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc"))
 
 
+# A run of 3+ "<" — the fence-forgery payload prompt assembly neutralizes. One definition, shared
+# by the scoring prompt and injection detection (never reimplement — batch red team FIX-5).
+FENCE_RUN = re.compile(r"<{3,}")
+
+# Strong text-spoofing / instruction-smuggling code points (a subset of what we strip): bidi
+# controls, the Arabic letter mark, and the invisible Tags block. Plain zero-width spaces are benign
+# copy-paste artifacts and are NOT flagged, so review is not drowned in false positives.
+_SUSPICIOUS = frozenset(
+    {0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+)
+_TAGS_BLOCK = range(0xE0000, 0xE0080)  # invisible Unicode Tags — an instruction-smuggling vector
+
+
+def has_injection_markers(text: str) -> bool:
+    """True if the text carries a fence-forgery run or a text-spoofing control char (INV-7).
+
+    Flags a CV for human review when it tried to inject: sanitization still neutralizes it, but a
+    document that attacked the prompt is one a human should see, never a silent strong fit.
+    """
+    if FENCE_RUN.search(text) is not None:
+        return True
+    return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
+
+
 @dataclass(frozen=True)
 class Block:
     id: BlockId
     text: str
+
+
+@dataclass(frozen=True)
+class ParseResult:
+    """A parsed document: its blocks + whether the raw input carried injection markers (INV-7)."""
+
+    blocks: tuple[Block, ...]
+    injection_suspected: bool = False
 
 
 def segment_blocks(text: str) -> tuple[Block, ...]:
