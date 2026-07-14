@@ -1,0 +1,92 @@
+"""The llama.cpp backend: request shape, response parse, and fail-closed errors (ADR-0013).
+
+All exercised against a mocked HTTP transport — no network, no model (INV-1 holds).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+
+from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
+from ghirbal.application.ports.inference import InferenceRequest
+from ghirbal.domain.errors import (
+    BackendTimeout,
+    BackendUnavailable,
+    InvalidBackendResponse,
+)
+
+_Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def _backend(handler: _Handler) -> LlamaCppBackend:
+    client = httpx.Client(base_url="http://127.0.0.1:9999", transport=httpx.MockTransport(handler))
+    return LlamaCppBackend("http://127.0.0.1:9999", "gemma-test", "a" * 64, client=client)
+
+
+def test_infer_returns_content_and_provenance() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": '{"requirements": []}'})
+
+    result = _backend(handler).infer(InferenceRequest(prompt="p"))
+    assert result.text == '{"requirements": []}'
+    assert result.model_id == "gemma-test"
+    assert result.model_sha256 == "a" * 64
+
+
+def test_grammar_and_greedy_decoding_are_sent() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"content": "{}"})
+
+    _backend(handler).infer(InferenceRequest(prompt="p", grammar='root ::= "x"'))
+    assert captured["grammar"] == 'root ::= "x"'
+    assert captured["temperature"] == 0.0  # determinism (INV-6)
+
+
+def test_non_200_is_invalid_response() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    with pytest.raises(InvalidBackendResponse):
+        _backend(handler).infer(InferenceRequest(prompt="p"))
+
+
+def test_missing_content_is_invalid_response() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"unexpected": 1})
+
+    with pytest.raises(InvalidBackendResponse):
+        _backend(handler).infer(InferenceRequest(prompt="p"))
+
+
+def test_connection_error_is_unavailable() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(BackendUnavailable):
+        _backend(handler).infer(InferenceRequest(prompt="p"))
+
+
+def test_timeout_is_backend_timeout() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(BackendTimeout):
+        _backend(handler).infer(InferenceRequest(prompt="p"))
+
+
+def test_health_reflects_server_status() -> None:
+    def up(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200 if request.url.path == "/health" else 404)
+
+    def down(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    assert _backend(up).health() is True
+    assert _backend(down).health() is False

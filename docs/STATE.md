@@ -2,7 +2,7 @@
 _Last updated: 2026-07-14_
 
 ## Phase
-**Walking-skeleton scaffold built, red-teamed, and fully green.** Concept, identity, and all rules are locked. The hexagonal skeleton passes every gate — ruff, pyright (strict on `src`), import-linter (both contracts KEPT), the invariant guard scripts — and **14 tests** pass.
+**Full product built, red-teamed twice, and fully green.** Concept, identity, and all rules are locked. The complete vertical slice (ingest → score → persist → HTTP → evidence-first UI), all three input formats (text/PDF/DOCX), and the real llama.cpp inference backend (config-gated) are done. Every gate passes — ruff, pyright (strict on `src`), import-linter (both contracts KEPT), the invariant guards — and **67 tests** pass at **96% branch coverage**. The one piece left for end-to-end is the real model, which is founder-blocked on the GGUF file.
 
 ## Done
 - Concept fully evaluated from 4+ angles and stress-tested by adversarial review (Codex `gpt-5.6-sol` + assistants + Fable). All major decisions made and recorded as ADRs (see [`adr/`](adr/)).
@@ -36,14 +36,16 @@ _Last updated: 2026-07-14_
 
 - **DOCX adapter:** `DocxDocumentParser` (python-docx; paragraph + table-cell text; fail-closed on empty/corrupt; text-boxes/headers a documented gap) registered in composition. **Input surface complete (text/md + PDF + DOCX)** — three parsers behind one port, three ADR-0011 proofs. **60 tests, all gates green.**
 
+- **Real inference backend (ADR-0013):** `LlamaCppBackend` — an HTTP client for a local `llama-server` over **loopback** (INV-1), greedy + seeded decoding (INV-6), GBNF-grammar passthrough (INV-7), provenance-stamped results, and every transport/protocol failure mapped to a typed fail-closed error (`BackendUnavailable`/`BackendTimeout`/`InvalidBackendResponse`, INV-4). **Config-gated** in composition (`inference_url` set → real, else fake); settings validate the URL is loopback. Fully unit-tested against a **mocked HTTP transport** (no model, no network). Going live is now `llama-server -m <gguf>` + `GHIRBAL_INFERENCE_URL`. **67 tests, all gates green.**
+
 ## In progress
-- Input formats complete. The one remaining substantial piece is the **real llama.cpp inference backend** (replaces `FakeInferenceBackend` behind the same port) — it is **founder-blocked**: it needs the GGUF model file and the 3 validation gates (Arabic bake-off, license, throughput) on the founder's hardware. Everything else is built, tested, and committed.
+- **The model adapter is built and tested; going live is now config, not code.** What's left: (a) founder-side end-to-end validation — the GGUF + the 3 gates (Arabic bake-off, license, throughput) on real hardware; (b) a `llama-server` process supervisor (R-RUN-2: start/health/restart) so the app owns the model lifecycle; (c) the real scoring **prompt + GBNF grammar** (currently a placeholder — the LLM/scoring engineer's design).
 
 ## Next (1–3 steps)
-1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).
-2. **Minimal evidence-first UI** (number-not-hero) + **red-team the whole slice.**
-3. **Real adapters behind existing ports:** PDF (pymupdf) + DOCX (python-docx) parsers; a real llama.cpp inference backend.
-- **Founder-side, in parallel:** the three validation gates (Arabic bake-off at ship quant, GGUF license, throughput POC) — need real hardware + real Gulf CVs.
+1. **Real scoring prompt + GBNF grammar** (replace the `_build_prompt`/`_build_grammar` placeholder): per-requirement verdict + evidence anchors, grammar-constrained to valid block ids + verdict enums, **no score words** (INV-2). LLM/scoring-engineer design; gate behind the red team.
+2. **`llama-server` process supervisor** (R-RUN-2): start/health/restart the model process (+ Windows job-object cleanup) so the app owns the model lifecycle instead of the operator.
+3. **Packaging:** a one-command local launcher (boot server + open browser) so a non-technical recruiter can run it.
+- **Founder-side, blocks end-to-end:** the GGUF model + the three validation gates (Arabic bake-off at ship quant, GGUF license, throughput POC) — need real hardware + real Gulf CVs.
 
 ## Open questions / blockers
 - Final tagline: keep «يقرأ أولًا · القرار لك دائمًا» (current) vs the earlier "مساعد الريكروتر الأول". *(Leaning: keep the current one.)*
@@ -51,4 +53,4 @@ _Last updated: 2026-07-14_
 - Fairness-sample sizing (a batch-scaled stratified sample, not exactly 3).
 
 ## Resume in 5 minutes
-Ghirbal is a **local, offline, evidence-first CV-review tool** (decision-support, never auto-rejects) — the concept and all rules are locked. Read [`PROJECT.md`](PROJECT.md) for *what*, [`adr/`](adr/) for *why*, and [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) for *how*. Work runs via the **team** in [`team/CHARTER.md`](../team/CHARTER.md): Claude orchestrates, specialists live in `.claude/agents/`, and a 3-lens **red team** gates anything significant. The code isn't started; the next action is **scaffolding the repo** and the **three validation gates** above.
+Ghirbal is a **local, offline, evidence-first CV-review tool** (decision-support, never auto-rejects). The **full product is built and green** — 7 commits, **67 tests, 96% coverage**: ingest → score → persist → HTTP → evidence-first UI, three input formats (text/PDF/DOCX), and a **config-gated real llama.cpp backend**. Read [`PROJECT.md`](PROJECT.md) for *what*, [`adr/`](adr/) (0001–0013) for *why*, [`CODING_STANDARDS.md`](../CODING_STANDARDS.md) for *how*. Work runs via the **team** in [`team/CHARTER.md`](../team/CHARTER.md); a 3-lens **red team** gates anything significant. The next action is the **real scoring prompt + GBNF grammar** (§Next); the last mile (real model, end-to-end) is founder-blocked on the GGUF + validation gates.

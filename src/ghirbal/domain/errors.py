@@ -33,3 +33,15 @@ class ResourceLimitExceeded(GhirbalError):
 
 class CorruptScorecard(GhirbalError):
     """A stored scorecard payload could not be read — fail closed, not a crash (INV-9)."""
+
+
+class BackendUnavailable(GhirbalError):
+    """The local model server could not be reached (R-RUN-2)."""
+
+
+class BackendTimeout(GhirbalError):
+    """The local model server did not respond in time (R-RUN-2)."""
+
+
+class InvalidBackendResponse(GhirbalError):
+    """The local model server returned an unusable response (R-RUN-2)."""

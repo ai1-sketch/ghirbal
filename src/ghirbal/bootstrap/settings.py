@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,11 +31,23 @@ class Settings(BaseSettings):
     data_dir: Path = _default_data_dir()
     max_cv_bytes: int = 2_000_000  # CV upload budget (R-SEC-2)
 
+    # Local model server. Empty -> the fake backend (no model wired yet).
+    inference_url: str = ""  # e.g. http://127.0.0.1:8080 (llama.cpp's llama-server)
+    inference_model_id: str = "gemma-4-e2b"
+    inference_model_sha256: str = "0" * 64  # from the model manifest; stamped as provenance
+
     @field_validator("host")
     @classmethod
     def _loopback_only(cls, value: str) -> str:
         if value not in _LOOPBACK:
             raise ValueError(f"host must be loopback (INV-1); got {value!r}")
+        return value
+
+    @field_validator("inference_url")
+    @classmethod
+    def _inference_loopback(cls, value: str) -> str:
+        if value and urlparse(value).hostname not in _LOOPBACK:
+            raise ValueError(f"inference_url must be loopback (INV-1); got {value!r}")
         return value
 
     @property

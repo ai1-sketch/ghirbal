@@ -16,3 +16,4 @@ Each ADR records **one** decision and its *why*. Accepted ADRs are **immutable**
 | [0010](0010-hexagonal-architecture.md) | Hexagonal (ports & adapters) architecture | Accepted |
 | [0011](0011-design-for-evolution.md) | Design for evolution (open/closed) + extension axes | Accepted |
 | [0012](0012-pdf-parser-pypdfium2.md) | PDF parsing via pypdfium2 | Accepted |
+| [0013](0013-inference-backend-llamacpp.md) | Real inference backend: llama.cpp over loopback HTTP | Accepted |

@@ -12,11 +12,13 @@ from fastapi import FastAPI
 
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
+from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.bootstrap.settings import Settings, load_settings
 
 
@@ -36,7 +38,14 @@ def build_application() -> Application:
     parser = RegistryDocumentParser(
         {".txt": text_parser, ".md": text_parser, ".pdf": pdf_parser, ".docx": docx_parser}
     )
-    backend = FakeInferenceBackend()  # a real llama.cpp backend replaces this later
+    if settings.inference_url:
+        backend: InferenceBackend = LlamaCppBackend(
+            settings.inference_url,
+            settings.inference_model_id,
+            settings.inference_model_sha256,
+        )
+    else:
+        backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake
     repo = SqliteScorecardRepository(settings.db_path)
 
     api = create_app(parser, backend, repo, allowed_hosts=settings.allowed_hosts)
