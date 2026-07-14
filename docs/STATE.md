@@ -32,8 +32,10 @@ _Last updated: 2026-07-14_
 
 - **Red-team gate on the full slice (3 lenses):** 16 findings; **14 fixed, 2 consciously deferred.** Headline: evidence is now the persisted + rendered **claim TEXT**, not opaque block ids (INV-3 actually delivered). Also: reject duplicate requirement ids (INV-8) and negative/NaN weights (INV-4); defensive scorecard read → typed `CorruptScorecard` not a 500 (INV-9); idempotent/checksummed/single-row migrations (R-DATA-1); Origin check + settings-sourced TrustedHost (R-SEC-1); CV size budget + zero-width/bidi stripping (R-SEC-2/INV-7); a CI branch-coverage gate at 96% (R-TEST-4). **49 tests, all gates green.**
 
+- **PDF adapter (ADR-0012):** `PdfDocumentParser` (pypdfium2 text-layer extraction, byte budget, fail-closed on scanned/corrupt PDFs) + `RegistryDocumentParser` (routes by extension) wired in composition. **Proved the extensibility seam: a new format was a new adapter + one registry entry + an ADR, ZERO core change** (import-linter confirmed the layers held). **56 tests, all gates green.**
+
 ## In progress
-- **First vertical slice COMPLETE, red-teamed, hardened, and committed.** Next: swap in real adapters (PDF/DOCX/llama.cpp) behind the existing ports.
+- First slice + a real PDF adapter done and committed. Next real adapters behind the existing ports: **DOCX** (python-docx) and the **real llama.cpp inference backend** (the big one — needs the GGUF model file + the founder's 3 validation gates).
 
 ## Next (1–3 steps)
 1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).

@@ -1,0 +1,41 @@
+"""The PDF parser extracts a text layer and fails closed on a scan (ADR-0012/0006)."""
+
+from __future__ import annotations
+
+import pytest
+from fpdf import FPDF
+
+from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
+from ghirbal.domain.errors import ExtractionError, UnsupportedFormat
+
+
+def _make_pdf(text: str) -> bytes:
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("helvetica", size=12)
+    if text:
+        pdf.multi_cell(0, 10, text)
+    return bytes(pdf.output())
+
+
+def test_pdf_text_layer_is_extracted() -> None:
+    data = _make_pdf("Python developer, six years.\n\nLed a team of five.")
+    blocks = PdfDocumentParser().parse(data, "cv.pdf")
+    joined = " ".join(b.text for b in blocks)
+    assert "Python developer" in joined
+    assert "Led a team" in joined
+
+
+def test_pdf_without_text_fails_closed() -> None:
+    with pytest.raises(ExtractionError):
+        PdfDocumentParser().parse(_make_pdf(""), "cv.pdf")
+
+
+def test_corrupt_pdf_fails_closed() -> None:
+    with pytest.raises(ExtractionError):
+        PdfDocumentParser().parse(b"%PDF-1.7 not really a pdf", "cv.pdf")
+
+
+def test_non_pdf_extension_rejected() -> None:
+    with pytest.raises(UnsupportedFormat):
+        PdfDocumentParser().parse(b"x", "cv.txt")

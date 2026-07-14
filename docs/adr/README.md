@@ -15,3 +15,4 @@ Each ADR records **one** decision and its *why*. Accepted ADRs are **immutable**
 | [0009](0009-name-identity-ghirbal.md) | Name & identity: Ghirbal | Accepted |
 | [0010](0010-hexagonal-architecture.md) | Hexagonal (ports & adapters) architecture | Accepted |
 | [0011](0011-design-for-evolution.md) | Design for evolution (open/closed) + extension axes | Accepted |
+| [0012](0012-pdf-parser-pypdfium2.md) | PDF parsing via pypdfium2 | Accepted |
