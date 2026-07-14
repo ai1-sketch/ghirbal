@@ -55,7 +55,17 @@ textarea {
 
 input[type="file"] { display: block; margin: 0.2rem 0 0.6rem; font: inherit; }
 
-/* batch results: one visible row per candidate — nothing hidden (INV-5) */
+/* batch results: 3 priority bands, one visible row per candidate — nothing hidden (INV-5) */
+.band { margin-top: 1.1rem; }
+.band-head {
+  display: flex; align-items: baseline; gap: 0.5rem; font-weight: 700; margin: 0 0 0.5rem;
+}
+.band-count { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.band-empty { color: var(--muted); font-size: 0.9rem; margin: 0 0 0.4rem; }
+.band-gap .band-head { color: var(--gap); }
+.band-review .band-head { color: var(--amber); }
+.band-strong .band-head { color: var(--go); }
+
 .cv-row {
   display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.8rem;
   border: 1px solid var(--line); border-radius: 10px; margin-bottom: 0.4rem;

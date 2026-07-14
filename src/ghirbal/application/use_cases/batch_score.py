@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.inference import InferenceBackend
@@ -57,6 +58,34 @@ class BatchItem:
 @dataclass(frozen=True)
 class BatchResult:
     items: tuple[BatchItem, ...]
+
+
+class Band(Enum):
+    """Which review section a candidate belongs to (ADR-0017). A projection, not a new judgment."""
+
+    UNREADABLE = "unreadable"  # the CV couldn't be read — a fail-closed review row (INV-4)
+    MUST_HAVE_GAP = "must_have_gap"  # a mandatory requirement not clearly met — look here first
+    NEEDS_REVIEW = "needs_review"  # injection-suspected / percent None / an unassessable
+    STRONG = "strong"  # clean by construction: real percent, no gap, no review flag
+
+
+def classify_band(item: BatchItem) -> Band:
+    """Place a candidate in exactly one band via a priority ladder — first match wins (ADR-0017).
+
+    ``must_have_gap`` implies ``needs_review`` in the domain, so it is checked FIRST or its band
+    would always be empty. Total by construction: every item maps to one band, so no candidate is
+    dropped from the roster or the export (INV-5). Fail-closed: an unscored/summary-less item (which
+    should not occur — a scored item always carries a summary) lands in needs-review, never strong.
+    """
+    if item.error is not None:
+        return Band.UNREADABLE
+    if item.summary is None:
+        return Band.NEEDS_REVIEW  # defensive: never silently promote an unknown to STRONG (INV-4)
+    if item.summary.must_have_gap:
+        return Band.MUST_HAVE_GAP
+    if item.summary.needs_review:
+        return Band.NEEDS_REVIEW
+    return Band.STRONG
 
 
 def score_batch(

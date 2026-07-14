@@ -102,7 +102,7 @@ async function approveAndAnalyze(version) {
       return;
     }
     const items = await pollBatch((await start.json()).job_id);
-    if (items) await renderResults(items); // null → poll ended on an error, message already shown
+    if (items) renderResults(items); // null → poll ended on an error, message already shown
   } catch (err) {
     resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
   }
@@ -129,42 +129,79 @@ async function pollBatch(jobId) {
   }
 }
 
-async function renderResults(items) {
+// Three sections in human-priority order: a mandatory-requirement gap first, then anything needing a
+// look (unreadable CVs live here under a distinct chip), then the clean fits. The bands come from the
+// server (BatchItemOut.band, ADR-0017) so the client never re-derives them. Every candidate lands in
+// exactly one section — nobody is hidden (INV-5). Renders straight from the poll payload — no fetch.
+const SECTIONS = [
+  { title: "نقص في متطلب إلزامي", cls: "band-gap", bands: ["must_have_gap"] },
+  { title: "بحاجة مراجعة", cls: "band-review", bands: ["needs_review", "unreadable"] },
+  { title: "مطابقة قوية", cls: "band-strong", bands: ["strong"] },
+];
+
+function renderResults(items) {
   resultEl.innerHTML = "";
   const head = document.createElement("p");
   head.className = "lbl";
   head.textContent = "النتائج (" + items.length + " مرشّح) — كل مرشّح ظاهر، القرار لك:";
   resultEl.appendChild(head);
-
-  for (const item of items) {
-    const row = document.createElement("div");
-    row.className = "cv-row";
-    const name = document.createElement("span");
-    name.className = "cv-name";
-    const bdi = document.createElement("bdi");
-    bdi.textContent = item.filename;
-    name.appendChild(bdi);
-    row.appendChild(name);
-
-    if (item.error) {
-      row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
-    } else {
-      try {
-        const resp = await fetch("/scorecard/" + item.scorecard_id);
-        if (!resp.ok) throw new Error("scorecard unreadable");
-        const card = await resp.json();
-        const pct = document.createElement("span");
-        pct.className = "cv-pct";
-        pct.textContent = card.coverage.percent === null ? "—" : card.coverage.percent + "%";
-        row.appendChild(pct);
-        if (card.needs_review) row.appendChild(chip("v-partial", "بحاجة مراجعة"));
-      } catch {
-        // one unreadable scorecard is one review row, never a roster-wide wipe (INV-5)
-        row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
-      }
-    }
-    resultEl.appendChild(row);
+  for (const section of SECTIONS) {
+    const rows = items.filter((it) => section.bands.includes(it.band)).sort(byPercentDesc);
+    resultEl.appendChild(renderBand(section, rows));
   }
+}
+
+function renderBand(section, rows) {
+  const box = document.createElement("section");
+  box.className = "band " + section.cls;
+  const h = document.createElement("p");
+  h.className = "band-head";
+  const title = document.createElement("span");
+  title.textContent = section.title;
+  const count = document.createElement("span");
+  count.className = "band-count";
+  count.textContent = "(" + rows.length + ")"; // empty bands still show a 0 — honest (INV-5)
+  h.appendChild(title);
+  h.appendChild(count);
+  box.appendChild(h);
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "band-empty";
+    empty.textContent = "لا أحد في هذه الفئة";
+    box.appendChild(empty);
+    return box;
+  }
+  for (const item of rows) box.appendChild(candidateRow(item));
+  return box;
+}
+
+function candidateRow(item) {
+  const row = document.createElement("div");
+  row.className = "cv-row";
+  const name = document.createElement("span");
+  name.className = "cv-name";
+  const bdi = document.createElement("bdi");
+  bdi.textContent = item.filename; // textContent, never innerHTML — XSS-safe
+  name.appendChild(bdi);
+  row.appendChild(name);
+  if (item.error) {
+    row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
+    return row;
+  }
+  const pct = document.createElement("span");
+  pct.className = "cv-pct";
+  const p = item.summary ? item.summary.percent : null;
+  // "—" only for a null percent (fail-closed); a real 0% stays "0%" — never coalesce either way (INV-4).
+  pct.textContent = p === null || p === undefined ? "—" : p + "%";
+  row.appendChild(pct);
+  return row;
+}
+
+// Sort a band by coverage descending; a null/unreadable percent sorts last.
+function byPercentDesc(a, b) {
+  const pa = a.summary && a.summary.percent !== null ? a.summary.percent : -1;
+  const pb = b.summary && b.summary.percent !== null ? b.summary.percent : -1;
+  return pb - pa;
 }
 
 document.getElementById("prepare").addEventListener("click", prepare);

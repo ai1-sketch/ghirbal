@@ -7,7 +7,15 @@ import json
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
-from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv, score_batch
+from ghirbal.application.use_cases.batch_score import (
+    AnalysisPorts,
+    Band,
+    BandSummary,
+    BatchCv,
+    BatchItem,
+    classify_band,
+    score_batch,
+)
 from ghirbal.domain.cv import ParseResult
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory
@@ -112,3 +120,23 @@ def test_non_ghirbal_error_is_a_review_row_not_a_batch_wide_crash() -> None:
     result = score_batch((_cv("a"), _cv("b")), _rubric(), ports)
     assert len(result.items) == 2  # loop completed, nothing dropped
     assert all(i.scorecard_id is None and i.error for i in result.items)  # both are review rows
+
+
+def _item(summary: BandSummary | None, error: str | None = None) -> BatchItem:
+    return BatchItem("id", "cv.txt", None if error else "sc", error, summary)
+
+
+def test_classify_band_priority_ladder() -> None:
+    assert classify_band(_item(BandSummary(90.0, False, False))) is Band.STRONG
+    assert classify_band(_item(BandSummary(None, True, False))) is Band.NEEDS_REVIEW
+    # must_have_gap implies needs_review, so a gap is checked FIRST or its band is always empty:
+    assert classify_band(_item(BandSummary(40.0, True, True))) is Band.MUST_HAVE_GAP
+    assert classify_band(_item(None, error="unreadable")) is Band.UNREADABLE
+    assert classify_band(_item(None)) is Band.NEEDS_REVIEW  # defensive: never STRONG (INV-4)
+
+
+def test_classify_band_is_total_over_every_combination() -> None:
+    # Every candidate lands in exactly one band — no None, so nobody is ever dropped (INV-5).
+    for gap in (True, False):
+        for rev in (True, False):
+            assert classify_band(_item(BandSummary(None, rev, gap))) in Band

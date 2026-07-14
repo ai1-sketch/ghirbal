@@ -9,6 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
+from ghirbal.application.use_cases.batch_score import classify_band
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
@@ -148,6 +149,7 @@ class BatchItemOut(BaseModel):
     scorecard_id: str | None  # set when scored
     error: str | None  # set when the CV could not be read — a visible review row (INV-5)
     summary: BandSummaryOut | None = None  # set when scored; lets the roster band with no re-fetch
+    band: str  # review section, computed once server-side via classify_band (ADR-0017, one source)
 
 
 class BatchStatusOut(BaseModel):
@@ -178,6 +180,7 @@ def batch_status_to_out(snap: BatchJobSnapshot) -> BatchStatusOut:
                     if i.summary is not None
                     else None
                 ),
+                band=classify_band(i).value,
             )
             for i in items
         ],
