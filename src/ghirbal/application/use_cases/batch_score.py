@@ -1,0 +1,71 @@
+"""Use-case: score a batch of CVs against ONE approved rubric (ADR-0016, Phase 2).
+
+Loops the single-CV analysis over many CVs. A CV that can't be read becomes a first-class result
+flagged for the human, never a silent drop or a crash of the whole batch (INV-4/5). Progress is
+reported so the caller can poll done/total while the batch runs unattended.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from ghirbal.application.ports.document import DocumentParser
+from ghirbal.application.ports.inference import InferenceBackend
+from ghirbal.application.ports.repository import ScorecardRepository
+from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
+from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
+from ghirbal.domain.errors import GhirbalError
+from ghirbal.domain.rubric import Rubric
+
+
+@dataclass(frozen=True)
+class AnalysisPorts:
+    parser: DocumentParser
+    backend: InferenceBackend
+    repo: ScorecardRepository
+
+
+@dataclass(frozen=True)
+class BatchCv:
+    cv_id: str
+    filename: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class BatchItem:
+    cv_id: str
+    filename: str
+    scorecard_id: str | None  # set when scored
+    error: str | None  # set when the CV couldn't be read — a first-class review row (INV-5)
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    items: tuple[BatchItem, ...]
+
+
+def score_batch(
+    cvs: tuple[BatchCv, ...],
+    rubric: Rubric,
+    ports: AnalysisPorts,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> BatchResult:
+    total = len(cvs)
+    items: list[BatchItem] = []
+    for done, cv in enumerate(cvs, start=1):
+        items.append(_score_one(cv, rubric, ports))
+        if on_progress is not None:
+            on_progress(done, total)
+    return BatchResult(tuple(items))
+
+
+def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts) -> BatchItem:
+    try:
+        request = AnalyzeCvRequest(cv.cv_id, cv.data, cv.filename, rubric)
+        result = analyze_and_store(request, ports.parser, ports.backend, ports.repo)
+        return BatchItem(cv.cv_id, cv.filename, result.scorecard_id, None)
+    except GhirbalError as exc:
+        # An unreadable/oversized CV never crashes the batch or vanishes — it becomes a review row.
+        return BatchItem(cv.cv_id, cv.filename, None, str(exc) or type(exc).__name__)
