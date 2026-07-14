@@ -25,10 +25,13 @@ _Last updated: 2026-07-14_
 
 - **Persistence:** `ScorecardRepository` port + `SqliteScorecardRepository` (forward-only checksummed migrations on open, append-only immutable rows, `foreign_keys`/`busy_timeout`/WAL pragmas, schema-versioned JSON payload + key columns) + `InMemoryScorecardRepository` fake + a contract-test suite (save→get round-trip, distinct ids, missing→None). **30 tests pass, all gates green.**
 
-- **HTTP wiring:** `analyze_and_store` use-case (parse→score→persist) + FastAPI endpoints (`POST /analyze`, `GET /scorecard/{id}`, `GET /health`) with injected ports (no bootstrap import), localhost-locked (TrustedHost + CSP), Pydantic request/response DTOs (domain↔API), and the composition root wiring TextDocumentParser + FakeInferenceBackend + SQLite repo. API tests via in-process TestClient. **35 tests pass, all gates green.**
+- **HTTP wiring:** `analyze_and_store` use-case + FastAPI endpoints (`POST /analyze`, `GET /scorecard/{id}`, `GET /health`) with injected ports, localhost-locked (TrustedHost + CSP), Pydantic DTOs, composition wiring.
+- **Local UI:** a single-page, build-free, no-CDN, RTL-Arabic, **evidence-first** UI (per-requirement verdicts + anchors are the hero, the coverage % is secondary, a review banner leads) served with a strict same-origin CSP.
+- **Bug found by RUNNING the real app (not unit tests):** `SqliteScorecardRepository` was used across uvicorn's worker threads → 500. Fixed (`check_same_thread=False` + a serializing lock, R-DATA-3) and locked with a real-SQLite-through-API regression test.
+- **Live-verified:** the wired server boots (uvicorn); `/health`, `/`, `/static/*`, and `POST /analyze` all work end-to-end (fail-closed visible when the model returns nothing); the UI renders in the browser. **39 tests, all gates green.**
 
 ## In progress
-- **Backend vertical slice is end-to-end via HTTP and committed.** Next: a minimal browser UI (evidence-first) + red-team the whole slice, then swap in real adapters.
+- **First vertical slice COMPLETE end-to-end, live-verified, and committed.** Next: red-team the whole slice, then swap in real adapters.
 
 ## Next (1–3 steps)
 1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).

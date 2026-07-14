@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>غِربال</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="top">
+    <h1>غِربال</h1>
+    <p class="tag">يقرأ أولًا · القرار لك دائمًا</p>
+  </header>
+
+  <main>
+    <section class="panel">
+      <label class="lbl" for="cv">السيرة الذاتية</label>
+      <textarea id="cv" rows="8">مطوّر Python بخبرة 6 سنوات في القطاع المصرفي.
+
+قاد فريقًا من خمسة مهندسين على مدى سنتين.</textarea>
+
+      <label class="lbl">المتطلبات</label>
+      <div id="reqs"></div>
+      <button id="add" type="button" class="ghost">+ إضافة متطلب</button>
+
+      <label class="approve">
+        <input type="checkbox" id="approved" checked />
+        اعتمدتُ هذه المعايير للمراجعة (مطلوب قبل التحليل)
+      </label>
+
+      <button id="analyze" type="button" class="primary">حلّل</button>
+    </section>
+
+    <section id="result" class="result" hidden></section>
+  </main>
+
+  <footer class="foot">أداة مساعدة — القرار النهائي للإنسان. لا شيء يغادر جهازك.</footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
