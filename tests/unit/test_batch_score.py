@@ -19,6 +19,9 @@ _CANNED = json.dumps(
         ]
     }
 )
+_UNASSESSABLE = json.dumps(
+    {"requirements": [{"requirement_id": "R1", "verdict": "unassessable", "support_block_ids": []}]}
+)
 
 
 def _ports() -> AnalysisPorts:
@@ -52,6 +55,34 @@ def test_unreadable_cv_is_a_review_row_not_a_drop() -> None:
     by_id = {i.cv_id: i for i in result.items}
     assert by_id["ok"].scorecard_id is not None and by_id["ok"].error is None
     assert by_id["bad"].scorecard_id is None and by_id["bad"].error is not None  # a review row
+
+
+def test_scored_item_carries_a_band_summary() -> None:
+    (item,) = score_batch((_cv("a"),), _rubric(), _ports()).items
+    assert item.summary is not None
+    assert item.summary.percent == 100.0  # code-computed (one supported must-have), INV-2/3
+    assert item.summary.needs_review is False
+    assert item.summary.must_have_gap is False
+
+
+def test_error_item_has_no_summary() -> None:
+    # .pdf is unsupported by the text parser -> a review row with no scorecard and no summary.
+    (item,) = score_batch((_cv("bad", filename="cv.pdf"),), _rubric(), _ports()).items
+    assert item.error is not None and item.scorecard_id is None
+    assert item.summary is None  # summary pairs with scorecard_id (INV-4/5)
+
+
+def test_fail_closed_summary_carries_null_percent_never_zero() -> None:
+    ports = AnalysisPorts(
+        TextDocumentParser(),
+        FakeInferenceBackend(canned_text=_UNASSESSABLE),
+        InMemoryScorecardRepository(),
+    )
+    (item,) = score_batch((_cv("a"),), _rubric(), ports).items
+    assert item.summary is not None
+    assert item.summary.percent is None  # fail-closed — NOT 0 (INV-4)
+    assert item.summary.needs_review is True
+    assert item.summary.must_have_gap is True  # an unjudged must-have is not met (ADR-0015)
 
 
 def test_progress_is_reported() -> None:

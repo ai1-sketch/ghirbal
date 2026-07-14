@@ -45,3 +45,14 @@ intermediate events — coupling); gap sub-grouping (flat sorted band in v1). Al
 - INV-8 becomes server-enforced, not browser-enforced — robust for a future adopter who writes their own client.
 - Batch mechanics stay simple: a batch use-case enqueues, runs after the single approval, polls a coarse `done/total`
   counter, isolates per-CV failures. No streaming infra required for correctness.
+
+## Amendment (2026-07-14): the band summary rides the snapshot (Phase 3, S1)
+The v1 poll payload returned only `{cv_id, filename, scorecard_id, error}` per candidate, so the client re-fetched
+`GET /scorecard/{id}` **per candidate** just to read the coverage % + review flags — 200–500 serial round-trips to draw
+the roster, and a second fetch that could fail and wrongly blank a row. **Decision:** `_score_one` already holds the full
+`Scorecard` it just scored; it now also emits a `BandSummary{percent, needs_review, must_have_gap}` — the exact scalars the
+3 bands need — carried `BatchItem → BatchJobSnapshot → BatchItemOut.summary`. The roster and the export render from **one**
+poll response; the per-item fetch (and its failure mode) is deleted. Full `evidence_quotes` are **not** carried — they are
+fetched on demand only when a recruiter expands a row (Phase 3, S3). `percent` remains the code-computed `Coverage.percent`
+(INV-2/3), `None` when nothing was assessable, never coalesced to 0 (INV-4). `batch_status_to_out` stays a pure
+snapshot→DTO mapper — no repo access, no domain type on the wire (R-ARCH-6).

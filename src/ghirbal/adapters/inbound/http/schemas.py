@@ -136,11 +136,18 @@ class BatchStartOut(BaseModel):
     total: int
 
 
+class BandSummaryOut(BaseModel):
+    percent: float | None  # code-computed coverage (INV-2/3); None = fail-closed, never 0 (INV-4)
+    needs_review: bool
+    must_have_gap: bool
+
+
 class BatchItemOut(BaseModel):
     cv_id: str
     filename: str
     scorecard_id: str | None  # set when scored
     error: str | None  # set when the CV could not be read — a visible review row (INV-5)
+    summary: BandSummaryOut | None = None  # set when scored; lets the roster band with no re-fetch
 
 
 class BatchStatusOut(BaseModel):
@@ -158,7 +165,19 @@ def batch_status_to_out(snap: BatchJobSnapshot) -> BatchStatusOut:
         total=snap.total,
         items=[
             BatchItemOut(
-                cv_id=i.cv_id, filename=i.filename, scorecard_id=i.scorecard_id, error=i.error
+                cv_id=i.cv_id,
+                filename=i.filename,
+                scorecard_id=i.scorecard_id,
+                error=i.error,
+                summary=(
+                    BandSummaryOut(
+                        percent=i.summary.percent,
+                        needs_review=i.summary.needs_review,
+                        must_have_gap=i.summary.must_have_gap,
+                    )
+                    if i.summary is not None
+                    else None
+                ),
             )
             for i in items
         ],
