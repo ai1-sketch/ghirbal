@@ -28,10 +28,13 @@ uv sync --frozen                 # install (frozen lockfile)
 ruff check . && ruff format .    # lint + format
 pyright                          # strict type check
 lint-imports                     # architecture (import-linter) contracts
+uv run python scripts/check_file_length.py       # CON-SIZE — ≤400 lines/file (incl. .js)
+uv run python scripts/check_no_score_prompts.py  # INV-2 — no numeric prompt to the model
 uv run pytest                    # unit + integration
+node --test "tests/js/**/*.test.mjs"  # front-end unit tests (zero deps, ADR-0018)
 uv run pytest -m golden          # golden-set eval gate
 ```
-Run lint + types + import-linter + unit tests, and they must pass, **before proposing any change**.
+Run the **whole** gate above — lint + types + import-linter + **file-length** + no-score-prompt + Python **and** JS tests — and it must pass, **before proposing any change**. (These are exactly the CI steps; running a subset is how a ≤400 violation slipped in once.)
 
 ## Agent behavior
 - Do **not** add a dependency without asking (H-8). Do **not** create an abstraction before the 3rd repetition (R-CODE-9).

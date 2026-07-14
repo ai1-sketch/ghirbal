@@ -22,8 +22,7 @@ from ghirbal.application.use_cases.batch_score import Band
 from ghirbal.domain.value_objects import Verdict
 
 _VOCAB_JS = (
-    Path(__file__).resolve().parents[2]
-    / "src/ghirbal/adapters/inbound/http/static/js/vocab.js"
+    Path(__file__).resolve().parents[2] / "src/ghirbal/adapters/inbound/http/static/js/vocab.js"
 ).read_text(encoding="utf-8")
 
 
