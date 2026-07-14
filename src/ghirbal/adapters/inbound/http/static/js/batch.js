@@ -1,0 +1,68 @@
+// Step 2: after the human approves (INV-8), the whole batch is scored unattended and polled. The
+// poller fails closed — a gone/failed job stops it, never a silent forever-spin (INV-4).
+
+import { postJson } from "./api.js";
+import { cvsEl, resultEl } from "./dom.js";
+import { renderResults } from "./results.js";
+
+export async function approveAndAnalyze(version) {
+  resultEl.hidden = false;
+  const cvs = await readFiles(cvsEl.files);
+  if (!cvs.length) {
+    resultEl.innerHTML = "<p class='review'>اختر ملف سيرة واحدًا على الأقل.</p>";
+    return;
+  }
+  resultEl.innerHTML = "<p class='muted'>يعتمد المعايير…</p>";
+  try {
+    const approved = await postJson("/rubric/" + version + "/approve");
+    if (!approved.ok) {
+      resultEl.innerHTML = "<p class='review'>تعذّر الاعتماد.</p>";
+      return;
+    }
+    const start = await postJson("/batch", { rubric_version: version, cvs: cvs });
+    if (!start.ok) {
+      resultEl.innerHTML = "<p class='review'>تعذّر بدء الفرز.</p>";
+      return;
+    }
+    const items = await pollBatch((await start.json()).job_id);
+    if (items) renderResults(items); // null → poll ended on an error, message already shown
+  } catch {
+    resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
+  }
+}
+
+function readFiles(fileList) {
+  return Promise.all(
+    Array.from(fileList).map(
+      (file, idx) =>
+        new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: reader.result });
+          reader.onerror = () =>
+            resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: "" });
+          reader.readAsText(file);
+        }),
+    ),
+  );
+}
+
+async function pollBatch(jobId) {
+  for (;;) {
+    const resp = await fetch("/batch/" + jobId);
+    if (!resp.ok) {
+      // the job is gone (e.g. server restarted) — never spin forever (INV-4)
+      resultEl.innerHTML = "<p class='review'>تعذّرت متابعة الفرز.</p>";
+      return null;
+    }
+    const st = await resp.json();
+    if (st.status === "done") return st.items;
+    if (st.status !== "running") {
+      // any terminal-but-not-done state ("failed") stops the poll — no silent hang (INV-4)
+      resultEl.innerHTML = "<p class='review'>تعذّر إكمال الفرز.</p>";
+      return null;
+    }
+    resultEl.innerHTML = "<p class='muted'>يقرأ السِّيَر… " + st.done + " من " + st.total + "</p>";
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}

@@ -27,12 +27,13 @@ def test_index_page_served() -> None:
     resp = _client().get("/")
     assert resp.status_code == 200
     assert "غِربال" in resp.text
-    assert "/static/app.js" in resp.text  # assets are local, not a CDN
+    assert "/static/js/main.js" in resp.text  # ES-module entry, local, not a CDN
 
 
 def test_static_assets_served() -> None:
     client = _client()
-    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/js/main.js").status_code == 200
+    assert client.get("/static/js/export.js").status_code == 200
     assert client.get("/static/app.css").status_code == 200
 
 

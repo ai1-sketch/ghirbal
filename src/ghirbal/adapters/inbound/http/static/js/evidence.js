@@ -1,0 +1,77 @@
+// Click-to-expand evidence (INV-3). A scored row reveals each requirement's verdict + the applicant's
+// OWN anchored quotes, fetched lazily on first open (one request per row a human reads, never N+1).
+
+import { chip } from "./dom.js";
+import { rubricById } from "./state.js";
+import { VERDICT_AR } from "./vocab.js";
+
+// Turn a scored row into an expandable one: a caret + a lazily-loaded detail panel.
+export function attachEvidence(item, wrap, row) {
+  const caret = document.createElement("span");
+  caret.className = "caret";
+  caret.textContent = "▸";
+  row.appendChild(caret);
+  row.classList.add("expandable");
+  const detail = document.createElement("div");
+  detail.className = "cv-detail";
+  detail.hidden = true;
+  wrap.appendChild(detail);
+  row.addEventListener("click", () => toggleDetail(item, row, detail, caret));
+}
+
+async function toggleDetail(item, row, detail, caret) {
+  const opening = detail.hidden;
+  detail.hidden = !opening;
+  row.classList.toggle("open", opening);
+  caret.textContent = opening ? "▾" : "▸";
+  if (opening && !detail.dataset.loaded) await loadEvidence(item, detail);
+}
+
+async function loadEvidence(item, detail) {
+  detail.dataset.loaded = "1"; // set before the await so a fast double-click can't double-fetch
+  detail.textContent = "يقرأ الأدلّة…";
+  try {
+    const resp = await fetch("/scorecard/" + item.scorecard_id);
+    if (!resp.ok) throw new Error("scorecard unreadable");
+    const card = await resp.json();
+    detail.textContent = "";
+    detail.appendChild(renderEvidence(card));
+  } catch {
+    // one unreadable scorecard affects only THIS row's panel — the roster is untouched (INV-5)
+    detail.dataset.loaded = ""; // allow a retry on the next open
+    detail.textContent = "";
+    const err = document.createElement("p");
+    err.className = "review";
+    err.textContent = "تعذّرت قراءة الأدلّة.";
+    detail.appendChild(err);
+  }
+}
+
+function renderEvidence(card) {
+  const list = document.createElement("div");
+  list.className = "scored";
+  for (const s of card.scored) {
+    const box = document.createElement("div");
+    box.className = "scored-item";
+    const head = document.createElement("div");
+    head.className = "scored-head";
+    const label = document.createElement("span");
+    label.className = "req-label";
+    const lbdi = document.createElement("bdi");
+    lbdi.textContent = rubricById[s.requirement_id] || s.requirement_id; // text, fall back to id
+    label.appendChild(lbdi);
+    head.appendChild(label);
+    head.appendChild(chip("v-" + s.verdict, VERDICT_AR[s.verdict] || s.verdict));
+    box.appendChild(head);
+    for (const quote of s.evidence) {
+      const q = document.createElement("p");
+      q.className = "quote";
+      const qbdi = document.createElement("bdi");
+      qbdi.textContent = quote; // the applicant's own CV text — textContent, never innerHTML (INV-3)
+      q.appendChild(qbdi);
+      box.appendChild(q);
+    }
+    list.appendChild(box);
+  }
+  return list;
+}

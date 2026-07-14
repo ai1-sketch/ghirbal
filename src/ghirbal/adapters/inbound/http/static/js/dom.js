@@ -1,0 +1,14 @@
+// Shared DOM handles + tiny element helpers. Element refs resolve at module load, which (for a
+// type="module" script — deferred by default) runs after the HTML is parsed.
+
+export const mustsEl = document.getElementById("musts");
+export const cvsEl = document.getElementById("cvs");
+export const confirmEl = document.getElementById("confirm");
+export const resultEl = document.getElementById("result");
+
+export function chip(cls, text) {
+  const span = document.createElement("span");
+  span.className = "chip " + cls;
+  span.textContent = text;
+  return span;
+}

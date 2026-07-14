@@ -1,0 +1,116 @@
+// Step 1 + the one human gate (INV-8): assemble criteria on the server (stored PENDING), show them
+// grouped by category for a deliberate review, and only advance on an explicit approval click.
+
+import { postJson } from "./api.js";
+import { confirmEl, cvsEl, mustsEl, resultEl } from "./dom.js";
+import { setRubric } from "./state.js";
+import { approveAndAnalyze } from "./batch.js";
+
+export async function prepare() {
+  confirmEl.hidden = true;
+  resultEl.hidden = true;
+  const resp = await postJson("/rubric", { must_have_text: mustsEl.value });
+  confirmEl.hidden = false;
+  if (resp.status === 422) {
+    confirmEl.innerHTML = "<p class='review'>أضِف متطلبًا إلزاميًا واحدًا على الأقل.</p>";
+    return;
+  }
+  if (!resp.ok) {
+    confirmEl.innerHTML = "<p class='review'>تعذّر تحضير المعايير.</p>";
+    return;
+  }
+  renderConfirm(await resp.json());
+}
+
+// Never auto-advances; "عدّل" returns to the form to change the criteria or files.
+function renderConfirm(rubric) {
+  confirmEl.innerHTML = "";
+  setRubric(rubric.requirements); // labels for the evidence panel (S3)
+
+  const head = document.createElement("p");
+  head.className = "lbl";
+  head.textContent = "راجِع المعايير قبل الاعتماد — القرار لك:";
+  confirmEl.appendChild(head);
+
+  const meta = document.createElement("p");
+  meta.className = "confirm-meta muted";
+  const nCvs = cvsEl.files ? cvsEl.files.length : 0;
+  // Scope + provenance, so the human approves a SPECIFIC, versioned rubric (INV-8), not a vague list.
+  meta.textContent =
+    rubric.requirements.length +
+    " معايير · " +
+    nCvs +
+    " سيرة مختارة · النسخة " +
+    rubric.version.slice(0, 8);
+  confirmEl.appendChild(meta);
+
+  // Mandatory criteria first; render a group only if it has members (typed-only today = all إلزامي).
+  const GROUPS = [
+    { key: "must_have", title: "إلزامي", must: true },
+    { key: "nice_to_have", title: "مفضّل", must: false },
+  ];
+  for (const g of GROUPS) {
+    const reqs = rubric.requirements.filter((r) => r.category === g.key);
+    if (reqs.length) confirmEl.appendChild(renderCriteriaGroup(g, reqs));
+  }
+
+  const trust = document.createElement("p");
+  trust.className = "confirm-trust";
+  trust.textContent = "لن يُرفض أحد تلقائيًا — القرار النهائي لك.";
+  confirmEl.appendChild(trust);
+
+  confirmEl.appendChild(confirmActions(rubric.version));
+}
+
+function confirmActions(version) {
+  const actions = document.createElement("div");
+  actions.className = "confirm-actions";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "secondary";
+  edit.textContent = "عدّل";
+  edit.addEventListener("click", () => {
+    confirmEl.hidden = true; // back to the form to change criteria/files, then re-prepare
+  });
+  const approve = document.createElement("button");
+  approve.type = "button";
+  approve.className = "primary";
+  approve.textContent = "اعتمد المعايير وحلّل السِّيَر";
+  approve.addEventListener("click", () => approveAndAnalyze(version));
+  actions.appendChild(edit);
+  actions.appendChild(approve);
+  return actions;
+}
+
+function renderCriteriaGroup(group, reqs) {
+  const box = document.createElement("section");
+  box.className = "cat-group";
+  const h = document.createElement("p");
+  h.className = "cat-head";
+  const title = document.createElement("span");
+  title.textContent = group.title;
+  const count = document.createElement("span");
+  count.className = "band-count";
+  count.textContent = "(" + reqs.length + ")";
+  h.appendChild(title);
+  h.appendChild(count);
+  box.appendChild(h);
+
+  const list = document.createElement("ul");
+  list.className = "criteria";
+  for (const r of reqs) {
+    const li = document.createElement("li");
+    if (group.must) {
+      const badge = document.createElement("span");
+      badge.className = "must-badge";
+      badge.textContent = "إلزامي";
+      li.appendChild(badge);
+    }
+    const bdi = document.createElement("bdi");
+    bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
+    li.appendChild(bdi);
+    list.appendChild(li);
+  }
+  box.appendChild(list);
+  return box;
+}
