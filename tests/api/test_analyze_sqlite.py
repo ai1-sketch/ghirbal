@@ -18,24 +18,13 @@ from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import InMemoryRubricStore
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 
-_BODY = {
-    "cv_id": "cv1",
-    "filename": "cv.txt",
-    "content": "Python developer, 6 years.\n\nLed a team.",
-    "rubric": {
-        "requirements": [{"id": "r1", "text": "python", "category": "must_have", "weight": 1.0}],
-        "version": "v1",
-        "approved": True,
-    },
-}
-
 
 def test_analyze_and_fetch_with_real_sqlite(tmp_path: Path) -> None:
     repo = SqliteScorecardRepository(tmp_path / "ghirbal.db")
     canned = json.dumps(
         {
             "requirements": [
-                {"requirement_id": "r1", "verdict": "supported", "support_block_ids": ["B1"]}
+                {"requirement_id": "R1", "verdict": "supported", "support_block_ids": ["B1"]}
             ]
         }
     )
@@ -48,7 +37,15 @@ def test_analyze_and_fetch_with_real_sqlite(tmp_path: Path) -> None:
         headers={"Origin": "http://localhost", "X-CSRF-Token": app.state.csrf_token},
     )
 
-    resp = client.post("/analyze", json=_BODY)
+    version = client.post("/rubric", json={"must_have_text": "python"}).json()["version"]
+    client.post(f"/rubric/{version}/approve")
+    body = {
+        "cv_id": "cv1",
+        "filename": "cv.txt",
+        "content": "Python developer, 6 years.\n\nLed a team.",
+        "rubric_version": version,
+    }
+    resp = client.post("/analyze", json=body)
     assert resp.status_code == 200  # would be 500 (cross-thread SQLite) before the fix
     fetched = client.get(f"/scorecard/{resp.json()['scorecard_id']}")
     assert fetched.status_code == 200

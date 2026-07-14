@@ -16,22 +16,28 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryScorecardRepository,
 )
 
+# The assembled rubric gives its single must-have the id R1 (assemble_rubric).
 _SUPPORTED_R1 = json.dumps(
     {
         "requirements": [
-            {"requirement_id": "r1", "verdict": "supported", "support_block_ids": ["B1"]}
+            {"requirement_id": "R1", "verdict": "supported", "support_block_ids": ["B1"]}
         ]
     }
 )
+_CV = "Python developer, 6 years.\n\nLed a team."
 
 
-def _client(canned: str = _SUPPORTED_R1) -> TestClient:
-    app = create_app(
+def _app() -> Any:
+    return create_app(
         TextDocumentParser(),
-        FakeInferenceBackend(canned_text=canned),
+        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
         InMemoryScorecardRepository(),
         InMemoryRubricStore(),
     )
+
+
+def _client() -> TestClient:
+    app = _app()
     # Default Origin + CSRF token simulate the local browser UI (both required on mutations).
     return TestClient(
         app,
@@ -40,87 +46,55 @@ def _client(canned: str = _SUPPORTED_R1) -> TestClient:
     )
 
 
-def _body(**over: Any) -> dict[str, Any]:
+def _approved(client: TestClient, must_have: str = "python") -> str:
+    version = client.post("/rubric", json={"must_have_text": must_have}).json()["version"]
+    client.post(f"/rubric/{version}/approve")
+    return version
+
+
+def _body(version: str, **over: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
         "cv_id": "cv1",
         "filename": "cv.txt",
-        "content": "Python developer, 6 years.\n\nLed a team.",
-        "rubric": {
-            "requirements": [
-                {"id": "r1", "text": "python", "category": "must_have", "weight": 1.0}
-            ],
-            "version": "v1",
-            "approved": True,
-        },
+        "content": _CV,
+        "rubric_version": version,
     }
     body.update(over)
     return body
 
 
 def test_evidence_is_the_claim_text_not_an_id() -> None:
-    resp = _client().post("/analyze", json=_body())
+    client = _client()
+    resp = client.post("/analyze", json=_body(_approved(client)))
     assert resp.status_code == 200
     scored = resp.json()["scored"]
     assert scored[0]["evidence"] == ["Python developer, 6 years."]  # the actual paragraph (INV-3)
 
 
-def test_duplicate_requirement_ids_is_422() -> None:
-    rubric = {
-        "requirements": [
-            {"id": "r1", "text": "python", "category": "must_have", "weight": 1.0},
-            {"id": "r1", "text": "sql", "category": "must_have", "weight": 1.0},
-        ],
-        "version": "v1",
-        "approved": True,
-    }
-    assert _client().post("/analyze", json=_body(rubric=rubric)).status_code == 422
-
-
-def test_negative_weight_is_422() -> None:
-    rubric = {
-        "requirements": [{"id": "r1", "text": "python", "category": "must_have", "weight": -1.0}],
-        "version": "v1",
-        "approved": True,
-    }
-    assert _client().post("/analyze", json=_body(rubric=rubric)).status_code == 422
-
-
 def test_oversized_content_is_422() -> None:
-    assert (
-        _client().post("/analyze", json=_body(content="x" * (MAX_CONTENT_CHARS + 1))).status_code
-        == 422
-    )
+    client = _client()
+    body = _body(_approved(client), content="x" * (MAX_CONTENT_CHARS + 1))
+    assert client.post("/analyze", json=body).status_code == 422
 
 
 def test_cross_origin_post_is_rejected() -> None:
-    resp = _client().post("/analyze", json=_body(), headers={"Origin": "http://evil.example"})
-    assert resp.status_code == 403
+    resp = _client().post("/analyze", json=_body("x"), headers={"Origin": "http://evil.example"})
+    assert resp.status_code == 403  # rejected at the guard, before the body is even read
 
 
 def test_same_origin_post_is_allowed() -> None:
-    resp = _client().post("/analyze", json=_body(), headers={"Origin": "http://localhost"})
+    client = _client()
+    resp = client.post(
+        "/analyze", json=_body(_approved(client)), headers={"Origin": "http://localhost"}
+    )
     assert resp.status_code == 200
 
 
 def test_missing_origin_post_is_rejected() -> None:
-    # No Origin header at all → not the local UI → reject fail-closed (FIX-6).
-    app = create_app(
-        TextDocumentParser(),
-        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
-        InMemoryScorecardRepository(),
-        InMemoryRubricStore(),
-    )
-    client = TestClient(app, base_url="http://localhost")
-    assert client.post("/analyze", json=_body()).status_code == 403
+    client = TestClient(_app(), base_url="http://localhost")  # no Origin, no token
+    assert client.post("/analyze", json=_body("x")).status_code == 403
 
 
 def test_missing_csrf_token_post_is_rejected() -> None:
-    # Valid Origin but no CSRF token → not the human-rendered UI → reject (batch red-team FIX-6).
-    app = create_app(
-        TextDocumentParser(),
-        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
-        InMemoryScorecardRepository(),
-        InMemoryRubricStore(),
-    )
-    client = TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
-    assert client.post("/analyze", json=_body()).status_code == 403
+    client = TestClient(_app(), base_url="http://localhost", headers={"Origin": "http://localhost"})
+    assert client.post("/analyze", json=_body("x")).status_code == 403

@@ -6,53 +6,23 @@ the core. Inputs are bounded at the edge (R-SEC-2).
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
-from ghirbal.domain.rubric import Requirement, Rubric
+from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
 # CV text budget (R-SEC-2). The parser also enforces a byte budget as defense-in-depth.
 MAX_CONTENT_CHARS = 200_000
-MAX_REQUIREMENTS = 100
-
-
-class RequirementIn(BaseModel):
-    id: str = Field(min_length=1, max_length=64)
-    text: str = Field(min_length=1, max_length=2000)
-    category: RequirementCategory
-    weight: float = Field(default=1.0, ge=0, allow_inf_nan=False)
-
-
-class RubricIn(BaseModel):
-    requirements: list[RequirementIn] = Field(max_length=MAX_REQUIREMENTS)
-    version: str = Field(min_length=1, max_length=64)
-    approved: bool = False
-
-    def to_domain(self) -> Rubric:
-        return Rubric(
-            requirements=tuple(
-                Requirement(r.id, r.text, r.category, r.weight) for r in self.requirements
-            ),
-            version=self.version,
-            approved=self.approved,
-        )
 
 
 class AnalyzeRequest(BaseModel):
     cv_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=256)
     content: str = Field(max_length=MAX_CONTENT_CHARS)
-    # Exactly one rubric source (expand phase, ADR-0016): a server-approved version (the new,
-    # secure path) or an inline rubric (the legacy path, removed in C7 once the UI has migrated).
-    rubric: RubricIn | None = None
-    rubric_version: str | None = Field(default=None, max_length=128)
-
-    @model_validator(mode="after")
-    def _exactly_one_rubric_source(self) -> AnalyzeRequest:
-        if (self.rubric is None) == (self.rubric_version is None):
-            raise ValueError("provide exactly one of 'rubric' or 'rubric_version'")
-        return self
+    # A CV is scored ONLY against a rubric the server stored and a human approved (ADR-0016/KILL-1).
+    # The client cannot pass a rubric or assert its approval — that is now a server-side state.
+    rubric_version: str = Field(min_length=1, max_length=128)
 
 
 class CreateRubricRequest(BaseModel):

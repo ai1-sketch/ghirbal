@@ -63,14 +63,16 @@ def test_analyze_with_unknown_version_is_refused() -> None:
     assert _analyze(_client(), rubric_version="deadbeef").status_code == 422  # RubricNotFound
 
 
-def test_analyze_with_both_sources_is_422() -> None:
+def test_inline_rubric_alone_is_refused() -> None:
+    # The legacy inline path is gone (C7/KILL-1): an inline rubric with no version is refused, and
+    # a client-asserted `approved` is meaningless — the server owns approval now.
     inline = {
         "requirements": [{"id": "r1", "text": "python", "category": "must_have", "weight": 1.0}],
         "version": "v1",
         "approved": True,
     }
-    assert _analyze(_client(), rubric=inline, rubric_version="x").status_code == 422
+    assert _analyze(_client(), rubric=inline).status_code == 422  # rubric_version is required
 
 
-def test_analyze_with_neither_source_is_422() -> None:
-    assert _client().post("/analyze", json=_CV).status_code == 422  # validator: exactly one source
+def test_missing_version_is_422() -> None:
+    assert _client().post("/analyze", json=_CV).status_code == 422  # rubric_version is required

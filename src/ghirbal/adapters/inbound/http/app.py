@@ -120,17 +120,11 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
 
 
 def _resolve_rubric(body: AnalyzeRequest, store: RubricStore) -> Rubric:
-    # A server-approved version (secure path) or the legacy inline rubric — the model validator
-    # guarantees exactly one. The stored rubric's `approved` reflects the store; score_cv refuses
-    # an unapproved one (INV-8, KILL-1).
-    if body.rubric is not None:
-        return body.rubric.to_domain()
-    version = body.rubric_version
-    if version is None:  # guaranteed by the validator; fail closed if it is ever bypassed
-        raise RubricNotFound("no rubric source")
-    rubric = store.get(version)
+    # A CV is scored ONLY against a server-stored, human-approved rubric (INV-8, KILL-1). The
+    # stored rubric's `approved` reflects the store; score_cv refuses an unapproved one.
+    rubric = store.get(body.rubric_version)
     if rubric is None:
-        raise RubricNotFound(version)
+        raise RubricNotFound(body.rubric_version)
     return rubric
 
 
