@@ -53,6 +53,16 @@ textarea {
   border: 1px solid var(--line); border-radius: 10px; padding: 0.5rem 0.8rem; background: var(--bg);
 }
 
+input[type="file"] { display: block; margin: 0.2rem 0 0.6rem; font: inherit; }
+
+/* batch results: one visible row per candidate — nothing hidden (INV-5) */
+.cv-row {
+  display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.8rem;
+  border: 1px solid var(--line); border-radius: 10px; margin-bottom: 0.4rem;
+}
+.cv-name { flex: 1; font-weight: 700; }
+.cv-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 button.primary {
   background: var(--accent); color: #fff; border: 0; border-radius: 10px;
   padding: 0.6rem 1.4rem; font: inherit; font-weight: 700; cursor: pointer;

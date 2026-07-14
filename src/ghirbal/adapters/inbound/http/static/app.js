@@ -1,16 +1,9 @@
 "use strict";
 
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
-const VERDICT_LABELS = {
-  supported: "متحقّق",
-  partial: "جزئي",
-  unsupported: "غير متحقّق",
-  contradicted: "متناقض",
-  unassessable: "غير قابل للتقييم",
-};
 
-const cvEl = document.getElementById("cv");
 const mustsEl = document.getElementById("musts");
+const cvsEl = document.getElementById("cvs");
 const confirmEl = document.getElementById("confirm");
 const resultEl = document.getElementById("result");
 
@@ -23,10 +16,10 @@ async function postJson(url, body) {
   return fetch(url, opts);
 }
 
-function chip(verdict) {
+function chip(cls, text) {
   const span = document.createElement("span");
-  span.className = "chip v-" + verdict;
-  span.textContent = VERDICT_LABELS[verdict] || verdict;
+  span.className = "chip " + cls;
+  span.textContent = text;
   return span;
 }
 
@@ -65,106 +58,95 @@ function renderConfirm(rubric) {
   }
   confirmEl.appendChild(list);
 
-  const reqById = Object.fromEntries(rubric.requirements.map((r) => [r.id, r]));
   const approve = document.createElement("button");
   approve.type = "button";
   approve.className = "primary";
-  approve.textContent = "اعتمد المعايير وحلّل";
-  approve.addEventListener("click", () => approveAndAnalyze(rubric.version, reqById));
+  approve.textContent = "اعتمد المعايير وحلّل السِّيَر";
+  approve.addEventListener("click", () => approveAndAnalyze(rubric.version));
   confirmEl.appendChild(approve);
 }
 
-// Step 2: the human approves (the INV-8 gate) and the CV is scored against the approved version.
-async function approveAndAnalyze(version, reqById) {
+function readFiles(fileList) {
+  return Promise.all(
+    Array.from(fileList).map(
+      (file, idx) =>
+        new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: reader.result });
+          reader.onerror = () => resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: "" });
+          reader.readAsText(file);
+        }),
+    ),
+  );
+}
+
+// Step 2: the human approves (the INV-8 gate), then the whole batch is scored unattended.
+async function approveAndAnalyze(version) {
   resultEl.hidden = false;
-  resultEl.innerHTML = "<p class='muted'>يقرأ السيرة…</p>";
+  const cvs = await readFiles(cvsEl.files);
+  if (!cvs.length) {
+    resultEl.innerHTML = "<p class='review'>اختر ملف سيرة واحدًا على الأقل.</p>";
+    return;
+  }
+  resultEl.innerHTML = "<p class='muted'>يعتمد المعايير…</p>";
   try {
     const approved = await postJson("/rubric/" + version + "/approve");
     if (!approved.ok) {
       resultEl.innerHTML = "<p class='review'>تعذّر الاعتماد.</p>";
       return;
     }
-    const body = {
-      cv_id: "cv-" + Date.now(),
-      filename: "cv.txt",
-      content: cvEl.value,
-      rubric_version: version,
-    };
-    const resp = await postJson("/analyze", body);
-    if (!resp.ok) {
-      resultEl.innerHTML = "<p class='review'>تعذّر التحليل.</p>";
+    const start = await postJson("/batch", { rubric_version: version, cvs: cvs });
+    if (!start.ok) {
+      resultEl.innerHTML = "<p class='review'>تعذّر بدء الفرز.</p>";
       return;
     }
-    render(await resp.json(), reqById);
+    const items = await pollBatch((await start.json()).job_id);
+    await renderResults(items);
   } catch (err) {
     resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
   }
 }
 
-function render(card, reqById) {
+async function pollBatch(jobId) {
+  for (;;) {
+    const st = await (await fetch("/batch/" + jobId)).json();
+    resultEl.innerHTML =
+      "<p class='muted'>يقرأ السِّيَر… " + st.done + " من " + st.total + "</p>";
+    if (st.status === "done") return st.items;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+async function renderResults(items) {
   resultEl.innerHTML = "";
+  const head = document.createElement("p");
+  head.className = "lbl";
+  head.textContent = "النتائج (" + items.length + " مرشّح) — كل مرشّح ظاهر، القرار لك:";
+  resultEl.appendChild(head);
 
-  // The ethics before the number: the review banner comes first.
-  if (card.needs_review) {
-    const banner = document.createElement("div");
-    banner.className = "banner";
-    banner.textContent = "تحتاج مراجعة بشرية — لا تعتمد على الرقم وحده.";
-    resultEl.appendChild(banner);
-  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "cv-row";
+    const name = document.createElement("span");
+    name.className = "cv-name";
+    const bdi = document.createElement("bdi");
+    bdi.textContent = item.filename;
+    name.appendChild(bdi);
+    row.appendChild(name);
 
-  // Evidence-first: the per-requirement judgments are the hero.
-  const list = document.createElement("div");
-  list.className = "scored";
-  for (const s of card.scored) {
-    const item = document.createElement("div");
-    item.className = "scored-item";
-
-    const head = document.createElement("div");
-    head.className = "scored-head";
-    const label = document.createElement("span");
-    label.className = "req-label";
-    const known = reqById[s.requirement_id];
-    label.textContent = known ? known.text : s.requirement_id;
-    head.append(label, chip(s.verdict));
-
-    item.appendChild(head);
-    if (s.evidence.length) {
-      const evLabel = document.createElement("div");
-      evLabel.className = "evidence-label";
-      evLabel.textContent = "الدليل (ادّعاء المرشّح):";
-      item.appendChild(evLabel);
-      for (const quote of s.evidence) {
-        const q = document.createElement("blockquote");
-        q.className = "quote";
-        const bdi = document.createElement("bdi");
-        bdi.textContent = quote; // textContent, never innerHTML — XSS-safe
-        q.appendChild(bdi);
-        item.appendChild(q);
-      }
+    if (item.error) {
+      row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
     } else {
-      const none = document.createElement("div");
-      none.className = "evidence";
-      none.textContent = "لا دليل مربوط";
-      item.appendChild(none);
+      const card = await (await fetch("/scorecard/" + item.scorecard_id)).json();
+      const pct = document.createElement("span");
+      pct.className = "cv-pct";
+      pct.textContent = card.coverage.percent === null ? "—" : card.coverage.percent + "%";
+      row.appendChild(pct);
+      if (card.needs_review) row.appendChild(chip("v-partial", "بحاجة مراجعة"));
     }
-    list.appendChild(item);
+    resultEl.appendChild(row);
   }
-  resultEl.appendChild(list);
-
-  // The number, deliberately secondary, with its context.
-  const coverage = document.createElement("p");
-  coverage.className = "coverage";
-  coverage.textContent =
-    card.coverage.percent === null
-      ? "غير كافٍ للتقييم — راجِع يدويًا."
-      : "تغطية المتطلبات: " +
-        card.coverage.percent +
-        "% · " +
-        card.coverage.assessed +
-        " مُقيَّم، " +
-        card.coverage.unassessable +
-        " غير قابل للتقييم";
-  resultEl.appendChild(coverage);
 }
 
 document.getElementById("prepare").addEventListener("click", prepare);

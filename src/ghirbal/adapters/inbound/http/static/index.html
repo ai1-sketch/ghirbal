@@ -15,14 +15,12 @@
 
   <main>
     <section class="panel">
-      <label class="lbl" for="cv">السيرة الذاتية</label>
-      <textarea id="cv" rows="8">مطوّر Python بخبرة 6 سنوات في القطاع المصرفي.
-
-قاد فريقًا من خمسة مهندسين على مدى سنتين.</textarea>
-
       <label class="lbl" for="musts">المتطلبات الإلزامية (متطلب في كل سطر)</label>
-      <textarea id="musts" rows="5">خبرة في Python
+      <textarea id="musts" rows="4">خبرة في Python
 قيادة فريق</textarea>
+
+      <label class="lbl" for="cvs">السير الذاتية (ملفات .txt أو .md — يمكن اختيار عدّة)</label>
+      <input type="file" id="cvs" multiple accept=".txt,.md,text/plain" />
 
       <button id="prepare" type="button" class="primary">حضّر المعايير</button>
     </section>
