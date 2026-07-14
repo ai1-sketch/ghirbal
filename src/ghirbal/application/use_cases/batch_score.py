@@ -15,7 +15,6 @@ from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
-from ghirbal.domain.errors import GhirbalError
 from ghirbal.domain.rubric import Rubric
 
 
@@ -66,6 +65,8 @@ def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts) -> BatchItem:
         request = AnalyzeCvRequest(cv.cv_id, cv.data, cv.filename, rubric)
         result = analyze_and_store(request, ports.parser, ports.backend, ports.repo)
         return BatchItem(cv.cv_id, cv.filename, result.scorecard_id, None)
-    except GhirbalError as exc:
-        # An unreadable/oversized CV never crashes the batch or vanishes — it becomes a review row.
+    except Exception as exc:  # noqa: BLE001 — batch boundary (red team HIGH)
+        # ANY per-CV failure (an unreadable CV, or a non-GhirbalError like a full-disk sqlite error)
+        # becomes a review row, never a silent drop or a batch-wide crash (INV-4/5). Recorded, not
+        # swallowed. BaseException (KeyboardInterrupt/SystemExit) still propagates.
         return BatchItem(cv.cv_id, cv.filename, None, str(exc) or type(exc).__name__)

@@ -25,7 +25,7 @@ from ghirbal.domain.rubric import Rubric
 class _Job:
     total: int
     done: int
-    status: str  # "running" | "done"
+    status: str  # "running" | "done" | "failed" — always reaches a terminal state (INV-4)
     result: BatchResult | None
 
 
@@ -62,7 +62,14 @@ class BatchJobRunner:
             with self._lock:
                 self._jobs[job_id].done = done
 
-        result = score_batch(cvs, rubric, self._ports, on_progress=on_progress)
+        try:
+            result = score_batch(cvs, rubric, self._ports, on_progress=on_progress)
+        except Exception:  # noqa: BLE001 — the thread MUST reach a terminal state (red team HIGH)
+            # score_batch isolates per-CV failures already; this guards the loop itself so a dead
+            # thread can never orphan the job at "running" forever — the poller would spin (INV-4).
+            with self._lock:
+                self._jobs[job_id].status = "failed"
+            return
         with self._lock:
             job = self._jobs[job_id]
             job.result = result

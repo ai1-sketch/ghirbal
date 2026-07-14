@@ -102,7 +102,7 @@ async function approveAndAnalyze(version) {
       return;
     }
     const items = await pollBatch((await start.json()).job_id);
-    await renderResults(items);
+    if (items) await renderResults(items); // null → poll ended on an error, message already shown
   } catch (err) {
     resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
   }
@@ -110,10 +110,21 @@ async function approveAndAnalyze(version) {
 
 async function pollBatch(jobId) {
   for (;;) {
-    const st = await (await fetch("/batch/" + jobId)).json();
+    const resp = await fetch("/batch/" + jobId);
+    if (!resp.ok) {
+      // the job is gone (e.g. server restarted) — never spin forever (INV-4)
+      resultEl.innerHTML = "<p class='review'>تعذّرت متابعة الفرز.</p>";
+      return null;
+    }
+    const st = await resp.json();
+    if (st.status === "done") return st.items;
+    if (st.status !== "running") {
+      // any terminal-but-not-done state ("failed") stops the poll — no silent hang (INV-4)
+      resultEl.innerHTML = "<p class='review'>تعذّر إكمال الفرز.</p>";
+      return null;
+    }
     resultEl.innerHTML =
       "<p class='muted'>يقرأ السِّيَر… " + st.done + " من " + st.total + "</p>";
-    if (st.status === "done") return st.items;
     await new Promise((r) => setTimeout(r, 300));
   }
 }

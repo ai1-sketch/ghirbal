@@ -8,6 +8,7 @@ from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
 from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv, score_batch
+from ghirbal.domain.cv import ParseResult
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory
 
@@ -63,3 +64,20 @@ def test_progress_is_reported() -> None:
 
 def test_empty_batch() -> None:
     assert score_batch((), _rubric(), _ports()).items == ()
+
+
+class _DiskFullParser:
+    """Stands in for a full-disk sqlite error / OOM — a non-GhirbalError from the pipeline."""
+
+    def parse(self, data: bytes, filename: str) -> ParseResult:
+        raise RuntimeError("database or disk is full")
+
+
+def test_non_ghirbal_error_is_a_review_row_not_a_batch_wide_crash() -> None:
+    # A non-GhirbalError on one CV must not abort the loop or vanish later candidates (INV-4/5).
+    ports = AnalysisPorts(
+        _DiskFullParser(), FakeInferenceBackend(canned_text=_CANNED), InMemoryScorecardRepository()
+    )
+    result = score_batch((_cv("a"), _cv("b")), _rubric(), ports)
+    assert len(result.items) == 2  # loop completed, nothing dropped
+    assert all(i.scorecard_id is None and i.error for i in result.items)  # both are review rows
