@@ -1,7 +1,7 @@
 """Composition root — the ONLY place that wires concrete adapters (R-ARCH-3).
 
-As adapters (inference, persistence, parsers, exporters) are implemented, they are
-constructed here and injected — each behind its port (R-ARCH-2).
+Swapping the parser, the model backend, or the store is a one-line change here;
+nothing else constructs an adapter.
 """
 
 from __future__ import annotations
@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from fastapi import FastAPI
 
 from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
+from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.bootstrap.settings import Settings, load_settings
 
 
@@ -22,5 +25,11 @@ class Application:
 
 def build_application() -> Application:
     settings = load_settings()
-    api = create_app()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+
+    parser = TextDocumentParser()
+    backend = FakeInferenceBackend()  # a real llama.cpp backend replaces this later
+    repo = SqliteScorecardRepository(settings.db_path)
+
+    api = create_app(parser, backend, repo)
     return Application(settings=settings, api=api)

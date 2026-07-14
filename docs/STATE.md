@@ -25,8 +25,10 @@ _Last updated: 2026-07-14_
 
 - **Persistence:** `ScorecardRepository` port + `SqliteScorecardRepository` (forward-only checksummed migrations on open, append-only immutable rows, `foreign_keys`/`busy_timeout`/WAL pragmas, schema-versioned JSON payload + key columns) + `InMemoryScorecardRepository` fake + a contract-test suite (save→get round-trip, distinct ids, missing→None). **30 tests pass, all gates green.**
 
+- **HTTP wiring:** `analyze_and_store` use-case (parse→score→persist) + FastAPI endpoints (`POST /analyze`, `GET /scorecard/{id}`, `GET /health`) with injected ports (no bootstrap import), localhost-locked (TrustedHost + CSP), Pydantic request/response DTOs (domain↔API), and the composition root wiring TextDocumentParser + FakeInferenceBackend + SQLite repo. API tests via in-process TestClient. **35 tests pass, all gates green.**
+
 ## In progress
-- **Core pipeline done (ingest → score → persist) and committed as a milestone.** Next: the HTTP `analyze` endpoint + composition wiring + a minimal evidence-first UI, then red-team the slice.
+- **Backend vertical slice is end-to-end via HTTP and committed.** Next: a minimal browser UI (evidence-first) + red-team the whole slice, then swap in real adapters.
 
 ## Next (1–3 steps)
 1. **HTTP wiring:** an `analyze` + `scorecard/{id}` endpoint behind the FastAPI adapter (Pydantic request/response DTOs mapping domain↔API), wired through the composition root (parser/backend/repo). API test via TestClient with `base_url=http://localhost` (TrustedHost).

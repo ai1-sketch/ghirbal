@@ -22,6 +22,7 @@ dev = [
     "pyright>=1.1",
     "import-linter>=2.1",
     "hypothesis>=6",
+    "httpx>=0.27",
 ]
 
 [build-system]
@@ -49,6 +50,10 @@ max-complexity = 10
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+filterwarnings = [
+    # Known third-party deprecation from Starlette's TestClient — not our code.
+    "ignore:Using .httpx. with .starlette.testclient. is deprecated",
+]
 
 # --- Architecture contracts (enforced by `lint-imports`) ---
 [tool.importlinter]
