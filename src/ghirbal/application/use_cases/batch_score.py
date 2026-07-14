@@ -7,9 +7,11 @@ reported so the caller can poll done/total while the batch runs unattended.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.inference import InferenceBackend
@@ -17,6 +19,8 @@ from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.domain.rubric import Rubric
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -96,14 +100,14 @@ def score_batch(
 ) -> BatchResult:
     total = len(cvs)
     items: list[BatchItem] = []
-    for done, cv in enumerate(cvs, start=1):
-        items.append(_score_one(cv, rubric, ports))
+    for index, cv in enumerate(cvs):
+        items.append(_score_one(cv, rubric, ports, index))
         if on_progress is not None:
-            on_progress(done, total)
+            on_progress(index + 1, total)
     return BatchResult(tuple(items))
 
 
-def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts) -> BatchItem:
+def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts, cv_index: int) -> BatchItem:
     try:
         request = AnalyzeCvRequest(cv.cv_id, cv.data, cv.filename, rubric)
         result = analyze_and_store(request, ports.parser, ports.backend, ports.repo)
@@ -114,4 +118,11 @@ def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts) -> BatchItem:
         # ANY per-CV failure (an unreadable CV, or a non-GhirbalError like a full-disk sqlite error)
         # becomes a review row, never a silent drop or a batch-wide crash (INV-4/5). Recorded, not
         # swallowed. BaseException (KeyboardInterrupt/SystemExit) still propagates.
+        ext = Path(cv.filename).suffix.lstrip(".").lower() or "other"  # PII-safe: no filename/cv_id
+        logger.warning(
+            "event=batch_item_unreadable cv_index=%s ext=%s exc_type=%s",
+            cv_index,
+            ext,
+            type(exc).__name__,
+        )
         return BatchItem(cv.cv_id, cv.filename, None, str(exc) or type(exc).__name__, None)

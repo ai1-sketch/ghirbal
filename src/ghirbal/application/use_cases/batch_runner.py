@@ -8,20 +8,26 @@ a restart (durable/resumable jobs are deferred, R-CODE-9).
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
+from ghirbal.application.correlation import job_id_var
 from ghirbal.application.use_cases.batch_score import (
     AnalysisPorts,
     BatchCv,
     BatchResult,
+    classify_band,
     score_batch,
 )
 from ghirbal.domain.rubric import Rubric
 
 _MAX_TRACKED_JOBS = 64  # bound the in-memory tracker so a long-lived server can't grow unboundedly
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -76,15 +82,36 @@ class BatchJobRunner:
             with self._lock:
                 self._jobs[job_id].done = done
 
+        # contextvars do NOT cross into this manually-spawned thread — set job_id here so every
+        # per-CV log line in this batch is correlated (ADR-0020). Reset in finally.
+        token = job_id_var.set(job_id)
+        started = time.perf_counter()
+        logger.info("event=batch_start job_id=%s total=%s", job_id, len(cvs))
         try:
-            result = score_batch(cvs, rubric, self._ports, on_progress=on_progress)
-        except Exception:  # noqa: BLE001 — the thread MUST reach a terminal state (red team HIGH)
-            # score_batch isolates per-CV failures already; this guards the loop itself so a dead
-            # thread can never orphan the job at "running" forever — the poller would spin (INV-4).
+            try:
+                result = score_batch(cvs, rubric, self._ports, on_progress=on_progress)
+            except Exception:  # noqa: BLE001 — the thread MUST reach a terminal state (red team HIGH)
+                # score_batch isolates per-CV failures already; this guards the loop itself so a
+                # dead thread never orphans the job at "running" (else the poller spins, INV-4).
+                logger.error("event=batch_dead job_id=%s", job_id, exc_info=True)
+                with self._lock:
+                    self._jobs[job_id].status = "failed"
+                return
             with self._lock:
-                self._jobs[job_id].status = "failed"
-            return
-        with self._lock:
-            job = self._jobs[job_id]
-            job.result = result
-            job.status = "done"
+                job = self._jobs[job_id]
+                job.result = result
+                job.status = "done"
+            tallies = Counter(classify_band(item).value for item in result.items)
+            logger.info(
+                "event=batch_finish job_id=%s total=%s strong=%s needs_review=%s "
+                "must_have_gap=%s unreadable=%s duration_ms=%s",
+                job_id,
+                len(result.items),
+                tallies.get("strong", 0),
+                tallies.get("needs_review", 0),
+                tallies.get("must_have_gap", 0),
+                tallies.get("unreadable", 0),
+                round((time.perf_counter() - started) * 1000, 1),
+            )
+        finally:
+            job_id_var.reset(token)

@@ -6,6 +6,7 @@ nothing else constructs an adapter.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from fastapi import FastAPI
@@ -21,6 +22,8 @@ from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRep
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.bootstrap.settings import Settings, load_settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,5 +56,14 @@ def build_application(settings: Settings | None = None) -> Application:
     repo = SqliteScorecardRepository(settings.db_path)
     rubric_store = SqliteRubricStore(settings.db_path)
 
+    # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid diagnosis.
+    logger.info(
+        "event=startup backend=%s model_id=%s log_level=%s host=%s port=%s",
+        type(backend).__name__,
+        settings.inference_model_id,
+        settings.log_level,
+        settings.host,
+        settings.port,
+    )
     api = create_app(parser, backend, repo, rubric_store, allowed_hosts=settings.allowed_hosts)
     return Application(settings=settings, api=api)

@@ -8,7 +8,9 @@ refuses to run against a rubric no human approved (INV-8).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -23,6 +25,8 @@ from ghirbal.domain.value_objects import BlockId, RequirementResult, Verdict, co
 
 SCHEMA_VERSION = "1"
 PROMPT_VERSION = "2"  # grammar-constrained evidence-first prompt (ADR-0014)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,7 @@ def score_cv(
     injection_suspected: bool = False,
 ) -> Scorecard:
     if not rubric.approved:
+        logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
         raise RubricNotApproved(rubric.version)
 
     blocks_by_id = {b.id: b.text for b in blocks}
@@ -110,6 +115,20 @@ def score_cv(
     )
     result = backend.infer(request)
     judgments = _parse_judgments(result.text)
+    if not judgments and rubric.requirements:
+        # The model returned nothing usable — every requirement becomes UNASSESSABLE (fail closed).
+        # Log a content-free digest (never the raw output, R-PII-1) to diagnose garbage output.
+        # Derive the scalars OUTSIDE the log call so the taint-gate never sees `result.text`.
+        raw_len = len(result.text)
+        raw_sha8 = hashlib.sha256(result.text.encode("utf-8", "replace")).hexdigest()[:8]
+        logger.warning(
+            "event=model_output_unparseable rubric_version=%s requirement_count=%s "
+            "raw_len=%s raw_sha8=%s",
+            rubric.version,
+            len(rubric.requirements),
+            raw_len,
+            raw_sha8,
+        )
 
     scored: list[ScoredRequirement] = []
     coverage_inputs: list[RequirementResult] = []
@@ -125,6 +144,18 @@ def score_cv(
         or coverage.must_have_gap
         or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
     )
+    if needs_review:
+        # One consolidated fail-closed signal per flagged candidate — the primary WARNING to grep
+        # (INV-4). Reasons as flags/counts; never the CV text or the offending injection payload.
+        logger.warning(
+            "event=needs_review rubric_version=%s injection=%s percent_none=%s "
+            "must_have_gap=%s unassessable=%s",
+            rubric.version,
+            injection_suspected,
+            coverage.percent is None,
+            coverage.must_have_gap,
+            coverage.unassessable,
+        )
     provenance = Provenance(
         model_id=result.model_id,
         model_sha256=result.model_sha256,
