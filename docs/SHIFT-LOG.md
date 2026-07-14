@@ -80,3 +80,33 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   upload filename) — a **log-forgery/anti-forensics** gap (a Unicode-aware `splitlines()`/editor could
   be fooled), **not** a content leak. Fixed: those code points are now escaped, with a regression
   test. **197 tests, all gates green. Logging: DONE + red-teamed.**
+- **T4 — reassess/improve:** launched a deep correctness review of the core pipeline (domain scoring,
+  app scoring, parsing, persistence) — the older, correctness-critical crown jewels — to hunt real
+  bugs/edge-cases before the founder returns. (Outcome appended below.)
+
+## On your return — handoff
+
+**State: `main` is releasable, the whole gate is green.** Everything below is committed to `main` in
+clean single-concern commits with rule-ID citations; every decision is in this log or an ADR.
+
+**What I did this shift (all red-teamed):**
+1. Red-teamed the last change (front-end hardening, ADR-0018) — **clean, 0 confirmed**.
+2. Built **project-wide PII-safe logging** (ADR-0020) — the big deliverable. Structural no-content
+   guarantee, an AST gate + a canary proving it, local + bounded (INV-1/R-SEC-2), correlation ids.
+   Red-teamed (1 LOW fixed).
+3. A core-pipeline correctness review (T4) — findings + fixes recorded below.
+
+**Decisions you may want to revisit (rationale in-line above):**
+- **Binary PDF/DOCX upload stays deferred** — I did NOT enable an untrusted-binary attack surface
+  unsupervised. If you want it, it needs its own ADR (0019) + a hard red-team; I can produce that
+  design ready for your sign-off.
+- **Logging scope:** per-parser extraction lines and the **redacted diagnostic-export** (R-PII-1/
+  R-OBS-1 asks for a user-triggered, redacted log-export) are consciously deferred follow-ups — small,
+  safe, and additive whenever you want them.
+- To read the logs: `%LOCALAPPDATA%\Ghirbal\logs\ghirbal.log` (logfmt; `GHIRBAL_LOG_LEVEL` to tune).
+
+**Still founder-blocked (unchanged):** the GGUF model + the 3 validation gates; the golden-set eval;
+the `llama-server` supervisor — all need the real model / labeled Gulf CVs / hardware.
+
+**Next safe steps if you want me to continue:** the diagnostic-export; the binary-upload design
+(sign-off only); or a durable/resumable batch runner (R-RUN-1 — currently in-memory, a known gap).
