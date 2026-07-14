@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
+from ghirbal.adapters.outbound.persistence.memory import InMemoryRubricStore
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 
 _BODY = {
@@ -38,7 +39,9 @@ def test_analyze_and_fetch_with_real_sqlite(tmp_path: Path) -> None:
             ]
         }
     )
-    app = create_app(TextDocumentParser(), FakeInferenceBackend(canned_text=canned), repo)
+    app = create_app(
+        TextDocumentParser(), FakeInferenceBackend(canned_text=canned), repo, InMemoryRubricStore()
+    )
     client = TestClient(
         app,
         base_url="http://localhost",

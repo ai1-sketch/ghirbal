@@ -18,6 +18,7 @@ from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
+from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.bootstrap.settings import Settings, load_settings
 
@@ -47,6 +48,7 @@ def build_application() -> Application:
     else:
         backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake
     repo = SqliteScorecardRepository(settings.db_path)
+    rubric_store = SqliteRubricStore(settings.db_path)
 
-    api = create_app(parser, backend, repo, allowed_hosts=settings.allowed_hosts)
+    api = create_app(parser, backend, repo, rubric_store, allowed_hosts=settings.allowed_hosts)
     return Application(settings=settings, api=api)

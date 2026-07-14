@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.scorecard import Scorecard
-from ghirbal.domain.value_objects import RequirementCategory, Verdict
+from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
 # CV text budget (R-SEC-2). The parser also enforces a byte budget as defense-in-depth.
 MAX_CONTENT_CHARS = 200_000
@@ -44,6 +44,34 @@ class AnalyzeRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=256)
     content: str = Field(max_length=MAX_CONTENT_CHARS)
     rubric: RubricIn
+
+
+class CreateRubricRequest(BaseModel):
+    must_have_text: str = Field(max_length=MAX_CONTENT_CHARS)
+
+
+class RequirementOut(BaseModel):
+    id: str
+    text: str
+    category: RequirementCategory
+    source: RubricSource
+
+
+class RubricOut(BaseModel):
+    version: str
+    approved: bool
+    requirements: list[RequirementOut]
+
+
+def rubric_to_out(rubric: Rubric) -> RubricOut:
+    return RubricOut(
+        version=rubric.version,
+        approved=rubric.approved,
+        requirements=[
+            RequirementOut(id=r.id, text=r.text, category=r.category, source=r.source)
+            for r in rubric.requirements
+        ],
+    )
 
 
 class ScoredRequirementOut(BaseModel):

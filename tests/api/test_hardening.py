@@ -11,7 +11,10 @@ from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.inbound.http.schemas import MAX_CONTENT_CHARS
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
-from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
+from ghirbal.adapters.outbound.persistence.memory import (
+    InMemoryRubricStore,
+    InMemoryScorecardRepository,
+)
 
 _SUPPORTED_R1 = json.dumps(
     {
@@ -27,6 +30,7 @@ def _client(canned: str = _SUPPORTED_R1) -> TestClient:
         TextDocumentParser(),
         FakeInferenceBackend(canned_text=canned),
         InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
     )
     # Default Origin + CSRF token simulate the local browser UI (both required on mutations).
     return TestClient(
@@ -104,6 +108,7 @@ def test_missing_origin_post_is_rejected() -> None:
         TextDocumentParser(),
         FakeInferenceBackend(canned_text=_SUPPORTED_R1),
         InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
     )
     client = TestClient(app, base_url="http://localhost")
     assert client.post("/analyze", json=_body()).status_code == 403
@@ -115,6 +120,7 @@ def test_missing_csrf_token_post_is_rejected() -> None:
         TextDocumentParser(),
         FakeInferenceBackend(canned_text=_SUPPORTED_R1),
         InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
     )
     client = TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
     assert client.post("/analyze", json=_body()).status_code == 403

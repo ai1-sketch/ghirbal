@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -22,19 +23,41 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ghirbal.adapters.inbound.http.schemas import AnalyzeRequest, ScorecardOut, to_response
+from ghirbal.adapters.inbound.http.schemas import (
+    AnalyzeRequest,
+    CreateRubricRequest,
+    RubricOut,
+    ScorecardOut,
+    rubric_to_out,
+    to_response,
+)
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
+from ghirbal.application.ports.rubric_store import RubricStore
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
-from ghirbal.domain.errors import CorruptScorecard, GhirbalError, ResourceLimitExceeded
+from ghirbal.application.use_cases.create_rubric import create_rubric
+from ghirbal.domain.errors import (
+    CorruptScorecard,
+    GhirbalError,
+    ResourceLimitExceeded,
+    RubricNotFound,
+)
 
 _DEFAULT_HOSTS = ["localhost", "127.0.0.1"]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 _STATIC_DIR = Path(__file__).parent / "static"
 
 Handler = Callable[[Request], Awaitable[Response]]
+
+
+@dataclass(frozen=True)
+class _Deps:
+    parser: DocumentParser
+    backend: InferenceBackend
+    repo: ScorecardRepository
+    rubric_store: RubricStore
 
 
 def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
@@ -55,13 +78,7 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
         return response
 
 
-def _register_routes(
-    api: FastAPI,
-    parser: DocumentParser,
-    backend: InferenceBackend,
-    repo: ScorecardRepository,
-    csrf_token: str,
-) -> None:
+def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
     index_html = (
         (_STATIC_DIR / "index.html")
         .read_text(encoding="utf-8")
@@ -76,6 +93,32 @@ def _register_routes(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    _register_rubric_routes(api, deps.rubric_store)
+    _register_analysis_routes(api, deps)
+
+
+def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
+    @api.post("/rubric")
+    def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
+        try:
+            rubric = create_rubric(body.must_have_text, store)
+        except GhirbalError as exc:
+            raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
+        return rubric_to_out(rubric)
+
+    @api.post("/rubric/{version}/approve")
+    def approve_rubric_route(version: str) -> RubricOut:
+        try:
+            store.approve(version)  # the ONLY way approval is granted (INV-8)
+        except RubricNotFound as exc:
+            raise HTTPException(status_code=404, detail="rubric not found") from exc
+        approved = store.get(version)
+        if approved is None:  # defensive: it existed a line ago
+            raise HTTPException(status_code=404, detail="rubric not found")
+        return rubric_to_out(approved)
+
+
+def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
     @api.post("/analyze")
     def analyze(body: AnalyzeRequest) -> ScorecardOut:
         try:
@@ -85,7 +128,7 @@ def _register_routes(
                 filename=body.filename,
                 rubric=body.rubric.to_domain(),
             )
-            result = analyze_and_store(request, parser, backend, repo)
+            result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
         except ResourceLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except GhirbalError as exc:
@@ -95,7 +138,7 @@ def _register_routes(
     @api.get("/scorecard/{scorecard_id}")
     def get_scorecard(scorecard_id: str) -> ScorecardOut:
         try:
-            card = repo.get(scorecard_id)
+            card = deps.repo.get(scorecard_id)
         except CorruptScorecard as exc:
             raise HTTPException(status_code=500, detail="stored scorecard is unreadable") from exc
         if card is None:
@@ -107,6 +150,7 @@ def create_app(
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
+    rubric_store: RubricStore,
     *,
     allowed_hosts: list[str] | None = None,
 ) -> FastAPI:
@@ -118,5 +162,5 @@ def create_app(
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _install_guards(api, set(hosts), csrf_token)
-    _register_routes(api, parser, backend, repo, csrf_token)
+    _register_routes(api, _Deps(parser, backend, repo, rubric_store), csrf_token)
     return api

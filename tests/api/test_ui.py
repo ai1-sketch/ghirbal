@@ -7,11 +7,19 @@ from fastapi.testclient import TestClient
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
-from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
+from ghirbal.adapters.outbound.persistence.memory import (
+    InMemoryRubricStore,
+    InMemoryScorecardRepository,
+)
 
 
 def _client() -> TestClient:
-    app = create_app(TextDocumentParser(), FakeInferenceBackend(), InMemoryScorecardRepository())
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+    )
     return TestClient(app, base_url="http://localhost")
 
 
@@ -34,7 +42,12 @@ def test_csp_header_is_self_only() -> None:
 
 
 def test_csrf_token_injected_into_page() -> None:
-    app = create_app(TextDocumentParser(), FakeInferenceBackend(), InMemoryScorecardRepository())
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+    )
     html = TestClient(app, base_url="http://localhost").get("/").text
     assert "{{CSRF_TOKEN}}" not in html  # placeholder was replaced
     assert app.state.csrf_token in html  # the real per-process token is embedded

@@ -9,7 +9,10 @@ from fastapi.testclient import TestClient
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
-from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
+from ghirbal.adapters.outbound.persistence.memory import (
+    InMemoryRubricStore,
+    InMemoryScorecardRepository,
+)
 
 _BODY = {
     "cv_id": "cv1",
@@ -28,6 +31,7 @@ def _client(canned_text: str) -> TestClient:
         TextDocumentParser(),
         FakeInferenceBackend(canned_text=canned_text),
         InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
     )
     # base_url Host is TrustedHost-allowed; Origin + CSRF token simulate the local browser UI.
     return TestClient(
