@@ -1,0 +1,121 @@
+"""One-time logging configuration (ADR-0020) — local, bounded, and PII-safe by construction.
+
+Configured ONCE from ``__main__.main()`` before ``build_application()``. The no-content guarantee
+(R-PII-1 / R-OBS-1: never a CV / rubric / model fragment or secret in a log) is STRUCTURAL, not a
+matter of call-site discipline:
+
+- ``NamespaceFilter`` drops every record that is not ours (``ghirbal.*``) or uvicorn's, so a
+  third-party library's own message body (a parser echoing a fragment) can never reach disk.
+- ``SafeFormatter`` strips exception messages (emitting only the type + frame locations — traceback
+  frames are static source positions, never runtime data), escapes control characters (kills log
+  injection), and hard-caps the line length (a whole-CV dump is structurally impossible).
+
+So even ``exc_info=True`` and ``logger.exception(...)`` are safe anywhere — the two real leak
+vectors (exception text, third-party bodies) are closed at the sink. Local handlers only (INV-1);
+the log is bounded by rotation (R-SEC-2 / R-DATA-3).
+"""
+
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import sys
+import time
+import traceback
+from contextvars import ContextVar
+from pathlib import Path
+from types import TracebackType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ghirbal.bootstrap.settings import Settings
+
+# Correlation ids stamped onto every record; default "-" so the format string always resolves.
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+job_id_var: ContextVar[str] = ContextVar("job_id", default="-")
+
+_ALLOWED_ROOTS = frozenset({"ghirbal", "uvicorn"})
+_MAX_LINE = 2000  # a formatted line longer than this is truncated — no payload can be dumped
+_MAX_BYTES = 5_000_000
+_BACKUP_COUNT = 3  # 5 MB x (3 + 1) ≈ 20 MB hard cap (R-SEC-2 / R-DATA-3)
+_MAX_FRAMES = 12
+_FMT = "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s job_id=%(job_id)s %(message)s"
+
+# Escape every C0 control char + DEL so a tainted value can neither break the single-line format nor
+# inject a forged log line. Newline/CR/tab get readable escapes; the rest become \xHH.
+_CONTROL_MAP: dict[int, str] = {i: f"\\x{i:02x}" for i in range(0x20)}
+_CONTROL_MAP[0x7F] = "\\x7f"
+_CONTROL_MAP[0x09] = "\\t"
+_CONTROL_MAP[0x0A] = "\\n"
+_CONTROL_MAP[0x0D] = "\\r"
+
+
+class CorrelationFilter(logging.Filter):
+    """Stamp the current correlation ids onto every record (never rejects)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get()
+        record.job_id = job_id_var.get()
+        return True
+
+
+class NamespaceFilter(logging.Filter):
+    """Only our own + uvicorn's records reach a handler; third-party message bodies are dropped."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name.split(".", 1)[0] in _ALLOWED_ROOTS
+
+
+class SafeFormatter(logging.Formatter):
+    """Formats a record so no CV/rubric/model content can appear (R-PII-1), regardless of level."""
+
+    def formatException(
+        self,
+        ei: tuple[type[BaseException], BaseException, TracebackType | None]
+        | tuple[None, None, None],
+    ) -> str:
+        # Only the exception TYPE and frame locations — never the message or any chained message.
+        exc_type = ei[0]
+        type_name = exc_type.__qualname__ if exc_type is not None else "?"
+        frames = traceback.extract_tb(ei[2])[-_MAX_FRAMES:]
+        where = "|".join(f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in frames)
+        return f"exc_type={type_name} frames={where}"
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = super().format(record)  # uses the overridden formatException for exc_info
+        line = line.translate(_CONTROL_MAP)  # single-line + injection-safe
+        if len(line) > _MAX_LINE:
+            line = line[:_MAX_LINE] + "...truncated=1"
+        return line
+
+
+def _build_handlers(log_file: Path) -> list[logging.Handler]:
+    formatter = SafeFormatter(_FMT, datefmt="%Y-%m-%dT%H:%M:%SZ")
+    formatter.converter = time.gmtime  # UTC, unambiguous across machines
+    correlation = CorrelationFilter()
+    namespace = NamespaceFilter()
+    file_handler: logging.Handler = logging.handlers.RotatingFileHandler(
+        log_file, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8", delay=True
+    )
+    stream_handler: logging.Handler = logging.StreamHandler(sys.stderr)
+    handlers: list[logging.Handler] = [file_handler, stream_handler]
+    for handler in handlers:
+        handler.setFormatter(formatter)  # all handlers share the sink formatter (exc_text cache)
+        handler.addFilter(correlation)
+        handler.addFilter(namespace)
+    return handlers
+
+
+def configure_logging(settings: Settings) -> None:
+    """Install the local, bounded, PII-safe logging regime on the root logger. Call ONCE, early."""
+    settings.log_dir.mkdir(parents=True, exist_ok=True)
+    logging.raiseExceptions = False  # a formatting error must never spray record args to stderr
+
+    root = logging.getLogger()
+    root.handlers.clear()  # idempotent — never double-attach
+    root.setLevel(settings.log_level)
+    for handler in _build_handlers(settings.log_file):
+        root.addHandler(handler)
+
+    # Our middleware logs one clean request line; uvicorn's access lines would duplicate it.
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)

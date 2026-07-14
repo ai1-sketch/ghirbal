@@ -36,12 +36,22 @@ class Settings(BaseSettings):
     inference_model_id: str = "gemma-4-e2b"
     inference_model_sha256: str = "0" * 64  # from the model manifest; stamped as provenance
 
+    log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
+
     @field_validator("host")
     @classmethod
     def _loopback_only(cls, value: str) -> str:
         if value not in _LOOPBACK:
             raise ValueError(f"host must be loopback (INV-1); got {value!r}")
         return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _valid_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"unknown log level (ADR-0020); got {value!r}")
+        return level
 
     @field_validator("inference_url")
     @classmethod
@@ -53,6 +63,16 @@ class Settings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return self.data_dir / "ghirbal.db"
+
+    @property
+    def log_dir(self) -> Path:
+        # Derived, not an env field — logs stay under the app-data dir, never a caller-pointed path
+        # (R-CFG-1), mirroring db_path.
+        return self.data_dir / "logs"
+
+    @property
+    def log_file(self) -> Path:
+        return self.log_dir / "ghirbal.log"
 
     @property
     def allowed_hosts(self) -> list[str]:

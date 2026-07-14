@@ -29,8 +29,11 @@ class Application:
     api: FastAPI
 
 
-def build_application() -> Application:
-    settings = load_settings()
+def build_application(settings: Settings | None = None) -> Application:
+    # Accept an already-loaded Settings so __main__ can configure logging from the SAME object,
+    # before building; fall back to loading for direct callers/tests (R-CFG-1, ADR-0020).
+    if settings is None:
+        settings = load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     text_parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
