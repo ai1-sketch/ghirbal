@@ -55,6 +55,15 @@ textarea {
 
 input[type="file"] { display: block; margin: 0.2rem 0 0.6rem; font: inherit; }
 
+/* export the WHOLE roster — never a shortlist that erases the rest (INV-5) */
+.export-bar { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin: 0.2rem 0 0.4rem; }
+.export-btn {
+  background: #fff; color: var(--accent); border: 1px solid var(--accent); border-radius: 10px;
+  padding: 0.4rem 0.9rem; font: inherit; font-weight: 700; cursor: pointer;
+}
+.export-btn:hover { background: var(--bg); }
+.export-status { font-size: 0.9rem; }
+
 /* batch results: 3 priority bands, one visible row per candidate — nothing hidden (INV-5) */
 .band { margin-top: 1.1rem; }
 .band-head {

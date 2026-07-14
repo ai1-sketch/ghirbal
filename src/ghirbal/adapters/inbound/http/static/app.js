@@ -159,10 +159,27 @@ function renderResults(items) {
   head.className = "lbl";
   head.textContent = "النتائج (" + items.length + " مرشّح) — كل مرشّح ظاهر، القرار لك:";
   resultEl.appendChild(head);
+  resultEl.appendChild(exportBar(items));
   for (const section of SECTIONS) {
     const rows = items.filter((it) => section.bands.includes(it.band)).sort(byPercentDesc);
     resultEl.appendChild(renderBand(section, rows));
   }
+}
+
+// Offered only here — i.e. only on a completed job. The export is the WHOLE roster, never a shortlist.
+function exportBar(items) {
+  const bar = document.createElement("div");
+  bar.className = "export-bar";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "export-btn";
+  btn.textContent = "تصدير القائمة كاملة (CSV)";
+  const status = document.createElement("span");
+  status.className = "export-status muted";
+  btn.addEventListener("click", () => exportCsv(items, status));
+  bar.appendChild(btn);
+  bar.appendChild(status);
+  return bar;
 }
 
 function renderBand(section, rows) {
@@ -291,6 +308,67 @@ function byPercentDesc(a, b) {
   const pa = a.summary && a.summary.percent !== null ? a.summary.percent : -1;
   const pb = b.summary && b.summary.percent !== null ? b.summary.percent : -1;
   return pb - pa;
+}
+
+// ---- full-roster CSV export (client-side, offline — INV-1) ----
+const CSV_HEADERS = ["الملف", "المعرّف", "الفئة", "التغطية", "بحاجة مراجعة", "نقص إلزامي", "ملاحظة"];
+const BAND_AR = {
+  must_have_gap: "نقص في متطلب إلزامي",
+  needs_review: "بحاجة مراجعة",
+  unreadable: "غير مقروء",
+  strong: "مطابقة قوية",
+};
+
+// One cell: neutralize a spreadsheet formula/DDE first (a filename is attacker-influenced, INV-7),
+// THEN apply RFC-4180 quoting. Order matters — guarding after quoting would hide the leading char.
+function csvCell(value) {
+  let s = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function toCsv(items) {
+  const lines = [CSV_HEADERS.map(csvCell).join(",")];
+  for (const it of items) {
+    const s = it.summary;
+    const pct = s && s.percent !== null && s.percent !== undefined ? s.percent + "%" : "";
+    lines.push(
+      [
+        it.filename,
+        it.cv_id,
+        BAND_AR[it.band] || it.band,
+        pct, // blank for a null/unreadable coverage — never 0 (INV-4)
+        s ? (s.needs_review ? "نعم" : "لا") : "",
+        s ? (s.must_have_gap ? "نعم" : "لا") : "",
+        it.error || "",
+      ].map(csvCell).join(","),
+    );
+  }
+  // Exactly one row per candidate — the export can never trim the roster (INV-5).
+  if (lines.length - 1 !== items.length) throw new Error("export row count mismatch");
+  return lines.join("\r\n");
+}
+
+function exportCsv(items, status) {
+  let csv;
+  try {
+    csv = toCsv(items);
+  } catch {
+    status.textContent = "تعذّر التصدير.";
+    return;
+  }
+  // A UTF-8 BOM so Excel renders the Arabic correctly; a Blob, never a network call (INV-1).
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "ghirbal-results.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  status.textContent = "صُدِّرت " + items.length + " من " + items.length + " — القائمة كاملة.";
 }
 
 document.getElementById("prepare").addEventListener("click", prepare);
