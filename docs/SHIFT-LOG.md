@@ -80,9 +80,15 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   upload filename) — a **log-forgery/anti-forensics** gap (a Unicode-aware `splitlines()`/editor could
   be fooled), **not** a content leak. Fixed: those code points are now escaped, with a regression
   test. **197 tests, all gates green. Logging: DONE + red-teamed.**
-- **T4 — reassess/improve:** launched a deep correctness review of the core pipeline (domain scoring,
-  app scoring, parsing, persistence) — the older, correctness-critical crown jewels — to hunt real
-  bugs/edge-cases before the founder returns. (Outcome appended below.)
+- **T4 — Core-pipeline correctness review (4 readers + adversarial verify): 12 raw, 5 confirmed, all
+  fixed.** A deep hunt over the older crown jewels (domain scoring, app scoring, parsing, persistence).
+  **1 MEDIUM** (real design defect): `segment_blocks` split only on blank lines, so a PDF/plain-text CV
+  with single-newline lines collapsed into ONE block per page — every requirement anchored to the same
+  giant block, defeating evidence granularity (INV-3). The verifier reproduced it empirically against
+  pdfium. Fixed to split on any newline run (blank-line inputs unchanged). **4 LOW**, all fail-closed
+  hardening: dedup a repeated evidence block id; catch `DuplicateRequirementIds` → `CorruptRubric`;
+  read scorecard evidence strictly (a tampered row fails closed, not silent-empty); reject a JSON bool
+  as `coverage.percent`. Regression tests for all five. **204 tests, all gates green.**
 
 ## On your return — handoff
 
