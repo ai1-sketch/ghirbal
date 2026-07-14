@@ -129,3 +129,14 @@ def test_rotation_bounds_disk_growth(tmp_path: Path, _isolate_root_logging: None
     files = list((tmp_path / "logs").glob("ghirbal.log*"))
     assert 0 < len(files) <= 4  # main + at most 3 backups
     assert sum(f.stat().st_size for f in files) <= 5_000_000 * 4 + 100_000  # ~20 MB hard cap
+
+
+def test_formatter_escapes_unicode_line_separators() -> None:
+    # NEL / LS / PS split str.splitlines() and render as newlines in editors — a forged-line
+    # vector for the attacker-influenced route=/ext= fields. Escaped, so the line stays single.
+    for sep in ("\x85", "\u2028", "\u2029"):
+        out = SafeFormatter("%(message)s").format(_record(f"a{sep}FORGED event=rubric_approved"))
+        assert len(out.splitlines()) == 1, f"{sep!r} forged a line break"
+    # a bidi override (U+202E) that could visually reorder a line is neutralized too
+    reordered = SafeFormatter("%(message)s").format(_record("status=200" + "\u202e" + "004"))
+    assert "\u202e" not in reordered

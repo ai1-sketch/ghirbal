@@ -42,13 +42,29 @@ _BACKUP_COUNT = 3  # 5 MB x (3 + 1) ≈ 20 MB hard cap (R-SEC-2 / R-DATA-3)
 _MAX_FRAMES = 12
 _FMT = "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s job_id=%(job_id)s %(message)s"
 
-# Escape every C0 control char + DEL so a tainted value can neither break the single-line format nor
-# inject a forged log line. Newline/CR/tab get readable escapes; the rest become \xHH.
+# Escape everything a tainted value could use to forge/disguise a log line: every C0 control + DEL,
+# the Unicode line breaks that str.splitlines()/editors treat as newlines (NEL U+0085, LS U+2028,
+# PS U+2029), and the bidi embeddings/overrides/isolates that visually reorder a rendered line
+# (U+202A-U+202E, U+2066-U+2069). Newline/CR/tab get readable escapes; the rest \xHH / \uXXXX.
+# (red-team hardening — the route= and ext= fields carry attacker-influenced free text.)
+_BEYOND_C0 = (
+    0x85,
+    0x2028,
+    0x2029,
+    0x202A,
+    0x202B,
+    0x202C,
+    0x202D,
+    0x202E,
+    0x2066,
+    0x2067,
+    0x2068,
+    0x2069,
+)
 _CONTROL_MAP: dict[int, str] = {i: f"\\x{i:02x}" for i in range(0x20)}
 _CONTROL_MAP[0x7F] = "\\x7f"
-_CONTROL_MAP[0x09] = "\\t"
-_CONTROL_MAP[0x0A] = "\\n"
-_CONTROL_MAP[0x0D] = "\\r"
+_CONTROL_MAP.update({0x09: "\\t", 0x0A: "\\n", 0x0D: "\\r"})
+_CONTROL_MAP.update({cp: f"\\u{cp:04x}" for cp in _BEYOND_C0})
 
 
 class CorrelationFilter(logging.Filter):
