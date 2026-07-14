@@ -149,12 +149,19 @@ async function renderResults(items) {
     if (item.error) {
       row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
     } else {
-      const card = await (await fetch("/scorecard/" + item.scorecard_id)).json();
-      const pct = document.createElement("span");
-      pct.className = "cv-pct";
-      pct.textContent = card.coverage.percent === null ? "—" : card.coverage.percent + "%";
-      row.appendChild(pct);
-      if (card.needs_review) row.appendChild(chip("v-partial", "بحاجة مراجعة"));
+      try {
+        const resp = await fetch("/scorecard/" + item.scorecard_id);
+        if (!resp.ok) throw new Error("scorecard unreadable");
+        const card = await resp.json();
+        const pct = document.createElement("span");
+        pct.className = "cv-pct";
+        pct.textContent = card.coverage.percent === null ? "—" : card.coverage.percent + "%";
+        row.appendChild(pct);
+        if (card.needs_review) row.appendChild(chip("v-partial", "بحاجة مراجعة"));
+      } catch {
+        // one unreadable scorecard is one review row, never a roster-wide wipe (INV-5)
+        row.appendChild(chip("v-unassessable", "تعذّرت القراءة"));
+      }
     }
     resultEl.appendChild(row);
   }
