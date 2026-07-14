@@ -46,3 +46,12 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
 - **T0** — Oriented: working tree clean at `8ac476c`. Launched (a) the front-end-hardening red-team and
   (b) the logging-design workflow (map → proposals incl. Fable → adversarial synthesis) in parallel.
   Created this log.
+- **T1 — Red-team of the last change (front-end hardening, ADR-0018): 2 raw, 0 confirmed. CLEAN.**
+  4 lenses (security/correctness/privacy/simplicity) + adversarial verify. Security, correctness, and
+  privacy found nothing. Two simplicity findings, both refuted and I re-checked and agree:
+  (1) *"runtime `assertContract()` is redundant and fails into a silent dead UI"* — backwards: it
+  **throws loudly** on drift (INV-4-compliant), only on drift CI already catches; runtime+CI is
+  defense-in-depth. (2) *"the served `static/js/package.json` is a leak"* — inert `{"type":"module"}`,
+  no secret, and required for `node --test` to parse the modules. No code change needed.
+  *Considered, not actioned (YAGNI):* making `main.js` show a user-visible banner instead of a
+  console-only throw on drift — it only triggers on a CI-caught dev error, so not worth the code.
