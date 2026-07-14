@@ -1,0 +1,22 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+# TODO (build-release): pin every action by full commit SHA before public release (R-CI-17).
+jobs:
+  fast-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright                              # R-CODE type gate (strict on src)
+      - run: uv run python scripts/check_file_length.py   # CON-SIZE
+      - run: uv run python scripts/check_no_score_prompts.py  # INV-2
+      - run: uv run lint-imports                          # R-ARCH-1
+      - run: uv run pytest                                # includes the offline guard (INV-1)

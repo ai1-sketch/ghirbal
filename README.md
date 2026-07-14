@@ -1,0 +1,31 @@
+# غِربال — Ghirbal
+
+**مساعد مراجعة سير ذاتية، محلي ومفتوح المصدر.** *يقرأ أولًا · القرار لك دائمًا.*
+
+Ghirbal reads every CV against a job description **on your own machine** — nothing leaves the device — judges each requirement **with evidence anchored to the CV text**, and shows a transparent **requirement-coverage %**. It is **decision-support**: a human always makes the final call. Free, open-source (AGPL-3.0), offline, Arabic + English.
+
+> **Status: Foundations phase.** The concept, identity, and engineering rules are locked; the code is not built yet. See [`docs/STATE.md`](docs/STATE.md) for exactly where we are and what's next.
+
+## What it does
+- Analyze each CV against a job description → evidence-backed coverage %, or a qualitative profile when there's no JD.
+- Generate job descriptions *(later)*.
+- Compare up to 10 CVs on their stored analyses.
+- Everything runs locally via a small model (Gemma 4 E2B); open the app in your browser at `localhost`.
+
+## The promises (never broken)
+- **Nothing leaves your device.** No cloud, no APIs, no telemetry.
+- **The number is computed, not guessed.** Scores come from evidence, in code — never invented by the model.
+- **Never auto-rejects.** The tool assists; the human decides.
+
+## Documentation map
+| File | Purpose |
+|---|---|
+| [`docs/PROJECT.md`](docs/PROJECT.md) | The concept, identity, promises, and what we will **not** build. |
+| [`docs/STATE.md`](docs/STATE.md) | Current state + the next steps (the resume point). |
+| [`docs/adr/`](docs/adr/) | Why every major decision was made (decision log). |
+| [`CODING_STANDARDS.md`](CODING_STANDARDS.md) | The engineering constitution (how we build). |
+| [`AGENTS.md`](AGENTS.md) · [`CLAUDE.md`](CLAUDE.md) | Rules AI coding agents read first. |
+| [`docs/DOCUMENTATION_STANDARDS.md`](docs/DOCUMENTATION_STANDARDS.md) | Rules that govern the docs themselves. |
+
+## License
+AGPL-3.0. Free to use and modify; modifications and network/deployed use must share source.

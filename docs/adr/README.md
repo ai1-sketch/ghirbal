@@ -1,0 +1,17 @@
+# Architecture Decision Records
+
+Each ADR records **one** decision and its *why*. Accepted ADRs are **immutable** — to change a decision, add a new ADR that supersedes the old one (see [`../DOCUMENTATION_STANDARDS.md`](../DOCUMENTATION_STANDARDS.md) §4–5).
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-local-offline-first.md) | Fully local & offline (data sovereignty) | Accepted |
+| [0002](0002-local-web-app-single-device.md) | Local web app, single-device delivery | Accepted |
+| [0003](0003-model-gemma-4-e2b.md) | Model: Gemma 4 E2B, local | Accepted |
+| [0004](0004-evidence-first-scoring.md) | Evidence-first scoring; coverage % computed in code | Accepted |
+| [0005](0005-no-embeddings-in-core.md) | No embeddings / RAG in the core | Accepted |
+| [0006](0006-inputs-pdf-docx-vision-for-scanned.md) | Inputs: PDF/DOCX only; vision for scanned | Accepted |
+| [0007](0007-license-agpl-open-source.md) | License: AGPL-3.0, free & open-source | Accepted |
+| [0008](0008-tool-provider-decision-support.md) | Tool-provider philosophy; decision-support | Accepted |
+| [0009](0009-name-identity-ghirbal.md) | Name & identity: Ghirbal | Accepted |
+| [0010](0010-hexagonal-architecture.md) | Hexagonal (ports & adapters) architecture | Accepted |
+| [0011](0011-design-for-evolution.md) | Design for evolution (open/closed) + extension axes | Accepted |

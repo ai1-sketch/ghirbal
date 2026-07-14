@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.uv/
+*.egg-info/
+dist/
+build/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+
+# Local data & models (must never be committed — INV-1 / R-PKG-1)
+*.db
+*.sqlite
+*.sqlite3
+models/
+*.gguf
+
+# OS
+.DS_Store
+Thumbs.db
