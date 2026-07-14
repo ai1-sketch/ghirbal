@@ -29,7 +29,8 @@ def _client(canned_text: str) -> TestClient:
         FakeInferenceBackend(canned_text=canned_text),
         InMemoryScorecardRepository(),
     )
-    return TestClient(app, base_url="http://localhost")  # Host allowed by TrustedHostMiddleware
+    # base_url Host is TrustedHost-allowed; Origin simulates the local browser UI (FIX-6).
+    return TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
 
 
 def test_health_ok() -> None:

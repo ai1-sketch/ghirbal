@@ -28,7 +28,8 @@ def _client(canned: str = _SUPPORTED_R1) -> TestClient:
         FakeInferenceBackend(canned_text=canned),
         InMemoryScorecardRepository(),
     )
-    return TestClient(app, base_url="http://localhost")
+    # Default Origin simulates the local browser UI (mutating requests now require one).
+    return TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost"})
 
 
 def _body(**over: Any) -> dict[str, Any]:
@@ -91,3 +92,14 @@ def test_cross_origin_post_is_rejected() -> None:
 def test_same_origin_post_is_allowed() -> None:
     resp = _client().post("/analyze", json=_body(), headers={"Origin": "http://localhost"})
     assert resp.status_code == 200
+
+
+def test_missing_origin_post_is_rejected() -> None:
+    # No Origin header at all → not the local UI → reject fail-closed (FIX-6).
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
+        InMemoryScorecardRepository(),
+    )
+    client = TestClient(app, base_url="http://localhost")
+    assert client.post("/analyze", json=_body()).status_code == 403

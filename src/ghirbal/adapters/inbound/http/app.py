@@ -39,11 +39,13 @@ Handler = Callable[[Request], Awaitable[Response]]
 def _install_guards(api: FastAPI, host_set: set[str]) -> None:
     @api.middleware("http")
     async def guards(request: Request, call_next: Handler) -> Response:
-        # CSRF: reject a state-changing request from a non-loopback origin (R-SEC-1).
+        # CSRF: a state-changing request must carry a loopback Origin. A MISSING Origin is
+        # rejected too (fail-closed) — a real browser sends Origin on same-origin POST, so a
+        # request without one is not the local UI (R-SEC-1; batch red team FIX-6).
         if request.method in _MUTATING:
             origin = request.headers.get("origin")
-            if origin is not None and urlparse(origin).hostname not in host_set:
-                return Response("cross-origin request rejected", status_code=403)
+            if origin is None or urlparse(origin).hostname not in host_set:
+                return Response("request origin missing or not allowed", status_code=403)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"
