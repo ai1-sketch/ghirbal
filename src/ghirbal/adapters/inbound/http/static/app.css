@@ -116,17 +116,11 @@ button.primary {
   padding: 0.6rem 1.4rem; font: inherit; font-weight: 700; cursor: pointer;
 }
 
-/* --- results: evidence first, the number second --- */
-.banner {
-  background: var(--amber-bg); color: var(--amber); font-weight: 700;
-  border-radius: 10px; padding: 0.7rem 0.9rem; margin-bottom: 1rem;
-}
+/* the expanded evidence panel — per-requirement verdict + the applicant's own quotes (INV-3) */
 .scored { display: flex; flex-direction: column; gap: 0.7rem; }
 .scored-item { border: 1px solid var(--line); border-radius: 12px; padding: 0.8rem 0.9rem; }
 .scored-head { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; }
 .req-label { font-weight: 700; }
-.evidence { color: var(--muted); font-size: 0.9rem; margin-top: 0.35rem; }
-.evidence-label { color: var(--muted); font-size: 0.82rem; margin-top: 0.5rem; }
 .quote {
   margin: 0.35rem 0 0; padding: 0.4rem 0.7rem; background: var(--bg);
   border-inline-start: 3px solid var(--line); border-radius: 8px;
@@ -139,8 +133,6 @@ button.primary {
 .v-unsupported, .v-contradicted { color: var(--gap); background: #f8e6e1; }
 .v-unassessable { color: var(--muted); background: #eef0f6; }
 
-/* the number is deliberately quiet */
-.coverage { margin: 1rem 0 0; color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .review { color: var(--gap); font-weight: 700; }
 
