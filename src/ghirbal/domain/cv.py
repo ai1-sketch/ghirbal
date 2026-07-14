@@ -13,7 +13,12 @@ from dataclasses import dataclass
 
 from ghirbal.domain.value_objects import BlockId
 
-_PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
+# Split on ANY run of line breaks, not only blank lines. Real CVs — especially PDFs (pdfium emits
+# one visual line per single "\n") — rarely put a blank line between logical lines, so a blank-only
+# split collapsed a whole page/CV into ONE block and every requirement anchored to the same giant
+# block, defeating evidence granularity (INV-3; core review MEDIUM). Blank-line-separated inputs are
+# unaffected ("a\n\nb" still yields two blocks).
+_BLOCK_BREAK = re.compile(r"[\r\n]+")
 
 # Whitespace controls kept for segmentation; every other format/control char is stripped.
 _KEEP = frozenset("\t\n\r")
@@ -72,7 +77,7 @@ class ParseResult:
 
 
 def segment_blocks(text: str) -> tuple[Block, ...]:
-    """Sanitize and split extracted text into id-addressed blocks, one per paragraph.
+    """Sanitize and split extracted text into id-addressed blocks, one per non-empty line/paragraph.
 
     IDs are assigned deterministically (B1, B2, ...) so evidence anchors are stable
     within an analysis (INV-6). NOTE (ADR-0011 deferral): content-hashed IDs that
@@ -80,5 +85,5 @@ def segment_blocks(text: str) -> tuple[Block, ...]:
     stored evidence *text* already makes evidence robust to re-parsing.
     """
     clean = strip_invisible(text)
-    paragraphs = [p.strip() for p in _PARAGRAPH_BREAK.split(clean) if p.strip()]
-    return tuple(Block(BlockId(f"B{i}"), para) for i, para in enumerate(paragraphs, start=1))
+    parts = [p.strip() for p in _BLOCK_BREAK.split(clean) if p.strip()]
+    return tuple(Block(BlockId(f"B{i}"), part) for i, part in enumerate(parts, start=1))

@@ -77,16 +77,20 @@ def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
     return ScoredRequirement(
         requirement_id=str(item["requirement_id"]),
         verdict=Verdict(str(item["verdict"])),
+        # Strict indexing (not .get) — scorecard_to_dict ALWAYS writes both keys, so an absent one
+        # means a corrupt/tampered row and must fail closed to CorruptScorecard, not silently drop
+        # the evidence to empty (core review, INV-3/INV-9), matching requirement_id/verdict above.
         evidence_block_ids=tuple(
-            BlockId(str(b)) for b in cast(list[Any], item.get("evidence_block_ids", []))
+            BlockId(str(b)) for b in cast(list[Any], item["evidence_block_ids"])
         ),
-        evidence_quotes=tuple(str(q) for q in cast(list[Any], item.get("evidence_quotes", []))),
+        evidence_quotes=tuple(str(q) for q in cast(list[Any], item["evidence_quotes"])),
     )
 
 
 def _parse_percent(raw: Any) -> float | None:
     if raw is None:
         return None
-    if isinstance(raw, int | float) and math.isfinite(raw):
-        return float(raw)
-    raise TypeError(f"bad coverage.percent: {raw!r}")
+    # bool is an int subclass — a stored JSON `true` would otherwise slip through as 1.0 (review).
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
+        raise TypeError(f"bad coverage.percent: {raw!r}")
+    return float(raw)

@@ -81,7 +81,10 @@ def _resolve(
     """
     if judgment is None:
         return Verdict.UNASSESSABLE, (), ()
-    valid = tuple(b for b in judgment.support_block_ids if b in blocks_by_id)
+    # Dedup while preserving order — the grammar permits a repeated block id, which would otherwise
+    # render the same quote to the reviewer twice (core review, LOW). Coverage is verdict-based, so
+    # this is presentation-only.
+    valid = tuple(dict.fromkeys(b for b in judgment.support_block_ids if b in blocks_by_id))
     if judgment.verdict in (Verdict.SUPPORTED, Verdict.PARTIAL) and not valid:
         return Verdict.UNASSESSABLE, (), ()
     quotes = tuple(blocks_by_id[b] for b in valid)

@@ -41,3 +41,11 @@ def test_bad_weight_fails_closed(bad: float) -> None:
 def test_bad_category_fails_closed() -> None:
     with pytest.raises(CorruptRubric):
         rubric_from_stored("v1", True, _payload(category="nonsense"))
+
+
+def test_duplicate_requirement_ids_fails_closed() -> None:
+    # Rubric.__post_init__ raises DuplicateRequirementIds (a GhirbalError, not ValueError); a
+    # dup-id row must still fail closed to CorruptRubric, not escape as a 500 (core review, INV-9).
+    req = {"id": "R1", "text": "python", "category": "must_have", "weight": 1.0, "source": "typed"}
+    with pytest.raises(CorruptRubric):
+        rubric_from_stored("v1", True, json.dumps([req, {**req, "text": "java"}]))

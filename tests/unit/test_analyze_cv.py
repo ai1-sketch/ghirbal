@@ -9,9 +9,21 @@ import pytest
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest, analyze_cv
+from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.errors import UnsupportedFormat
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory
+
+
+def test_single_newline_lines_become_separate_blocks() -> None:
+    # PDF/plain-text CVs use single newlines, not blank lines — each line must be its own
+    # addressable block, or every requirement anchors to one giant block (core review, INV-3).
+    blocks = segment_blocks("Python developer\nLed a team\nBuilt pipelines")
+    assert [b.text for b in blocks] == ["Python developer", "Led a team", "Built pipelines"]
+
+
+def test_blank_line_separated_input_is_unchanged() -> None:
+    assert len(segment_blocks("Python developer\n\nLed a team")) == 2
 
 
 def _rubric() -> Rubric:

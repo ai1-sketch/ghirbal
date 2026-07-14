@@ -37,6 +37,19 @@ def test_unapproved_rubric_refuses_to_score() -> None:
         score_cv("cv1", _BLOCKS, _rubric(approved=False), FakeInferenceBackend())
 
 
+def test_repeated_block_id_is_deduped_in_evidence() -> None:
+    # The grammar permits a repeated block id; the same quote must not render twice (core review).
+    payload = {
+        "requirements": [
+            {"requirement_id": "r1", "verdict": "supported", "support_block_ids": ["B1", "B1"]}
+        ]
+    }
+    card = score_cv("cv1", _BLOCKS, _rubric(), _backend(payload))
+    r1 = next(s for s in card.scored if s.requirement_id == "r1")
+    assert r1.evidence_block_ids == (BlockId("B1"),)
+    assert r1.evidence_quotes == ("Python for 6 years",)
+
+
 def test_happy_path_full_coverage() -> None:
     backend = _backend(
         {
