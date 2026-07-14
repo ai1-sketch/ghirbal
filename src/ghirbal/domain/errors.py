@@ -45,3 +45,7 @@ class BackendTimeout(GhirbalError):
 
 class InvalidBackendResponse(GhirbalError):
     """The local model server returned an unusable response (R-RUN-2)."""
+
+
+class EmptyRubric(GhirbalError):
+    """Rubric assembly had no requirements from any source — never score an empty rubric (INV-8)."""

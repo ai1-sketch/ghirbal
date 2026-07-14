@@ -18,3 +18,5 @@ Each ADR records **one** decision and its *why*. Accepted ADRs are **immutable**
 | [0012](0012-pdf-parser-pypdfium2.md) | PDF parsing via pypdfium2 | Accepted |
 | [0013](0013-inference-backend-llamacpp.md) | Real inference backend: llama.cpp over loopback HTTP | Accepted |
 | [0014](0014-scoring-prompt-and-gbnf-grammar.md) | Evidence-first scoring prompt + per-request GBNF grammar | Accepted |
+| [0015](0015-rubric-assembly.md) | One rubric assembled from ≥1 sources (no "modes") | Accepted |
+| [0016](0016-batch-flow-and-server-approval.md) | Batch flow: effort ∝ risk, server-side rubric approval | Accepted |

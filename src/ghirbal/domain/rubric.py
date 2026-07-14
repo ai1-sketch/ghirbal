@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ghirbal.domain.errors import DuplicateRequirementIds
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,7 @@ class Requirement:
     text: str
     category: RequirementCategory
     weight: float = 1.0
+    source: RubricSource = RubricSource.TYPED  # provenance for the gate; scoring ignores it
 
 
 @dataclass(frozen=True)

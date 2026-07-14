@@ -57,3 +57,24 @@ def test_nan_weight_is_rejected() -> None:
 def test_missing_must_have_is_flagged_not_rejected() -> None:
     cov = compute_coverage([_req(Verdict.UNSUPPORTED, RequirementCategory.MUST_HAVE)])
     assert cov.must_have_gap is True  # flagged for review, never auto-rejected (INV-5)
+
+
+def test_partial_must_have_is_a_gap() -> None:
+    # A partially-met mandatory requirement is NOT met — must reach the human (ADR-0015 KILL fix).
+    cov = compute_coverage([_req(Verdict.PARTIAL, RequirementCategory.MUST_HAVE)])
+    assert cov.must_have_gap is True
+
+
+def test_unassessable_must_have_is_a_gap() -> None:
+    cov = compute_coverage([_req(Verdict.UNASSESSABLE, RequirementCategory.MUST_HAVE)])
+    assert cov.must_have_gap is True  # an unjudgeable mandatory requirement is not confirmed
+
+
+def test_supported_must_have_is_not_a_gap() -> None:
+    cov = compute_coverage([_req(Verdict.SUPPORTED, RequirementCategory.MUST_HAVE)])
+    assert cov.must_have_gap is False
+
+
+def test_partial_nice_to_have_is_not_a_gap() -> None:
+    cov = compute_coverage([_req(Verdict.PARTIAL, RequirementCategory.NICE_TO_HAVE)])
+    assert cov.must_have_gap is False  # only must-haves are hard gates

@@ -25,6 +25,13 @@ class RequirementCategory(Enum):
     NICE_TO_HAVE = "nice_to_have"
 
 
+class RubricSource(Enum):
+    """Where a requirement came from (ADR-0015). Shown at the approval gate; scoring ignores it."""
+
+    TYPED = "typed"  # human-authored — authorship counts as approval (INV-8)
+    JD_EXTRACTED = "jd_extracted"  # model-proposed from a JD — the human must approve it
+
+
 # Points each verdict contributes. UNASSESSABLE is intentionally absent: it is
 # excluded from the denominator entirely, never treated as zero (INV-4).
 _POINTS: dict[Verdict, float] = {
@@ -69,9 +76,11 @@ def compute_coverage(results: list[RequirementResult]) -> Coverage:
     """
     assessable = [r for r in results if r.verdict is not Verdict.UNASSESSABLE]
     unassessable = len(results) - len(assessable)
+    # A hard gate that is not CLEARLY met is a gap: anything other than SUPPORTED on a must-have
+    # (incl. PARTIAL and UNASSESSABLE) must reach the human — a partly-met mandatory requirement
+    # is not met, an unjudgeable one is not confirmed (ADR-0015; was silently passing on PARTIAL).
     must_have_gap = any(
-        r.category is RequirementCategory.MUST_HAVE
-        and r.verdict in (Verdict.UNSUPPORTED, Verdict.CONTRADICTED)
+        r.category is RequirementCategory.MUST_HAVE and r.verdict is not Verdict.SUPPORTED
         for r in results
     )
 
