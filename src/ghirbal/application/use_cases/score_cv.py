@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest
+from ghirbal.application.use_cases.scoring_grammar import build_grammar, worst_case_output
+from ghirbal.application.use_cases.scoring_prompt import build_prompt
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Rubric
@@ -20,7 +22,7 @@ from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import BlockId, RequirementResult, Verdict, compute_coverage
 
 SCHEMA_VERSION = "1"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"  # grammar-constrained evidence-first prompt (ADR-0014)
 
 
 @dataclass(frozen=True)
@@ -82,12 +84,11 @@ def _resolve(
     return judgment.verdict, valid, quotes
 
 
-def _build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
-    # Placeholder. The real grammar-constrained prompt (owned by the LLM/Scoring
-    # engineer) asks only for per-requirement verdicts + evidence block ids —
-    # never a number (INV-2).
-    req_ids = ", ".join(r.id for r in rubric.requirements)
-    return f"Judge each requirement against the CV. requirements=[{req_ids}] blocks={len(blocks)}"
+def _max_tokens(rubric: Rubric, blocks: tuple[Block, ...]) -> int:
+    # Size to the grammar's worst-case output so a full answer never truncates. Over-
+    # allocating is free: the grammar forces EOS once the JSON is complete, so the model
+    # stops well before this ceiling. Truncation, if it ever happened, fails closed (INV-4).
+    return 2 * len(worst_case_output(rubric, blocks)) + 128
 
 
 def score_cv(
@@ -100,7 +101,13 @@ def score_cv(
         raise RubricNotApproved(rubric.version)
 
     blocks_by_id = {b.id: b.text for b in blocks}
-    result = backend.infer(InferenceRequest(prompt=_build_prompt(rubric, blocks), seed=0))
+    request = InferenceRequest(
+        prompt=build_prompt(rubric, blocks),
+        grammar=build_grammar(rubric, blocks),  # the hard constraint (INV-2/3/7) — was inert before
+        max_tokens=_max_tokens(rubric, blocks),
+        seed=0,
+    )
+    result = backend.infer(request)
     judgments = _parse_judgments(result.text)
 
     scored: list[ScoredRequirement] = []
