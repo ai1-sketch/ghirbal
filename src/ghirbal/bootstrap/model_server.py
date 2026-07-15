@@ -111,7 +111,10 @@ class LlamaServerSupervisor:
         self._min_gpu_free_mib = min_gpu_free_mib
         self._context_size = context_size
         self._health_timeout = health_timeout
-        self._expected_sha256 = expected_sha256
+        # Normalize: certutil/paste can be UPPERCASE or padded; our digests are lowercase. Without
+        # this a genuine model false-mismatches and is refused (red-team). Settings normalizes too;
+        # this covers direct callers.
+        self._expected_sha256 = expected_sha256.strip().lower()
         self._model_sha256 = ""  # computed at start(), tied to the bytes actually served (INV-6)
         self._proc: subprocess.Popen[bytes] | None = None
         self._job: int | None = None  # Windows Job handle kept alive to bind the child's lifetime

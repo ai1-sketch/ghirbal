@@ -66,6 +66,13 @@ class Settings(BaseSettings):
             raise ValueError(f"unknown log level (ADR-0020); got {value!r}")
         return level
 
+    @field_validator("inference_model_sha256")
+    @classmethod
+    def _normalize_sha(cls, value: str) -> str:
+        # Windows `certutil` prints the digest UPPERCASE; ours is lowercase. Fold both (+ strip
+        # stray paste whitespace) so a pasted hash can't false-mismatch a genuine model (red-team).
+        return value.strip().lower()
+
     @field_validator("gpu_policy")
     @classmethod
     def _valid_gpu_policy(cls, value: str) -> str:

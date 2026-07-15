@@ -28,7 +28,7 @@ for it to be healthy, starts the web app, and stops the model on exit. Open `htt
 | `GHIRBAL_GPU_DEVICE` | *(empty)* | force a device by name substring, e.g. `RTX`, when `auto` mispicks. |
 | `GHIRBAL_MODEL_PORT` | `18080` | loopback port for the managed llama-server. |
 | `GHIRBAL_MODEL_CONTEXT_SIZE` | `8192` | context window; raise for very long CVs. |
-| `GHIRBAL_INFERENCE_MODEL_SHA256` | *(zeros)* | the model SHA for provenance on scorecards. |
+| `GHIRBAL_INFERENCE_MODEL_SHA256` | *(zeros)* | expected model SHA. **Supervisor path:** the app hashes the served GGUF itself and hard-stops on a mismatch — the scorecard SHA is the real served bytes. **Manual path:** operator-asserted (Ghirbal can't hash a model it doesn't hold). Accepts upper/lower case. |
 
 ## Troubleshooting
 - **GPU slower than CPU?** On modest/laptop GPUs the first inference can be slower (cold VRAM +
@@ -37,4 +37,7 @@ for it to be healthy, starts the web app, and stops the model on exit. Open `htt
 - **See which device it chose.** The startup log line `event=model_server_start backend=… main_gpu=…`
   reports CPU vs Vulkan and the device. `llama-server --list-devices` (in the Vulkan build) lists GPUs.
 - **Advanced / already running a server.** Skip the supervisor by leaving `GHIRBAL_MODEL_PATH` empty
-  and setting `GHIRBAL_INFERENCE_URL=http://127.0.0.1:<port>` to point at your own llama-server.
+  and setting `GHIRBAL_INFERENCE_URL=http://127.0.0.1:<port>` to point at your own llama-server. On
+  this path Ghirbal never sees the model file, so the scorecard's provenance SHA is only what you put
+  in `GHIRBAL_INFERENCE_MODEL_SHA256` (operator-asserted, unverified) — zeros if you leave it unset.
+  The supervisor path (default) is the one that verifies the SHA against the bytes it serves.
