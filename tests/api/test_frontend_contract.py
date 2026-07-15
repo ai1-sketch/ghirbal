@@ -20,7 +20,7 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryScorecardRepository,
 )
 from ghirbal.application.use_cases.batch_score import Band
-from ghirbal.domain.value_objects import Verdict
+from ghirbal.domain.value_objects import RequirementCategory, Verdict
 
 _VOCAB_JS = (
     Path(__file__).resolve().parents[2] / "src/ghirbal/adapters/inbound/http/static/js/vocab.js"
@@ -41,7 +41,9 @@ def test_page_injects_the_current_enum_vocabulary() -> None:
     html = _served_index()
     assert ",".join(b.value for b in Band) in html  # the JS reads bands from here, not a hardcode
     assert ",".join(v.value for v in Verdict) in html
+    assert ",".join(c.value for c in RequirementCategory) in html  # categories, not a JS hardcode
     assert "{{BANDS}}" not in html and "{{VERDICTS}}" not in html  # placeholders were replaced
+    assert "{{CATEGORIES}}" not in html
 
 
 def test_page_injects_the_batch_cap_from_the_server() -> None:
@@ -63,3 +65,5 @@ def test_frontend_labels_cover_every_enum_value() -> None:
         assert f"{v.value}:" in _VOCAB_JS or f'"{v.value}"' in _VOCAB_JS, (
             f"verdict '{v.value}' has no label in vocab.js"
         )
+    for c in RequirementCategory:
+        assert f'"{c.value}"' in _VOCAB_JS, f"category '{c.value}' has no group in vocab.js"

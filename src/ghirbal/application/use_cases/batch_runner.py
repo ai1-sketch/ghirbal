@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from enum import Enum
 
 from ghirbal.application.correlation import job_id_var
 from ghirbal.application.use_cases.batch_score import (
@@ -30,11 +31,20 @@ _MAX_TRACKED_JOBS = 64  # bound the in-memory tracker so a long-lived server can
 logger = logging.getLogger(__name__)
 
 
+class JobStatus(Enum):
+    """The states a batch job reaches — ONE definition of the wire strings the poller reads, so the
+    server can't drift from itself (a JS contract test pins the browser side). Terminal (INV-4)."""
+
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
 @dataclass
 class _Job:
     total: int
     done: int
-    status: str  # "running" | "done" | "failed" — always reaches a terminal state (INV-4)
+    status: str  # a JobStatus value — always reaches a terminal state (INV-4)
     result: BatchResult | None
 
 
@@ -55,7 +65,9 @@ class BatchJobRunner:
     def start(self, cvs: tuple[BatchCv, ...], rubric: Rubric) -> str:
         job_id = uuid.uuid4().hex
         with self._lock:
-            self._jobs[job_id] = _Job(total=len(cvs), done=0, status="running", result=None)
+            self._jobs[job_id] = _Job(
+                total=len(cvs), done=0, status=JobStatus.RUNNING.value, result=None
+            )
             self._evict_oldest_finished()
         threading.Thread(target=self._run, args=(job_id, cvs, rubric), daemon=True).start()
         return job_id
@@ -65,7 +77,10 @@ class BatchJobRunner:
         # "running" one, whose poller still needs it. The UI only needs a job until its poll reads a
         # terminal state, so evicting old finished jobs is safe (R-DATA-3, jobs are non-durable).
         while len(self._jobs) > _MAX_TRACKED_JOBS:
-            victim = next((jid for jid, job in self._jobs.items() if job.status != "running"), None)
+            victim = next(
+                (jid for jid, job in self._jobs.items() if job.status != JobStatus.RUNNING.value),
+                None,
+            )
             if victim is None:
                 break  # all live: bounded by real concurrency on a single-user local tool
             del self._jobs[victim]
@@ -95,12 +110,12 @@ class BatchJobRunner:
                 # dead thread never orphans the job at "running" (else the poller spins, INV-4).
                 logger.error("event=batch_dead job_id=%s", job_id, exc_info=True)
                 with self._lock:
-                    self._jobs[job_id].status = "failed"
+                    self._jobs[job_id].status = JobStatus.FAILED.value
                 return
             with self._lock:
                 job = self._jobs[job_id]
                 job.result = result
-                job.status = "done"
+                job.status = JobStatus.DONE.value
             tallies = Counter(classify_band(item).value for item in result.items)
             logger.info(
                 "event=batch_finish job_id=%s total=%s strong=%s needs_review=%s "

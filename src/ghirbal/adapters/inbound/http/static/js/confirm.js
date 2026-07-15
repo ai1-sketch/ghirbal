@@ -7,6 +7,7 @@ import { confirmEl, cvsEl, mustsEl, resultEl } from "./dom.js";
 import { setRubric } from "./state.js";
 import { approveAndAnalyze } from "./batch.js";
 import { batchCapMessage, overBatchCap } from "./upload.js";
+import { CATEGORY_GROUPS } from "./vocab.js";
 
 export async function prepare() {
   confirmEl.hidden = true;
@@ -56,11 +57,8 @@ function renderConfirm(rubric) {
   confirmEl.appendChild(meta);
 
   // Mandatory criteria first; render a group only if it has members (typed-only today = all إلزامي).
-  const GROUPS = [
-    { key: "must_have", title: "إلزامي", must: true },
-    { key: "nice_to_have", title: "مفضّل", must: false },
-  ];
-  for (const g of GROUPS) {
+  // Category keys come from the server enum via CATEGORY_GROUPS (validated at load), not a hardcode.
+  for (const g of CATEGORY_GROUPS) {
     const reqs = rubric.requirements.filter((r) => r.category === g.key);
     if (reqs.length) confirmEl.appendChild(renderCriteriaGroup(g, reqs));
   }

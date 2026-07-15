@@ -3,7 +3,7 @@
 // the server added or renamed but the UI forgot to mirror throws HERE, loudly — never a silent drift
 // where a candidate lands in the wrong section or shows a raw enum string.
 
-import { BAND_AR, SECTIONS, VERDICT_AR } from "./vocab.js";
+import { BAND_AR, CATEGORY_GROUPS, SECTIONS, VERDICT_AR } from "./vocab.js";
 
 function injected(name) {
   const el = document.querySelector('meta[name="' + name + '"]');
@@ -22,6 +22,12 @@ export function assertContract() {
   for (const v of injected("ghirbal-verdicts")) {
     if (!(v in VERDICT_AR)) {
       throw new Error("contract drift: verdict '" + v + "' has no label in vocab.js");
+    }
+  }
+  const categoryKeys = CATEGORY_GROUPS.map((g) => g.key);
+  for (const c of injected("ghirbal-categories")) {
+    if (!categoryKeys.includes(c)) {
+      throw new Error("contract drift: category '" + c + "' has no group in vocab.js");
     }
   }
 }

@@ -68,7 +68,7 @@ from ghirbal.domain.errors import (
     RubricNotFound,
 )
 from ghirbal.domain.rubric import Rubric
-from ghirbal.domain.value_objects import Verdict
+from ghirbal.domain.value_objects import RequirementCategory, Verdict
 
 _DEFAULT_HOSTS = ["localhost", "127.0.0.1"]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
@@ -183,6 +183,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
         .replace("{{CSRF_TOKEN}}", csrf_token)
         .replace("{{BANDS}}", ",".join(b.value for b in Band))
         .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
+        .replace("{{CATEGORIES}}", ",".join(c.value for c in RequirementCategory))
         .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
     )
 

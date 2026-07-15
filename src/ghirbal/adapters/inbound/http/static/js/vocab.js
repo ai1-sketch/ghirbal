@@ -18,6 +18,14 @@ export const BAND_AR = {
   strong: "مطابقة قوية",
 };
 
+// Requirement categories in display order (mandatory first). The `key`s mirror the server's
+// RequirementCategory enum and are validated against the injected values at load (contract.js); the
+// Arabic titles and the `must` badge flag are UI copy.
+export const CATEGORY_GROUPS = [
+  { key: "must_have", title: "إلزامي", must: true },
+  { key: "nice_to_have", title: "مفضّل", must: false },
+];
+
 // Three sections in human-priority order: a mandatory-requirement gap first, then anything needing a
 // look (unreadable CVs live here under a distinct chip), then the clean fits. Every candidate lands
 // in exactly one section — nobody is hidden (INV-5).
