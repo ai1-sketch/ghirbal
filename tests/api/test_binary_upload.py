@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import time
 from typing import Any
 
+from docx import Document
 from fastapi.testclient import TestClient
 from fpdf import FPDF
 
@@ -59,6 +61,14 @@ def _pdf_b64(text: str) -> str:
     return base64.b64encode(bytes(pdf.output())).decode("ascii")
 
 
+def _docx_b64(text: str) -> str:
+    document = Document()
+    document.add_paragraph(text)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
 def _wait_done(client: TestClient, job_id: str) -> dict[str, Any]:
     for _ in range(250):
         data: dict[str, Any] = client.get(f"/batch/{job_id}").json()
@@ -81,6 +91,20 @@ def test_analyze_accepts_a_base64_pdf() -> None:
         "cv_id": "a",
         "filename": "cv.pdf",
         "content_b64": _pdf_b64("Python dev"),
+        "rubric_version": version,
+    }
+    assert client.post("/analyze", json=body).status_code == 200
+
+
+def test_analyze_accepts_a_base64_docx() -> None:
+    # A 200 proves the DOCX decoded -> parsed to non-empty blocks -> scored; an empty or
+    # unparseable DOCX would fail closed to 422, so this pins the whole server-side path (ADR-0019).
+    client = _client()
+    version = _approved(client)
+    body = {
+        "cv_id": "a",
+        "filename": "cv.docx",
+        "content_b64": _docx_b64("Python developer, six years."),
         "rubric_version": version,
     }
     assert client.post("/analyze", json=body).status_code == 200

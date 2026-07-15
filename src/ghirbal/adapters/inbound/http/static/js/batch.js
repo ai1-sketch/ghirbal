@@ -2,6 +2,7 @@
 // poller fails closed — a gone/failed job stops it, never a silent forever-spin (INV-4).
 
 import { postJson } from "./api.js";
+import { bytesToB64 } from "./b64.js";
 import { cvsEl, resultEl } from "./dom.js";
 import { renderResults } from "./results.js";
 
@@ -32,19 +33,26 @@ export async function approveAndAnalyze(version) {
 }
 
 function readFiles(fileList) {
-  return Promise.all(
-    Array.from(fileList).map(
-      (file, idx) =>
-        new Promise((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () =>
-            resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: reader.result });
-          reader.onerror = () =>
-            resolve({ cv_id: file.name + "#" + idx, filename: file.name, content: "" });
-          reader.readAsText(file);
-        }),
-    ),
-  );
+  return Promise.all(Array.from(fileList).map(readOne));
+}
+
+// .txt/.md go as text (content); .pdf/.docx go as base64 bytes (content_b64) — exactly one, per the
+// server DTO. A read error sends the empty variant, which becomes a visible review row (INV-4/5).
+function readOne(file, idx) {
+  const base = { cv_id: file.name + "#" + idx, filename: file.name };
+  const binary = /\.(pdf|docx)$/i.test(file.name);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    if (binary) {
+      reader.onload = () => resolve({ ...base, content_b64: bytesToB64(new Uint8Array(reader.result)) });
+      reader.onerror = () => resolve({ ...base, content_b64: "" });
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = () => resolve({ ...base, content: reader.result });
+      reader.onerror = () => resolve({ ...base, content: "" });
+      reader.readAsText(file);
+    }
+  });
 }
 
 async function pollBatch(jobId) {
