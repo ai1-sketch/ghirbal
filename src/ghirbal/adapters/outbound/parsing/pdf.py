@@ -14,19 +14,18 @@ import pypdfium2 as pdfium
 
 from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
-_DEFAULT_MAX_BYTES = 5_000_000
 _MAX_PAGES = 200  # a real CV is a handful of pages; bound a page-bomb PDF (INV-7, R-SEC-2)
-_MAX_TEXT_CHARS = 200_000  # extracted-text ceiling, symmetric with the text-upload budget (R-SEC-2)
 
 
 class PdfDocumentParser:
     def __init__(
         self,
-        max_bytes: int = _DEFAULT_MAX_BYTES,
+        max_bytes: int = MAX_CV_BYTES,
         *,
         max_pages: int = _MAX_PAGES,
-        max_text_chars: int = _MAX_TEXT_CHARS,
+        max_text_chars: int = MAX_CV_TEXT_CHARS,
     ) -> None:
         self._max_bytes = max_bytes
         self._max_pages = max_pages

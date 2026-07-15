@@ -17,25 +17,24 @@ from docx.opc.exceptions import PackageNotFoundError
 
 from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
-_DEFAULT_MAX_BYTES = 5_000_000
 # A DOCX is a zip; the byte budget bounds only the COMPRESSED input. Bound the decompression too, so
 # a zip-bomb (tiny compressed, huge inflated) can't OOM the process (INV-7, R-SEC-2).
 _MAX_UNCOMPRESSED = 50_000_000
 _MAX_ENTRIES = 2_000
 _MAX_RATIO = 200
-_MAX_TEXT_CHARS = 200_000  # extracted-text ceiling, symmetric with the text-upload budget (R-SEC-2)
 
 
 class DocxDocumentParser:
     def __init__(
         self,
-        max_bytes: int = _DEFAULT_MAX_BYTES,
+        max_bytes: int = MAX_CV_BYTES,
         *,
         max_uncompressed: int = _MAX_UNCOMPRESSED,
         max_entries: int = _MAX_ENTRIES,
         max_ratio: int = _MAX_RATIO,
-        max_text_chars: int = _MAX_TEXT_CHARS,
+        max_text_chars: int = MAX_CV_TEXT_CHARS,
     ) -> None:
         self._max_bytes = max_bytes
         self._max_uncompressed = max_uncompressed

@@ -9,12 +9,11 @@ its approval, so a re-run needs no re-approval — the ADR-0016 zero-touch re-ru
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghirbal.adapters.outbound.persistence.migrations import apply_migrations
+from ghirbal.adapters.outbound.persistence.connection import open_connection
 from ghirbal.adapters.outbound.persistence.rubric_serde import (
     requirements_to_dict,
     rubric_from_stored,
@@ -26,11 +25,7 @@ from ghirbal.domain.rubric import Rubric
 class SqliteRubricStore:
     def __init__(self, db_path: Path) -> None:
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA busy_timeout = 5000")
-        self._conn.execute("PRAGMA journal_mode = WAL")
-        apply_migrations(self._conn)
+        self._conn = open_connection(db_path)
 
     def save(self, rubric: Rubric) -> str:
         created_at = datetime.now(tz=UTC).isoformat()

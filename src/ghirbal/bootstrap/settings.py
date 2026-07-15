@@ -14,8 +14,11 @@ from urllib.parse import urlparse
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
-_BROWSER_HOSTS = ["localhost", "127.0.0.1"]  # single source for Host/Origin allow-listing
+from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
+
+# The browser allow-list is the shared loopback set; bind-host validation additionally accepts ::1.
+_BROWSER_HOSTS = list(LOOPBACK_HOSTS)
+_LOOPBACK = frozenset(LOOPBACK_HOSTS) | {"::1"}
 
 
 def _default_data_dir() -> Path:
@@ -29,7 +32,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8756
     data_dir: Path = _default_data_dir()
-    max_cv_bytes: int = 2_000_000  # CV upload budget (R-SEC-2)
+    max_cv_bytes: int = MAX_CV_BYTES  # CV upload budget (R-SEC-2), single-sourced in domain.limits
 
     # Local model server. Empty -> the fake backend (no model wired yet).
     inference_url: str = ""  # e.g. http://127.0.0.1:8080 (llama.cpp's llama-server)

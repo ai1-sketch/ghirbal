@@ -29,7 +29,7 @@ class _CrashingParser:
 
 
 def test_normal_parse_passes_through() -> None:
-    result = SubprocessDocumentParser(TextDocumentParser()).parse(
+    result = SubprocessDocumentParser(TextDocumentParser(), timeout_seconds=5.0).parse(
         b"Python developer\n\nLed a team", "cv.txt"
     )
     assert [b.text for b in result.blocks] == ["Python developer", "Led a team"]

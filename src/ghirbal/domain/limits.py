@@ -1,0 +1,15 @@
+"""Shared budgets + policy values, defined ONCE so every layer imports the same number (no drift).
+
+Pure literals — this module imports nothing, so it stays domain-pure (import-linter). It exists
+because the same budget was previously copied into the DTOs, the parsers, and Settings; a change in
+one place silently diverged from the others. Now there is one source (SSOT audit, 2026-07-15).
+"""
+
+from __future__ import annotations
+
+# CV size budgets (R-SEC-2), imported by the HTTP DTOs, every parser, and Settings.
+MAX_CV_BYTES = 2_000_000  # raw CV byte budget
+MAX_CV_TEXT_CHARS = 200_000  # CV text ceiling — the upload-text cap AND each parser's extracted cap
+
+# The loopback hosts the browser uses for Host/Origin (INV-1). Settings adds ::1 for bind checks.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1")

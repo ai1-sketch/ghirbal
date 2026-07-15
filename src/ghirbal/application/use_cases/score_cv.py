@@ -15,7 +15,14 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest
-from ghirbal.application.use_cases.scoring_grammar import build_grammar, worst_case_output
+from ghirbal.application.use_cases.scoring_grammar import (
+    KEY_REQUIREMENT_ID,
+    KEY_REQUIREMENTS,
+    KEY_SUPPORT_BLOCK_IDS,
+    KEY_VERDICT,
+    build_grammar,
+    worst_case_output,
+)
 from ghirbal.application.use_cases.scoring_prompt import build_prompt
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
@@ -48,7 +55,7 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
         return out
     if not isinstance(data, dict):
         return out
-    items: Any = cast(dict[str, Any], data).get("requirements")
+    items: Any = cast(dict[str, Any], data).get(KEY_REQUIREMENTS)
     if not isinstance(items, list):
         return out
 
@@ -56,15 +63,15 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
         if not isinstance(raw_item, dict):
             continue
         item = cast(dict[str, Any], raw_item)
-        req_id = item.get("requirement_id")
-        verdict_raw = item.get("verdict")
+        req_id = item.get(KEY_REQUIREMENT_ID)
+        verdict_raw = item.get(KEY_VERDICT)
         if not isinstance(req_id, str) or not isinstance(verdict_raw, str):
             continue
         try:
             verdict = Verdict(verdict_raw)
         except ValueError:
             continue
-        raw_blocks = item.get("support_block_ids")
+        raw_blocks = item.get(KEY_SUPPORT_BLOCK_IDS)
         blocks_src: list[Any] = cast(list[Any], raw_blocks) if isinstance(raw_blocks, list) else []
         block_ids: tuple[BlockId, ...] = tuple(BlockId(b) for b in blocks_src if isinstance(b, str))
         out[req_id] = _Judgment(verdict, block_ids)

@@ -23,10 +23,18 @@ from ghirbal.domain.value_objects import Verdict
 # Derived from the enum so the grammar can never drift from the accepted verdict set.
 _VERDICTS: tuple[str, ...] = tuple(str(v.value) for v in Verdict)
 
-# The fixed JSON fragments the model must emit verbatim (embedded as GBNF literals).
-_OPEN = '{"requirements":['
+# The model-output JSON key contract — ONE definition, so the grammar that PRODUCES these keys and
+# score_cv that PARSES them can never drift apart (SSOT audit). score_cv imports these names.
+KEY_REQUIREMENTS = "requirements"
+KEY_REQUIREMENT_ID = "requirement_id"
+KEY_VERDICT = "verdict"
+KEY_SUPPORT_BLOCK_IDS = "support_block_ids"
+
+# The fixed JSON fragments the model must emit verbatim (embedded as GBNF literals), built from the
+# keys above so a key change flows to the grammar AND the parser from one place.
+_OPEN = '{"' + KEY_REQUIREMENTS + '":['
 _CLOSE = "]}"
-_MID = ',"support_block_ids":'
+_MID = ',"' + KEY_SUPPORT_BLOCK_IDS + '":'
 
 
 def _lit(text: str) -> str:
@@ -46,7 +54,7 @@ def _root_rule(count: int) -> str:
 
 
 def _req_rule(index: int, req_id: str) -> str:
-    prefix = '{"requirement_id":' + _json_token(req_id) + ',"verdict":'
+    prefix = '{"' + KEY_REQUIREMENT_ID + '":' + _json_token(req_id) + ',"' + KEY_VERDICT + '":'
     parts = [f"req-{index} ::=", _lit(prefix), "verdict", _lit(_MID), "blocks", _lit("}")]
     return " ".join(parts)
 
@@ -73,7 +81,7 @@ def build_grammar(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
     """Build the GBNF for this exact (rubric, blocks). Deterministic (INV-6)."""
     reqs = rubric.requirements
     if not reqs:
-        return "root ::= " + _lit('{"requirements":[]}')
+        return "root ::= " + _lit(_OPEN + _CLOSE)  # {"requirements":[]}
     rules = [_root_rule(len(reqs))]
     rules += [_req_rule(i, r.id) for i, r in enumerate(reqs)]
     rules.append(_verdict_rule())
@@ -86,13 +94,19 @@ def worst_case_output(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
     longest = max(_VERDICTS, key=len)
     all_blocks = "[" + ",".join(_json_token(b.id) for b in blocks) + "]"
     items = [
-        '{"requirement_id":'
+        '{"'
+        + KEY_REQUIREMENT_ID
+        + '":'
         + _json_token(r.id)
-        + ',"verdict":"'
+        + ',"'
+        + KEY_VERDICT
+        + '":"'
         + longest
-        + '","support_block_ids":'
+        + '","'
+        + KEY_SUPPORT_BLOCK_IDS
+        + '":'
         + all_blocks
         + "}"
         for r in rubric.requirements
     ]
-    return '{"requirements":[' + ",".join(items) + "]}"
+    return _OPEN + ",".join(items) + _CLOSE

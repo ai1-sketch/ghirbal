@@ -11,14 +11,13 @@ at a time (R-DATA-3), which suits a single-user local tool.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from ghirbal.adapters.outbound.persistence.migrations import apply_migrations
+from ghirbal.adapters.outbound.persistence.connection import open_connection
 from ghirbal.adapters.outbound.persistence.serde import (
     SERDE_SCHEMA_VERSION,
     scorecard_from_dict,
@@ -36,11 +35,7 @@ _INSERT = (
 class SqliteScorecardRepository:
     def __init__(self, db_path: Path) -> None:
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA busy_timeout = 5000")
-        self._conn.execute("PRAGMA journal_mode = WAL")
-        apply_migrations(self._conn)
+        self._conn = open_connection(db_path)
 
     def save(self, scorecard: Scorecard) -> str:
         scorecard_id = uuid.uuid4().hex

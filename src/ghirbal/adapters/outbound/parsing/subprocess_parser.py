@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 
     from ghirbal.application.ports.document import DocumentParser
 
-_DEFAULT_TIMEOUT_SECONDS = 10.0
 _CTX = mp.get_context("spawn")  # deterministic across platforms; no inherited state in the child
 
 
@@ -37,9 +36,9 @@ def _worker(conn: Connection, inner: DocumentParser, data: bytes, filename: str)
 
 
 class SubprocessDocumentParser:
-    def __init__(
-        self, inner: DocumentParser, *, timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS
-    ) -> None:
+    def __init__(self, inner: DocumentParser, *, timeout_seconds: float) -> None:
+        # No default: the single source is Settings.parse_timeout_seconds, always injected by the
+        # composition root — a default here would be a second copy that could silently drift.
         self._inner = inner
         self._timeout = timeout_seconds
 

@@ -10,21 +10,21 @@ from pydantic import BaseModel, Field, model_validator
 
 from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
 from ghirbal.application.use_cases.batch_score import classify_band
+from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
-# CV text budget (R-SEC-2). The parser also enforces a byte budget as defense-in-depth.
-MAX_CONTENT_CHARS = 200_000
+# CV text budget (R-SEC-2) — the SAME ceiling the parsers apply to extracted text (domain.limits).
+MAX_CONTENT_CHARS = MAX_CV_TEXT_CHARS
 MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 
-# Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES MUST equal settings.max_cv_bytes — an
-# adapter can't import bootstrap (import-linter), so a test asserts they agree. MAX_CV_B64_CHARS
-# bounds the base64 field before any decode is allocated (4 base64 chars per 3 bytes, rounded up).
-# These are PER-CV budgets enforced in _cv_bytes (app.py), NOT pydantic field caps: a DTO cap would
-# reject the whole /batch when one CV is oversize, dropping the rest (INV-5, red-team D2). The
-# aggregate request body is bounded separately by BodySizeLimitMiddleware.
-MAX_CV_BYTES = 2_000_000
+# Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES is single-sourced in domain.limits (the
+# parsers and Settings import the same value — no drift). MAX_CV_B64_CHARS bounds the base64 field
+# before any decode is allocated (4 base64 chars per 3 bytes, rounded up). These are PER-CV budgets
+# enforced in _cv_bytes (app.py), NOT pydantic field caps: a DTO cap would reject the whole /batch
+# when one CV is oversize, dropping the rest (INV-5, red-team D2). The aggregate request body is
+# bounded separately by BodySizeLimitMiddleware.
 MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
 
 # A flat resident-memory ceiling for ANY request body. Enforced by BodySizeLimitMiddleware, which

@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.domain.limits import MAX_CV_BYTES
 
 _SUPPORTED = (".txt", ".md")
-_DEFAULT_MAX_BYTES = 2_000_000
 
 
 class TextDocumentParser:
-    def __init__(self, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
+    def __init__(self, max_bytes: int = MAX_CV_BYTES) -> None:
         self._max_bytes = max_bytes
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
