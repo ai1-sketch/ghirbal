@@ -1,0 +1,104 @@
+"""The Py↔JS HTTP contract, pinned in CI (SSOT audit, phase 3).
+
+Route paths, batch job-status values, and response-DTO field names are inherently duplicated across
+the HTTP boundary: Python defines them, the no-build browser JS reads them by literal. There is no
+shared source to import, so these tests are the guard — a Python rename that the JS didn't follow
+(or vice-versa) fails HERE, not silently in the browser. They read the real JS source files.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pydantic
+
+from ghirbal.adapters.inbound.http import schemas
+from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
+from ghirbal.adapters.outbound.persistence.memory import (
+    InMemoryRubricStore,
+    InMemoryScorecardRepository,
+)
+from ghirbal.application.use_cases.batch_runner import JobStatus
+
+_JS_DIR = Path(__file__).resolve().parents[2] / "src/ghirbal/adapters/inbound/http/static/js"
+_JS_SOURCE = "\n".join(p.read_text(encoding="utf-8") for p in _JS_DIR.glob("*.js"))
+
+
+def _app() -> object:
+    return create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+    )
+
+
+def test_js_calls_only_real_server_routes() -> None:
+    # Every path the JS fetch()/postJson()s must be the start of a real server route — so a route
+    # rename (or a JS typo) is caught, not left to 404 in the browser.
+    app = _app()
+    real = {getattr(r, "path", "") for r in app.routes}  # type: ignore[attr-defined]
+    js_paths = set(re.findall(r'(?:postJson|fetch)\(\s*"([^"]+)"', _JS_SOURCE))
+    assert js_paths, "no JS route calls found — the regex or the JS moved"
+    for path in js_paths:
+        prefix = path.rstrip("/")
+        assert any(route.startswith(prefix) for route in real), (
+            f"JS calls '{path}', but no server route starts with '{prefix}'"
+        )
+
+
+def test_js_job_status_values_are_defined_by_the_enum() -> None:
+    # The poller branches on literal status strings; each must be a JobStatus value (one source).
+    js_statuses = set(re.findall(r'status\s*[!=]==\s*"([a-z_]+)"', _JS_SOURCE))
+    assert js_statuses, "no JS status comparisons found — the poller or the regex moved"
+    known = {s.value for s in JobStatus}
+    assert js_statuses <= known, f"JS status(es) {js_statuses - known} not in JobStatus {known}"
+
+
+# Response-DTO fields the browser deliberately does NOT read (server-only). Anything here is an
+# explicit, reviewed exception; everything else MUST appear in the JS, so a field rename breaks CI.
+_JS_IGNORES = {
+    "coverage",
+    "provenance",
+    "assessed",
+    "unassessable",
+    "model_id",
+    "model_sha256",
+    "rubric_version",
+    "prompt_version",
+    "schema_version",
+    "approved",
+    "source",
+}
+
+_RESPONSE_DTOS = [
+    schemas.BatchStatusOut,
+    schemas.BatchItemOut,
+    schemas.BandSummaryOut,
+    schemas.BatchStartOut,
+    schemas.ScorecardOut,
+    schemas.CoverageOut,
+    schemas.ScoredRequirementOut,
+    schemas.ProvenanceOut,
+    schemas.RubricOut,
+    schemas.RequirementOut,
+]
+
+
+def test_js_reads_every_response_field_or_it_is_an_explicit_exception() -> None:
+    # For each field of each response DTO: either the JS references it by name, or it is on the
+    # server-only allowlist above. A server-side rename makes the NEW name absent from both -> fail.
+    missing: list[str] = []
+    for dto in _RESPONSE_DTOS:
+        assert issubclass(dto, pydantic.BaseModel)
+        for field in dto.model_fields:
+            in_js = re.search(rf"""[.\"']{re.escape(field)}\b""", _JS_SOURCE) is not None
+            if not in_js and field not in _JS_IGNORES:
+                missing.append(f"{dto.__name__}.{field}")
+    assert not missing, (
+        "response field(s) neither read by the JS nor on the server-only allowlist "
+        f"(rename drift?): {missing}"
+    )
