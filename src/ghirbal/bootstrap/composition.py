@@ -17,6 +17,7 @@ from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
+from ghirbal.adapters.outbound.parsing.subprocess_parser import SubprocessDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
@@ -40,8 +41,15 @@ def build_application(settings: Settings | None = None) -> Application:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     text_parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
-    pdf_parser = PdfDocumentParser(max_bytes=settings.max_cv_bytes)
-    docx_parser = DocxDocumentParser(max_bytes=settings.max_cv_bytes)
+    # The native (pypdfium2 / lxml) parsers run in a hard-timeout subprocess so a crafted file that
+    # hangs or segfaults their C code can't wedge/kill the server (ADR-0019). Text stays in-process.
+    timeout = settings.parse_timeout_seconds
+    pdf_parser = SubprocessDocumentParser(
+        PdfDocumentParser(max_bytes=settings.max_cv_bytes), timeout_seconds=timeout
+    )
+    docx_parser = SubprocessDocumentParser(
+        DocxDocumentParser(max_bytes=settings.max_cv_bytes), timeout_seconds=timeout
+    )
     parser = RegistryDocumentParser(
         {".txt": text_parser, ".md": text_parser, ".pdf": pdf_parser, ".docx": docx_parser}
     )

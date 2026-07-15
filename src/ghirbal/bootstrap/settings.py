@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     inference_model_sha256: str = "0" * 64  # from the model manifest; stamped as provenance
 
     log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
+    parse_timeout_seconds: float = 10.0  # hard wall for a binary parse in its subprocess (ADR-0019)
 
     @field_validator("host")
     @classmethod
