@@ -90,6 +90,39 @@ def test_oversized_body_is_413_before_it_is_buffered() -> None:
     assert resp.status_code == 413
 
 
+def _small_cap_client() -> TestClient:
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(canned_text=_SUPPORTED_R1),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+        max_body_bytes=200,
+    )
+    return TestClient(
+        app,
+        base_url="http://localhost",
+        headers={"Origin": "http://localhost", "X-CSRF-Token": app.state.csrf_token},
+    )
+
+
+def test_chunked_body_without_content_length_is_413() -> None:
+    # A chunked body carries NO Content-Length, so the header fast-path can't see it; the streaming
+    # cap must still stop it through the real middleware stack (red-team D3). Streaming an iterator
+    # makes httpx omit Content-Length and use chunked transfer.
+    resp = _small_cap_client().post("/analyze", content=(b"x" * 100 for _ in range(5)))
+    assert resp.status_code == 413
+
+
+def test_normal_request_under_cap_still_works_with_the_middleware() -> None:
+    # The body cap must not be a false positive: a normal small request still reaches the route and
+    # scores 200 with the middleware in the stack.
+    client = _small_cap_client()
+    version = _approved(client)
+    body = {"cv_id": "c", "filename": "c.txt", "content": "python", "rubric_version": version}
+    resp = client.post("/analyze", json=body)
+    assert resp.status_code == 200
+
+
 def test_cross_origin_post_is_rejected() -> None:
     resp = _client().post("/analyze", json=_body("x"), headers={"Origin": "http://evil.example"})
     assert resp.status_code == 403  # rejected at the guard, before the body is even read

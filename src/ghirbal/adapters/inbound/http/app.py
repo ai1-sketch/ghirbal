@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BODY_BYTES,
     MAX_CV_BYTES,
@@ -107,8 +108,10 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
                     "csrf",
                 )
                 return Response("missing or invalid CSRF token", status_code=403)
-            # Reject an oversized body by its declared size before it is buffered + parsed, so a
-            # huge payload isn't read into memory ahead of the per-field caps (R-SEC-2, red-team).
+            # Fast-path: reject by the DECLARED size before the body is read at all. This is only a
+            # cheap optimization for the honest-header case; a chunked/absent/lying Content-Length
+            # skips it and is caught instead by BodySizeLimitMiddleware, which counts real bytes as
+            # they arrive (the actual bound, red-team D3).
             declared = request.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
                 logger.warning(
@@ -327,13 +330,14 @@ async def _safe_validation_error(_request: Request, exc: Exception) -> Response:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-def create_app(
+def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-config knobs
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
     rubric_store: RubricStore,
     *,
     allowed_hosts: list[str] | None = None,
+    max_body_bytes: int = MAX_BODY_BYTES,
 ) -> FastAPI:
     hosts = allowed_hosts if allowed_hosts is not None else list(_DEFAULT_HOSTS)
     api = FastAPI(title="Ghirbal", docs_url=None, redoc_url=None, openapi_url=None)
@@ -345,6 +349,10 @@ def create_app(
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _install_guards(api, set(hosts), csrf_token)
     _install_request_logging(api)  # after guards -> outermost -> sees the final status (ADR-0020)
+    # The REAL body-size bound: counts bytes as they arrive, so a chunked/absent Content-Length
+    # can't slip past the header fast-path (red-team D3). Added LAST -> outermost, above the
+    # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.
+    api.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
     runner = BatchJobRunner(AnalysisPorts(parser, backend, repo))
     _register_routes(api, _Deps(parser, backend, repo, rubric_store, runner), csrf_token)
     return api

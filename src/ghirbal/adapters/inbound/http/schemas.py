@@ -24,9 +24,10 @@ MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 MAX_CV_BYTES = 2_000_000
 MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
 
-# A flat resident-memory ceiling for ANY request body — rejected by Content-Length (and the
-# streaming guard) BEFORE the body is fully buffered (R-SEC-2). Flat, not a per-CV formula: bounds
-# real RAM rather than "rejecting only the impossible" (ADR-0019).
+# A flat resident-memory ceiling for ANY request body. Enforced by BodySizeLimitMiddleware, which
+# counts bytes as they arrive, so a chunked/absent/lying Content-Length can't buffer past it (a
+# Content-Length header check is a cheap fast-path on top). Flat, not a per-CV formula: bounds real
+# RAM rather than "rejecting only the impossible" (ADR-0019, red-team D3).
 MAX_BODY_BYTES = 512_000_000
 
 
