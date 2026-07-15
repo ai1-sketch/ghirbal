@@ -6,7 +6,7 @@ the core. Inputs are bounded at the edge (R-SEC-2).
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
 from ghirbal.application.use_cases.batch_score import classify_band
@@ -18,17 +18,34 @@ from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verd
 MAX_CONTENT_CHARS = 200_000
 MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 
-# The largest a VALID request body can be: every batch CV at the char cap, worst-case 4-byte UTF-8,
-# plus JSON overhead per item (braces, field names, cv_id/filename). Bodies above this are rejected
-# by Content-Length BEFORE buffering + parsing, so an oversized body can't be read into memory first
-# (R-SEC-2, defense-in-depth over the per-field caps which only apply after the body is parsed).
-MAX_BODY_BYTES = MAX_BATCH_CVS * (MAX_CONTENT_CHARS * 4 + 512)
+# Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES MUST equal settings.max_cv_bytes — an
+# adapter can't import bootstrap (import-linter), so a test asserts they agree. MAX_CV_B64_CHARS
+# caps the base64 field before any decode is allocated (4 base64 chars per 3 bytes, rounded up).
+MAX_CV_BYTES = 2_000_000
+MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
+
+# A flat resident-memory ceiling for ANY request body — rejected by Content-Length (and the
+# streaming guard) BEFORE the body is fully buffered (R-SEC-2). Flat, not a per-CV formula: bounds
+# real RAM rather than "rejecting only the impossible" (ADR-0019).
+MAX_BODY_BYTES = 512_000_000
 
 
-class AnalyzeRequest(BaseModel):
+class _CvInput(BaseModel):
+    """A CV supplied as text (.txt/.md) OR base64 bytes (PDF/DOCX) — exactly one (ADR-0019)."""
+
     cv_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=256)
-    content: str = Field(max_length=MAX_CONTENT_CHARS)
+    content: str | None = Field(default=None, max_length=MAX_CONTENT_CHARS)  # .txt/.md text
+    content_b64: str | None = Field(default=None, max_length=MAX_CV_B64_CHARS)  # PDF/DOCX bytes
+
+    @model_validator(mode="after")
+    def _exactly_one_source(self) -> _CvInput:
+        if (self.content is None) == (self.content_b64 is None):
+            raise ValueError("exactly one of content / content_b64 is required")
+        return self
+
+
+class AnalyzeRequest(_CvInput):
     # A CV is scored ONLY against a rubric the server stored and a human approved (ADR-0016/KILL-1).
     # The client cannot pass a rubric or assert its approval — that is now a server-side state.
     rubric_version: str = Field(min_length=1, max_length=128)
@@ -121,10 +138,8 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
     )
 
 
-class BatchCvIn(BaseModel):
-    cv_id: str = Field(min_length=1, max_length=128)
-    filename: str = Field(min_length=1, max_length=256)
-    content: str = Field(max_length=MAX_CONTENT_CHARS)
+class BatchCvIn(_CvInput):
+    pass
 
 
 class BatchRequest(BaseModel):

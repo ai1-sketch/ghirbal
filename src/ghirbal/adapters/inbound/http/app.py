@@ -12,6 +12,8 @@ locally — no CDN (INV-1). Ports are injected; this adapter never imports boots
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import secrets
 import time
@@ -28,7 +30,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BODY_BYTES,
+    MAX_CV_BYTES,
     AnalyzeRequest,
+    BatchCvIn,
     BatchRequest,
     BatchStartOut,
     BatchStatusOut,
@@ -209,6 +213,28 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
         return rubric_to_out(approved)
 
 
+def _cv_bytes(content: str | None, content_b64: str | None) -> bytes:
+    # The DTO guarantees exactly one is set. Text -> UTF-8; binary -> a STRICT base64 decode
+    # (rejects non-alphabet bytes) + a decoded-byte recheck over the field cap (ADR-0019).
+    # Raises binascii.Error on bad base64, ResourceLimitExceeded when decoded size is over budget.
+    if content is not None:
+        return content.encode("utf-8")
+    raw = base64.b64decode(content_b64 or "", validate=True)
+    if len(raw) > MAX_CV_BYTES:
+        raise ResourceLimitExceeded(f"decoded CV is {len(raw)} bytes, over the byte budget")
+    return raw
+
+
+def _batch_cv(item: BatchCvIn) -> BatchCv:
+    # In a batch, a malformed/oversize binary is a VISIBLE review row (b"" -> parser fails closed),
+    # never a 422 that drops the whole batch — the other candidates still score (INV-4/5).
+    try:
+        data = _cv_bytes(item.content, item.content_b64)
+    except (binascii.Error, ResourceLimitExceeded):
+        data = b""
+    return BatchCv(item.cv_id, item.filename, data)
+
+
 def _approved_rubric(version: str, store: RubricStore) -> Rubric:
     # A CV is scored ONLY against a server-stored, HUMAN-APPROVED rubric (INV-8, KILL-1). Shared by
     # single-CV /analyze and the batch, so neither can score against a pending rubric.
@@ -229,7 +255,7 @@ def _register_batch_routes(api: FastAPI, deps: _Deps) -> None:
             raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        cvs = tuple(BatchCv(c.cv_id, c.filename, c.content.encode("utf-8")) for c in body.cvs)
+        cvs = tuple(_batch_cv(c) for c in body.cvs)
         return BatchStartOut(job_id=deps.batch_runner.start(cvs, rubric), total=len(cvs))
 
     @api.get("/batch/{job_id}")
@@ -246,11 +272,13 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
         try:
             request = AnalyzeCvRequest(
                 cv_id=body.cv_id,
-                data=body.content.encode("utf-8"),
+                data=_cv_bytes(body.content, body.content_b64),
                 filename=body.filename,
                 rubric=_approved_rubric(body.rubric_version, deps.rubric_store),
             )
             result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
+        except binascii.Error as exc:
+            raise HTTPException(status_code=422, detail="invalid base64 CV content") from exc
         except ResourceLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except CorruptRubric as exc:
