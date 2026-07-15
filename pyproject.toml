@@ -54,7 +54,12 @@ max-complexity = 10
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# golden = the judgment-quality eval against a real model; excluded from the default run (it needs
+# a running llama-server), opt in with `pytest -m golden`.
+addopts = "-q -m 'not golden'"
+markers = [
+    "golden: judgment-quality eval; skipped unless GHIRBAL_INFERENCE_URL points at a llama-server",
+]
 filterwarnings = [
     # Known third-party deprecation from Starlette's TestClient — not our code.
     "ignore:Using .httpx. with .starlette.testclient. is deprecated",
