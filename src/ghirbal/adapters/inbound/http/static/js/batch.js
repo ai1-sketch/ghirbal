@@ -32,7 +32,13 @@ export async function approveAndAnalyze(version) {
     }
     const start = await postJson("/batch", { rubric_version: version, cvs: cvs });
     if (!start.ok) {
-      resultEl.innerHTML = "<p class='review'>تعذّر بدء الفرز.</p>";
+      // A 413 means the batch's total bytes exceeded the server body budget even though the file
+      // COUNT was within the cap (many large scans) — name the real cause instead of a generic error.
+      const msg =
+        start.status === 413
+          ? "حجم الملفات مجتمعةً كبير جدًا — قلّل عدد الملفات أو اختر ملفات أصغر."
+          : "تعذّر بدء الفرز.";
+      resultEl.innerHTML = "<p class='review'>" + msg + "</p>";
       return;
     }
     const items = await pollBatch((await start.json()).job_id);

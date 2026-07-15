@@ -141,6 +141,19 @@ def test_body_cap_413_carries_a_real_request_id() -> None:
     assert re.fullmatch(r"[0-9a-f]{12}", header_id)  # a real minted id (uuid4().hex[:12]), not "-"
 
 
+def test_oversize_batch_body_is_413() -> None:
+    # A /batch whose TOTAL body exceeds the budget is 413'd even when the file COUNT is within cap —
+    # the UI shows a size-specific message for exactly this status (red-team residual).
+    client = _small_cap_client()
+    version = _approved(client)
+    cvs = [
+        {"cv_id": f"c{i}", "filename": f"c{i}.txt", "content": "python developer " * 5}
+        for i in range(5)
+    ]
+    resp = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert resp.status_code == 413
+
+
 def test_normal_request_under_cap_still_works_with_the_middleware() -> None:
     # The body cap must not be a false positive: a normal small request still reaches the route and
     # scores 200 with the middleware in the stack.
