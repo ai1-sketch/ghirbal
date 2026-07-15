@@ -67,10 +67,11 @@ from ghirbal.domain.errors import (
     RubricNotApproved,
     RubricNotFound,
 )
+from ghirbal.domain.limits import LOOPBACK_HOSTS
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.value_objects import RequirementCategory, Verdict
 
-_DEFAULT_HOSTS = ["localhost", "127.0.0.1"]
+_DEFAULT_HOSTS = list(LOOPBACK_HOSTS)  # single-sourced from domain.limits (SSOT audit)
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 _STATIC_DIR = Path(__file__).parent / "static"
 

@@ -41,12 +41,15 @@ def test_js_calls_only_real_server_routes() -> None:
     # rename (or a JS typo) is caught, not left to 404 in the browser.
     app = _app()
     real = {getattr(r, "path", "") for r in app.routes}  # type: ignore[attr-defined]
-    js_paths = set(re.findall(r'(?:postJson|fetch)\(\s*"([^"]+)"', _JS_SOURCE))
-    assert js_paths, "no JS route calls found — the regex or the JS moved"
+    # Every "/..."-looking string literal in the JS (the pieces it concatenates into request URLs —
+    # "/batch", "/batch/", "/rubric/", "/approve", "/scorecard/") must be a SUBSTRING of some real
+    # route. Substring (not just prefix) so a renamed SUFFIX like /approve is caught too, not only a
+    # renamed base — the whole compound path is pinned, not just its head.
+    js_paths = set(re.findall(r'"(/[a-zA-Z0-9_/-]*)"', _JS_SOURCE))
+    assert js_paths, "no JS route literals found — the regex or the JS moved"
     for path in js_paths:
-        prefix = path.rstrip("/")
-        assert any(route.startswith(prefix) for route in real), (
-            f"JS calls '{path}', but no server route starts with '{prefix}'"
+        assert any(path in route for route in real), (
+            f"JS uses path piece '{path}', absent from every server route"
         )
 
 
@@ -95,7 +98,9 @@ def test_js_reads_every_response_field_or_it_is_an_explicit_exception() -> None:
     for dto in _RESPONSE_DTOS:
         assert issubclass(dto, pydantic.BaseModel)
         for field in dto.model_fields:
-            in_js = re.search(rf"""[.\"']{re.escape(field)}\b""", _JS_SOURCE) is not None
+            # Require a DOT read (item.band). A bare "band" would false-pass on a CSS class
+            # ("band-count") or tag name and miss a rename; the JS reads every field via dot.
+            in_js = re.search(rf"\.{re.escape(field)}\b", _JS_SOURCE) is not None
             if not in_js and field not in _JS_IGNORES:
                 missing.append(f"{dto.__name__}.{field}")
     assert not missing, (
