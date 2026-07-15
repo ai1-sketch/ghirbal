@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 import pytest
@@ -127,6 +128,17 @@ def test_body_cap_rejection_is_logged_as_413_not_400(caplog: pytest.LogCaptureFi
     assert done, "no request_done access line was logged"
     assert all("status=413" in m for m in done)
     assert not any("status=400" in m for m in done)
+
+
+def test_body_cap_413_carries_a_real_request_id() -> None:
+    # The 413 must carry X-Request-Id like every other response, not the unset "-" default — proving
+    # the correlation id set by the nested request-logging reaches the outer middleware's response,
+    # so a rejected upload is traceable. Both read the same contextvar, so the id also matches the
+    # request_done access line by construction (observability follow-up).
+    resp = _small_cap_client().post("/analyze", content=(b"x" * 100 for _ in range(5)))
+    assert resp.status_code == 413
+    header_id = resp.headers.get("X-Request-Id", "")
+    assert re.fullmatch(r"[0-9a-f]{12}", header_id)  # a real minted id (uuid4().hex[:12]), not "-"
 
 
 def test_normal_request_under_cap_still_works_with_the_middleware() -> None:

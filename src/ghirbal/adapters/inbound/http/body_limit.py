@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse
 
+from ghirbal.application.correlation import request_id_var
+
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -65,7 +67,13 @@ class BodySizeLimitMiddleware:
                         scope.get("path", "?"),
                         self._max_bytes,
                     )
-                    response = PlainTextResponse("request body too large", status_code=413)
+                    # Carry the SAME correlation id the nested request-logging mints on entry, so a
+                    # 413 the client sees maps to its access line just like every other response.
+                    response = PlainTextResponse(
+                        "request body too large",
+                        status_code=413,
+                        headers={"X-Request-Id": request_id_var.get()},
+                    )
                     await response(scope, receive, send)
                     return {"type": "http.disconnect"}
             return message
