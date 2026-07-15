@@ -132,8 +132,16 @@ all fixed:**
 
 A final focused adversarial pass on F5/F6 found **zero** new defects.
 
-**Known residual (accepted, flagged for a follow-up slice):** the frontend posts all selected files
-in ONE `/batch`, and `BatchRequest.cvs` is capped at `MAX_BATCH_CVS=500`, so selecting >500 CVs
-422s the whole batch. It is a *loud* rejection of a documented R-SEC-2 budget (not a silent drop),
-and the only whole-batch-drop path a real user can hit now that the per-CV drops are closed. The fix
-is client-side chunking to ≤500 per request (spawned as a follow-up task).
+**Post-review dispositions (founder-confirmed 2026-07-15).** The final focused pass raised two
+out-of-scope observations; the founder ruled on both:
+- **>500-CV batch drop → recorded as a FUTURE TASK (a frontend problem, not this slice).** The
+  frontend posts all selected files in ONE `/batch`, and `BatchRequest.cvs` is capped at
+  `MAX_BATCH_CVS=500`, so selecting >500 CVs 422s the whole batch. It is a *loud* rejection of a
+  documented R-SEC-2 budget (not a silent drop), and the only whole-batch-drop a real user can hit
+  now that the per-CV drops are closed. The server is correct; the fix is client-side chunking to
+  ≤500 per request. Not shipped in this slice — spawned as a follow-up task (`task_7ccd5d2a`).
+- **413 lacked `X-Request-Id` → FIXED (small observability improvement).** The streaming 413 is sent
+  by `BodySizeLimitMiddleware`, bypassing request-logging's header stamping, so a rejected upload was
+  the one response a client couldn't correlate. The middleware now reads the same correlation
+  contextvar request-logging mints and sets `X-Request-Id` on the 413 (12-hex id, no CV content).
+  *(commit 7ec6ad1)*

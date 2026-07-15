@@ -127,6 +127,16 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   (not shipped):* the frontend posts all files in ONE `/batch` and `cvs` is capped at 500, so >500 CVs
   422s the whole batch — client-side chunking is the fix.
 
+- **T7 — Founder ruled on the two post-review observations; both handled.** (1) **>500-CV batch drop:**
+  the founder confirmed it is a **frontend problem, not the binary slice**, and to **record it as a
+  future task** — done (STATE.md "In progress", the ADR-0019 dispositions, and the spawned task
+  `task_7ccd5d2a`); NOT implemented (client-side chunking is a separate frontend concern). (2)
+  **413 lacked `X-Request-Id`:** implemented — `BodySizeLimitMiddleware` now reads the correlation
+  contextvar request-logging mints and stamps `X-Request-Id` on the streaming 413, so it correlates
+  to its access line (12-hex id, no CV content, R-PII-1). A test pins that the 413 carries a real
+  minted id (proving the contextvar propagates through the nested BaseHTTPMiddleware). Commit 7ec6ad1.
+  **235 Python + 16 JS tests, all gates green.**
+
 ## On your return — handoff
 
 **State: `main` is releasable, the whole gate is green.** Everything below is committed to `main` in
