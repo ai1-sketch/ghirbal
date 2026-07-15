@@ -137,6 +137,21 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   minted id (proving the contextvar propagates through the nested BaseHTTPMiddleware). Commit 7ec6ad1.
   **235 Python + 16 JS tests, all gates green.**
 
+- **T8 — Founder directed the >500-CV fix NOW as a HARD CAP (not chunking) + confirmed a memory
+  concern; both shipped + red-teamed.** The founder ruled: the platform must **refuse** more than
+  `MAX_BATCH_CVS` files (not split them), and asked me to confirm the memory behaviour. I confirmed
+  the risk was real — `readFiles` used `Promise.all(map(readOne))`, firing a `FileReader` for every
+  selected file at once (all bytes in memory together) — and fixed both (commit e97aa9a): (1) the cap
+  is single-sourced (server injects it into the page; UI reads it, tested for no drift) and enforced
+  BEFORE any read (immediate message on select + a hard `prepare()` gate); (2) files are read **one
+  at a time** (`readFilesSequential`) — browser-measured max 2 concurrent reads across 12 files (the
+  onload→loadend handoff) vs 12 before. Pure logic in `upload.js` (no DOM) is `node --test`-covered
+  (cap allows 500 / refuses 501; reader strictly one-at-a-time). Browser-verified: 501 → refused
+  before any read; 2 → normal flow scores both. **Red-team (3 lenses): 0 confirmed.** It surfaced one
+  pre-existing rough edge — a full in-count batch over the 512MB body budget showed a generic error —
+  fixed to a size-specific 413 message (commit 506af41). The earlier chunking follow-up task is
+  **superseded** (the founder chose a hard cap). **238 Python + 20 JS tests, all gates green.**
+
 ## On your return — handoff
 
 **State: `main` is releasable, the whole gate is green.** Everything below is committed to `main` in
@@ -151,14 +166,14 @@ clean single-concern commits with rule-ID citations; every decision is in this l
 4. **Shipped binary PDF/DOCX upload (Phase 3.5, ADR-0019 Accepted) after your approval** — base64
    transport, a subprocess sandbox for the native parsers, a streaming body cap; browser-verified
    end-to-end; **twice red-teamed (4 impl findings + 2 fix-of-fix findings, all fixed)**. Details in T6.
+5. **Shipped a hard 500-file batch cap + memory-safe one-at-a-time reading** (T8) at your direction,
+   after confirming the memory concern was real. Single-sourced cap, red-teamed (0 confirmed).
 
 **Decisions you may want to revisit (rationale in-line above):**
 - **Binary PDF/DOCX upload — SHIPPED per your approval** ("رح تبدا رفع ملفات PDF/DOCX").
   [ADR-0019](adr/0019-binary-cv-upload.md) is **Accepted**, with the full implementation + red-team
-  outcome appended to it. The one thing I did NOT do: client-side batch chunking for >500 CVs (the
-  frontend posts all files in one `/batch`, capped at 500) — that whole-batch-drop path is **spawned as
-  a follow-up task**, not shipped, because it is a separate frontend-batching concern. If you'd rather I
-  bump the cap or chunk it now, say so.
+  outcome appended to it. The >500-CV case is now closed the way you directed (T8): a **hard 500-file
+  cap** (the platform refuses more) + memory-safe one-at-a-time reading — not chunking.
 - **Logging scope:** per-parser extraction lines and the **redacted diagnostic-export** (R-PII-1/
   R-OBS-1 asks for a user-triggered, redacted log-export) are consciously deferred follow-ups — small,
   safe, and additive whenever you want them.
@@ -167,7 +182,7 @@ clean single-concern commits with rule-ID citations; every decision is in this l
 **Still founder-blocked (unchanged):** the GGUF model + the 3 validation gates; the golden-set eval;
 the `llama-server` supervisor — all need the real model / labeled Gulf CVs / hardware.
 
-**Next steps, in priority order:** (1) **client-side batch chunking** for >500 CVs (spawned task —
-the last whole-batch-drop path); (2) the redacted diagnostic-export (small); (3) a durable/resumable
-batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change). Founder-blocked items
+**Next steps, in priority order:** (1) the redacted diagnostic-export (small); (2) a durable/resumable
+batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change). *(The >500-CV batch
+issue is now closed by a hard cap — T8; chunking is no longer planned.)* Founder-blocked items
 (model, golden-set eval, llama-server supervisor) still need the GGUF + real Gulf CVs.

@@ -134,12 +134,15 @@ A final focused adversarial pass on F5/F6 found **zero** new defects.
 
 **Post-review dispositions (founder-confirmed 2026-07-15).** The final focused pass raised two
 out-of-scope observations; the founder ruled on both:
-- **>500-CV batch drop → recorded as a FUTURE TASK (a frontend problem, not this slice).** The
-  frontend posts all selected files in ONE `/batch`, and `BatchRequest.cvs` is capped at
-  `MAX_BATCH_CVS=500`, so selecting >500 CVs 422s the whole batch. It is a *loud* rejection of a
-  documented R-SEC-2 budget (not a silent drop), and the only whole-batch-drop a real user can hit
-  now that the per-CV drops are closed. The server is correct; the fix is client-side chunking to
-  ≤500 per request. Not shipped in this slice — spawned as a follow-up task (`task_7ccd5d2a`).
+- **>500-CV batch → RESOLVED by a hard cap (founder-directed 2026-07-15, commit e97aa9a).** The
+  founder chose that the platform simply **refuse** more than `MAX_BATCH_CVS` rather than chunk into
+  multiple requests. The cap is single-sourced (server injects it into the page; the UI reads it, so
+  the two can't drift) and enforced BEFORE any file is read — an immediate message on file-select and
+  a hard `prepare()` gate. In the same change, reading moved from `Promise.all(map(readOne))` (every
+  file's bytes in memory at once) to `readFilesSequential` (one at a time), addressing a founder-raised
+  memory concern. A full in-count batch that still exceeds the 512MB body budget now gets a
+  size-specific 413 message. Red-teamed (3 lenses): 0 confirmed defects. Multi-request chunking to
+  raise the 500 ceiling is explicitly NOT planned.
 - **413 lacked `X-Request-Id` → FIXED (small observability improvement).** The streaming 413 is sent
   by `BodySizeLimitMiddleware`, bypassing request-logging's header stamping, so a rejected upload was
   the one response a client couldn't correlate. The middleware now reads the same correlation
