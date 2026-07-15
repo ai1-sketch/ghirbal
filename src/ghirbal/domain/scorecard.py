@@ -4,18 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
+from ghirbal.domain.value_objects import BlockId, Coverage, ProvenanceTrust, Verdict
 
 
 @dataclass(frozen=True)
 class Provenance:
-    """Stamped on every scorecard so results are comparable only when it matches (INV-6)."""
+    """Stamped on every scorecard so results are comparable only when it matches (INV-6).
+
+    ``model_trust`` says whether ``model_sha256`` was VERIFIED against the served bytes or merely
+    asserted — so an unverifiable hash can never masquerade as a proven one (structural, not a doc).
+    """
 
     model_id: str
     model_sha256: str
     rubric_version: str
     prompt_version: str
     schema_version: str
+    model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
 
 
 @dataclass(frozen=True)

@@ -70,6 +70,7 @@ _JS_IGNORES = {
     "unassessable",
     "model_id",
     "model_sha256",
+    "model_trust",
     "rubric_version",
     "prompt_version",
     "schema_version",

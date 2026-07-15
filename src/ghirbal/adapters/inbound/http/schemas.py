@@ -13,7 +13,12 @@ from ghirbal.application.use_cases.batch_score import classify_band
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
-from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
+from ghirbal.domain.value_objects import (
+    ProvenanceTrust,
+    RequirementCategory,
+    RubricSource,
+    Verdict,
+)
 
 # CV text budget (R-SEC-2) — the SAME ceiling the parsers apply to extracted text (domain.limits).
 MAX_CONTENT_CHARS = MAX_CV_TEXT_CHARS
@@ -106,6 +111,7 @@ class ProvenanceOut(BaseModel):
     rubric_version: str
     prompt_version: str
     schema_version: str
+    model_trust: ProvenanceTrust  # verified | asserted | unverified — never claim more than proven
 
 
 class ScorecardOut(BaseModel):
@@ -134,6 +140,7 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
             rubric_version=card.provenance.rubric_version,
             prompt_version=card.provenance.prompt_version,
             schema_version=card.provenance.schema_version,
+            model_trust=card.provenance.model_trust,
         ),
         scored=[
             ScoredRequirementOut(

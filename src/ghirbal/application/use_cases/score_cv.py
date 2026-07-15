@@ -30,7 +30,7 @@ from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import BlockId, RequirementResult, Verdict, compute_coverage
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"  # bumped: provenance now carries model_trust (INV-6 comparability)
 PROMPT_VERSION = "2"  # grammar-constrained evidence-first prompt (ADR-0014)
 
 logger = logging.getLogger(__name__)
@@ -172,5 +172,6 @@ def score_cv(
         rubric_version=rubric.version,
         prompt_version=PROMPT_VERSION,
         schema_version=SCHEMA_VERSION,
+        model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
     )
     return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)

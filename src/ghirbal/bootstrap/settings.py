@@ -15,6 +15,7 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
+from ghirbal.domain.value_objects import ZERO_SHA256
 
 # The browser allow-list is the shared loopback set; bind-host validation additionally accepts ::1.
 _BROWSER_HOSTS = list(LOOPBACK_HOSTS)
@@ -37,7 +38,10 @@ class Settings(BaseSettings):
     # Local model server. Empty -> the fake backend (no model wired yet).
     inference_url: str = ""  # e.g. http://127.0.0.1:8080 (llama.cpp's llama-server)
     inference_model_id: str = "gemma-4-e2b"
-    inference_model_sha256: str = "0" * 64  # from the model manifest; stamped as provenance
+    inference_model_sha256: str = ZERO_SHA256  # from the model manifest; stamped as provenance
+    # NOTE: there is deliberately NO "sha verified" setting here. Whether the app hashed the served
+    # bytes is an in-process fact known only to the supervisor, passed to build_application as an
+    # argument — never config, so env can't forge a VERIFIED provenance (red-team, INV-6).
 
     log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
     parse_timeout_seconds: float = 10.0  # hard wall for a binary parse in its subprocess (ADR-0019)

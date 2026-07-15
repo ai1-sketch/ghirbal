@@ -18,23 +18,30 @@ from ghirbal.domain.errors import (
     BackendUnavailable,
     InvalidBackendResponse,
 )
+from ghirbal.domain.value_objects import ProvenanceTrust
 
 _Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def _backend(handler: _Handler) -> LlamaCppBackend:
+def _backend(
+    handler: _Handler, *, trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
+) -> LlamaCppBackend:
     client = httpx.Client(base_url="http://127.0.0.1:9999", transport=httpx.MockTransport(handler))
-    return LlamaCppBackend("http://127.0.0.1:9999", "gemma-test", "a" * 64, client=client)
+    return LlamaCppBackend(
+        "http://127.0.0.1:9999", "gemma-test", "a" * 64, trust=trust, client=client
+    )
 
 
 def test_infer_returns_content_and_provenance() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"content": '{"requirements": []}'})
 
-    result = _backend(handler).infer(InferenceRequest(prompt="p"))
+    # The composition root decides the trust; the backend stamps exactly what it was given (INV-6).
+    result = _backend(handler, trust=ProvenanceTrust.VERIFIED).infer(InferenceRequest(prompt="p"))
     assert result.text == '{"requirements": []}'
     assert result.model_id == "gemma-test"
     assert result.model_sha256 == "a" * 64
+    assert result.model_trust is ProvenanceTrust.VERIFIED
 
 
 def test_grammar_and_greedy_decoding_are_sent() -> None:

@@ -23,6 +23,7 @@ from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRep
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.bootstrap.settings import Settings, load_settings
+from ghirbal.domain.value_objects import ZERO_SHA256, ProvenanceTrust
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,21 @@ class Application:
     api: FastAPI
 
 
-def build_application(settings: Settings | None = None) -> Application:
+def _sha_trust(settings: Settings, *, supervisor_hashed: bool) -> ProvenanceTrust:
+    """How far the configured model SHA can be trusted (INV-6). VERIFIED comes ONLY from
+    ``supervisor_hashed`` — an in-process fact (the supervisor hashed the served bytes), never a
+    config value, so env can't forge it. A bring-your-own-server hash is at best the operator's
+    unverified assertion; no hash is UNVERIFIED (mirrors the supervisor's empty/zero test)."""
+    if supervisor_hashed:
+        return ProvenanceTrust.VERIFIED
+    if settings.inference_model_sha256 in ("", ZERO_SHA256):
+        return ProvenanceTrust.UNVERIFIED
+    return ProvenanceTrust.ASSERTED
+
+
+def build_application(
+    settings: Settings | None = None, *, supervisor_hashed: bool = False
+) -> Application:
     # Accept an already-loaded Settings so __main__ can configure logging from the SAME object,
     # before building; fall back to loading for direct callers/tests (R-CFG-1, ADR-0020).
     if settings is None:
@@ -58,6 +73,7 @@ def build_application(settings: Settings | None = None) -> Application:
             settings.inference_url,
             settings.inference_model_id,
             settings.inference_model_sha256,
+            trust=_sha_trust(settings, supervisor_hashed=supervisor_hashed),
         )
     else:
         backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake

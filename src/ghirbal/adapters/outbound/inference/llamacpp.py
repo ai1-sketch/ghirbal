@@ -17,6 +17,7 @@ import httpx
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
 from ghirbal.domain.errors import BackendTimeout, BackendUnavailable, InvalidBackendResponse
+from ghirbal.domain.value_objects import ProvenanceTrust
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
 _HTTP_OK = 200
@@ -25,18 +26,22 @@ logger = logging.getLogger(__name__)
 
 
 class LlamaCppBackend:
-    def __init__(
+    def __init__(  # noqa: PLR0913 — provenance identity (url/id/sha/trust) + injectable client/timeout
         self,
         base_url: str,
         model_id: str,
         model_sha256: str,
         *,
+        trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED,
         client: httpx.Client | None = None,
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model_id = model_id
         self._model_sha256 = model_sha256
+        # How far to trust that hash (decided by the composition root, which knows whether the app
+        # hashed the served bytes itself). Defaults to the least-trusting state (INV-6).
+        self._trust = trust
         self._client = client or httpx.Client(base_url=self._base_url, timeout=timeout)
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
@@ -51,7 +56,10 @@ class LlamaCppBackend:
             payload["grammar"] = request.grammar
         content = self._post_completion(payload)
         return InferenceResult(
-            text=content, model_id=self._model_id, model_sha256=self._model_sha256
+            text=content,
+            model_id=self._model_id,
+            model_sha256=self._model_sha256,
+            model_trust=self._trust,
         )
 
     def health(self) -> bool:

@@ -9,6 +9,20 @@ from typing import NewType
 
 BlockId = NewType("BlockId", str)
 
+# The "no hash" sentinel: a model file's SHA-256 is 64 hex chars, so all-zeros can never collide
+# with a real digest. Single-sourced here (settings default, the supervisor's mismatch-skip, the
+# composition trust decision, and the fake backend all refer to THIS, not a re-typed literal).
+ZERO_SHA256 = "0" * 64
+
+
+class ProvenanceTrust(Enum):
+    """How far the model_sha256 on a scorecard can be TRUSTED (INV-6). The distinction is
+    structural, not documentary: a consumer reads the level, never infers it from a comment."""
+
+    VERIFIED = "verified"  # the app hashed the exact bytes it served (the supervisor path)
+    ASSERTED = "asserted"  # an operator-configured SHA we could NOT verify (bring-your-own-server)
+    UNVERIFIED = "unverified"  # no usable model hash — no model, the fake backend, or unset
+
 
 class Verdict(Enum):
     """How a single job requirement is judged against a CV (ADR-0004)."""

@@ -10,6 +10,7 @@ import pytest
 
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest
+from ghirbal.domain.value_objects import ProvenanceTrust
 
 
 def _backends() -> list[InferenceBackend]:
@@ -26,6 +27,8 @@ def test_infer_returns_result_with_provenance(backend: InferenceBackend) -> None
     assert isinstance(result.text, str)
     assert result.model_id
     assert len(result.model_sha256) == 64  # provenance is stamped on every result (INV-6)
+    # A no-model fake must never imply a verified hash (INV-6): its trust is explicitly UNVERIFIED.
+    assert result.model_trust is ProvenanceTrust.UNVERIFIED
 
 
 def test_health_is_boolean(backend: InferenceBackend) -> None:

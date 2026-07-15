@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from ghirbal.domain.value_objects import ProvenanceTrust
+
 
 @dataclass(frozen=True)
 class InferenceRequest:
@@ -23,6 +25,9 @@ class InferenceResult:
     text: str
     model_id: str
     model_sha256: str  # provenance stamped on every result (INV-6)
+    # Whether that hash was verified against the served bytes — defaults to the least-trusting state
+    # so a backend that doesn't set it can never imply "verified" (INV-6).
+    model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
 
 
 class InferenceBackend(Protocol):

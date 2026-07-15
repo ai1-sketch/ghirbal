@@ -8,6 +8,7 @@ no-model demo/offline mode and as the target for the port's contract tests
 from __future__ import annotations
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
+from ghirbal.domain.value_objects import ZERO_SHA256, ProvenanceTrust
 
 
 class FakeInferenceBackend:
@@ -16,7 +17,13 @@ class FakeInferenceBackend:
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
         _ = request  # deterministic: canned output regardless of the request
-        return InferenceResult(text=self._canned_text, model_id="fake", model_sha256="0" * 64)
+        # No real model: zero hash, explicitly UNVERIFIED — its scorecards can't imply provenance.
+        return InferenceResult(
+            text=self._canned_text,
+            model_id="fake",
+            model_sha256=ZERO_SHA256,
+            model_trust=ProvenanceTrust.UNVERIFIED,
+        )
 
     def health(self) -> bool:
         return True

@@ -23,13 +23,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ghirbal.bootstrap import _winjob
+from ghirbal.domain.value_objects import ZERO_SHA256
 
 logger = logging.getLogger(__name__)
 
 _DEVICE_RE = re.compile(r"Vulkan(\d+):\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\)")
 _OFFLOAD_ALL = 99  # -ngl: offload every layer that fits; llama.cpp keeps the rest on CPU
 _HTTP_OK = 200
-_ZERO_SHA = "0" * 64  # the settings default = "no expected hash configured"
 
 
 def sha256_file(path: Path) -> str:
@@ -179,7 +179,7 @@ class LlamaServerSupervisor:
         # expected SHA is configured, a mismatch is a hard stop (tamper/wrong-file guard).
         self._model_sha256 = sha256_file(self._model_path)
         if (
-            self._expected_sha256 not in ("", _ZERO_SHA)
+            self._expected_sha256 not in ("", ZERO_SHA256)
             and self._expected_sha256 != self._model_sha256
         ):
             raise RuntimeError(

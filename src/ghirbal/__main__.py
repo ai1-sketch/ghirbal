@@ -44,7 +44,9 @@ def main() -> None:
             }
         )
     try:
-        app = build_application(settings)
+        # supervisor_hashed is the ONLY source of VERIFIED provenance: we hashed the served bytes
+        # ourselves. It's an argument, never a setting, so env can't forge it (INV-6, red-team).
+        app = build_application(settings, supervisor_hashed=supervisor is not None)
         uvicorn.run(app.api, host=settings.host, port=settings.port, log_config=None)
     finally:
         if supervisor is not None:
