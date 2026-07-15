@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import time
 from typing import Any
 
@@ -132,6 +133,67 @@ def test_analyze_rejects_bad_base64() -> None:
         "rubric_version": version,
     }
     assert client.post("/analyze", json=body).status_code == 422
+
+
+def test_analyze_non_ascii_base64_is_422_not_500() -> None:
+    # A non-ASCII content_b64 makes base64 raise a plain ValueError (not binascii.Error); it must
+    # fail closed to 422, never a 500 (red-team D1).
+    client = _client()
+    version = _approved(client)
+    body = {"cv_id": "a", "filename": "cv.pdf", "content_b64": "café", "rubric_version": version}
+    assert client.post("/analyze", json=body).status_code == 422
+
+
+def test_batch_non_ascii_base64_is_a_review_row_not_a_batch_crash() -> None:
+    # A non-ASCII content_b64 makes base64 raise a plain ValueError (not binascii.Error). It must
+    # not drop the whole batch with a 500 — it becomes a visible review row while the other CVs
+    # still score (INV-5, red-team D1).
+    client = _client()
+    version = _approved(client)
+    cvs = [
+        {"cv_id": "bad_b64", "filename": "bad.pdf", "content_b64": "café"},
+        {"cv_id": "ok", "filename": "ok.txt", "content": "Python developer"},
+    ]
+    start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert start.status_code == 200
+    by_id = {i["cv_id"]: i for i in _wait_done(client, start.json()["job_id"])["items"]}
+    assert by_id["bad_b64"]["error"] is not None  # nothing dropped (INV-5)
+    assert by_id["ok"]["scorecard_id"] is not None  # the valid CV still scored
+
+
+def _raw_json(obj: dict[str, Any]) -> bytes:
+    # Default ensure_ascii=True escapes a lone surrogate to the ASCII text "\ud800"; the server's
+    # JSON parser then rebuilds the surrogate (httpx itself refuses to put one on the wire).
+    return json.dumps(obj).encode("ascii")
+
+
+def test_validation_error_does_not_echo_cv_content() -> None:
+    # A validation failure must not echo the raw CV back — the default handler would (R-PII-1, D4).
+    client = _client()
+    version = _approved(client)
+    marker = "SECRET_CV_TEXT_MARKER_9f3a"
+    both = {
+        "cv_id": "a",
+        "filename": "cv.txt",
+        "content": marker,
+        "content_b64": "eA==",  # both sources set -> the xor validator fails
+        "rubric_version": version,
+    }
+    resp = client.post("/analyze", json=both)
+    assert resp.status_code == 422
+    assert marker not in resp.text  # the CV text is NOT reflected in the error body
+
+
+def test_lone_surrogate_input_is_clean_422_not_500() -> None:
+    # A lone surrogate in `content` is rejected by pydantic-core; the default handler tries to echo
+    # it and 500-crashes the JSON encoder. Our handler returns a clean 422 (red-team D4).
+    client = _client()
+    version = _approved(client)
+    body = {"cv_id": "a", "filename": "cv.txt", "content": "\ud800", "rubric_version": version}
+    resp = client.post(
+        "/analyze", content=_raw_json(body), headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 422
 
 
 def test_both_or_neither_source_rejected() -> None:

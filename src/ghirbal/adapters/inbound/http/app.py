@@ -21,10 +21,12 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -216,10 +218,19 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
 def _cv_bytes(content: str | None, content_b64: str | None) -> bytes:
     # The DTO guarantees exactly one is set. Text -> UTF-8; binary -> a STRICT base64 decode
     # (rejects non-alphabet bytes) + a decoded-byte recheck over the field cap (ADR-0019).
-    # Raises binascii.Error on bad base64, ResourceLimitExceeded when decoded size is over budget.
+    # EVERY malformed input normalizes to binascii.Error so both callers route it identically —
+    # /analyze -> 422, /batch -> a review row (INV-4/5). Two cases raise a plain ValueError that is
+    # NOT a binascii.Error and would otherwise crash the whole request (red-team D1): a non-ASCII
+    # content_b64, and text carrying a lone surrogate (e.g. JSON "\ud800") that UTF-8 can't encode.
     if content is not None:
-        return content.encode("utf-8")
-    raw = base64.b64decode(content_b64 or "", validate=True)
+        try:
+            return content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise binascii.Error("CV text is not valid UTF-8") from exc
+    try:
+        raw = base64.b64decode(content_b64 or "", validate=True)
+    except ValueError as exc:  # binascii.Error (bad alphabet) OR non-ASCII str -> plain ValueError
+        raise binascii.Error("CV base64 is invalid") from exc
     if len(raw) > MAX_CV_BYTES:
         raise ResourceLimitExceeded(f"decoded CV is {len(raw)} bytes, over the byte budget")
     return raw
@@ -278,7 +289,7 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
             )
             result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
         except binascii.Error as exc:
-            raise HTTPException(status_code=422, detail="invalid base64 CV content") from exc
+            raise HTTPException(status_code=422, detail="invalid CV content") from exc
         except ResourceLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except CorruptRubric as exc:
@@ -303,6 +314,19 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
         return to_response(scorecard_id, card)
 
 
+async def _safe_validation_error(_request: Request, exc: Exception) -> Response:
+    # FastAPI's default 422 handler echoes each field's raw `input` back — for a CV that means the
+    # CV text / base64 leaks into the response (R-PII-1), and a lone surrogate in `input` even
+    # crashes the JSON encoder into a 500 (red-team D4). Return only the field LOCATION and the
+    # standard message; never the value. loc/msg are ASCII field paths + fixed strings, so encoding
+    # can't fail on hostile input.
+    errors: list[Any] = list(exc.errors()) if isinstance(exc, RequestValidationError) else []
+    detail: list[dict[str, Any]] = [
+        {"loc": list(e.get("loc", ())), "msg": e.get("msg", "invalid")} for e in errors
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 def create_app(
     parser: DocumentParser,
     backend: InferenceBackend,
@@ -316,6 +340,7 @@ def create_app(
     csrf_token = secrets.token_urlsafe(32)
     # Held server-side so tests can read app.state; clients only get it in the rendered page.
     api.state.csrf_token = csrf_token
+    api.add_exception_handler(RequestValidationError, _safe_validation_error)  # no CV echo (D4)
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _install_guards(api, set(hosts), csrf_token)
