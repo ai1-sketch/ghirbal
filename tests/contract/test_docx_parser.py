@@ -7,6 +7,7 @@ import zipfile
 
 import pytest
 from docx import Document
+from docx.oxml.parser import parse_xml
 
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
@@ -60,3 +61,16 @@ def test_too_many_zip_entries_fails_closed() -> None:
             archive.writestr(f"e{i}.txt", b"x")
     with pytest.raises(ResourceLimitExceeded):
         DocxDocumentParser().parse(buffer.getvalue(), "many.docx")
+
+
+def test_text_ceiling_fails_closed() -> None:
+    data = _make_docx(["Python developer with lots of experience."])
+    with pytest.raises(ResourceLimitExceeded):
+        DocxDocumentParser(max_text_chars=10).parse(data, "cv.docx")
+
+
+def test_parser_does_not_resolve_xml_entities() -> None:
+    # Pin python-docx's entity-safe parser: a DOCX internal entity must NOT expand (XXE /
+    # billion-laughs). A dependency bump that re-enables entity resolution fails HERE (INV-1/7).
+    element = parse_xml(b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x "EXPANDED">]><r>&x;</r>')
+    assert "EXPANDED" not in (element.text or "")

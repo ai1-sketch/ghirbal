@@ -17,11 +17,20 @@ from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, Unsupp
 
 _DEFAULT_MAX_BYTES = 5_000_000
 _MAX_PAGES = 200  # a real CV is a handful of pages; bound a page-bomb PDF (INV-7, R-SEC-2)
+_MAX_TEXT_CHARS = 200_000  # extracted-text ceiling, symmetric with the text-upload budget (R-SEC-2)
 
 
 class PdfDocumentParser:
-    def __init__(self, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
+    def __init__(
+        self,
+        max_bytes: int = _DEFAULT_MAX_BYTES,
+        *,
+        max_pages: int = _MAX_PAGES,
+        max_text_chars: int = _MAX_TEXT_CHARS,
+    ) -> None:
         self._max_bytes = max_bytes
+        self._max_pages = max_pages
+        self._max_text_chars = max_text_chars
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         if len(data) > self._max_bytes:
@@ -31,7 +40,7 @@ class PdfDocumentParser:
         if not filename.lower().endswith(".pdf"):
             raise UnsupportedFormat(filename)
         try:
-            text = _extract_text(data)
+            text = self._extract_text(data)
         except pdfium.PdfiumError as exc:
             raise ExtractionError(f"{filename}: could not read PDF") from exc
         blocks = segment_blocks(text)
@@ -39,19 +48,23 @@ class PdfDocumentParser:
             raise ExtractionError(f"{filename}: no text extracted (scanned PDF not yet supported)")
         return ParseResult(blocks, has_injection_markers(text))
 
-
-def _extract_text(data: bytes) -> str:
-    pdf = pdfium.PdfDocument(data)
-    try:
-        pages = len(pdf)
-        if pages > _MAX_PAGES:  # fail closed BEFORE iterating a page-bomb (INV-4/7)
-            raise ResourceLimitExceeded(f"PDF has {pages} pages, over the {_MAX_PAGES}-page budget")
-        parts: list[str] = []
-        for page in pdf:
-            textpage = page.get_textpage()
-            parts.append(textpage.get_text_range())
-            textpage.close()
-            page.close()
-        return "\n\n".join(parts)
-    finally:
-        pdf.close()
+    def _extract_text(self, data: bytes) -> str:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            pages = len(pdf)
+            if pages > self._max_pages:  # fail closed BEFORE iterating a page-bomb (INV-4/7)
+                raise ResourceLimitExceeded(f"PDF has {pages} pages, over the page budget")
+            parts: list[str] = []
+            total = 0
+            for page in pdf:
+                textpage = page.get_textpage()
+                chunk = textpage.get_text_range()
+                textpage.close()
+                page.close()
+                parts.append(chunk)
+                total += len(chunk)
+                if total > self._max_text_chars:  # a dense valid PDF must not explode segmentation
+                    raise ResourceLimitExceeded("PDF text over the char budget")
+            return "\n\n".join(parts)
+        finally:
+            pdf.close()

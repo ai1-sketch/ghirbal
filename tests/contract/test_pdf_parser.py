@@ -48,3 +48,10 @@ def test_page_bomb_fails_closed() -> None:
         pdf.add_page()
     with pytest.raises(ResourceLimitExceeded):
         PdfDocumentParser().parse(bytes(pdf.output()), "cv.pdf")
+
+
+def test_text_ceiling_fails_closed() -> None:
+    # A dense but valid PDF must not explode segmentation — the text ceiling caps it (INV-7).
+    data = _make_pdf("Python developer with lots of experience.")
+    with pytest.raises(ResourceLimitExceeded):
+        PdfDocumentParser(max_text_chars=10).parse(data, "cv.pdf")
