@@ -8,6 +8,9 @@
        validates its labels against these at load, so the two can never drift silently (ADR-0018). -->
   <meta name="ghirbal-bands" content="{{BANDS}}" />
   <meta name="ghirbal-verdicts" content="{{VERDICTS}}" />
+  <!-- The per-batch CV cap comes from the server (MAX_BATCH_CVS); the UI refuses an over-cap
+       selection before reading any file, so the two caps can never drift (ADR-0018/0019). -->
+  <meta name="ghirbal-max-batch" content="{{MAX_BATCH_CVS}}" />
   <title>غِربال</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>

@@ -3,12 +3,22 @@
 
 import { postJson } from "./api.js";
 import { bytesToB64 } from "./b64.js";
+import { maxBatchCvs } from "./config.js";
 import { cvsEl, resultEl } from "./dom.js";
 import { renderResults } from "./results.js";
+import { batchCapMessage, overBatchCap, readFilesSequential } from "./upload.js";
 
 export async function approveAndAnalyze(version) {
   resultEl.hidden = false;
-  const cvs = await readFiles(cvsEl.files);
+  const files = cvsEl.files || [];
+  // Defensive re-check of the cap BEFORE reading a single byte (prepare() already gated it, but this
+  // path must never read an over-cap selection into memory nor send it — red-team F/upload).
+  const max = maxBatchCvs();
+  if (overBatchCap(files.length, max)) {
+    resultEl.innerHTML = "<p class='review'>" + batchCapMessage(files.length, max) + "</p>";
+    return;
+  }
+  const cvs = await readFiles(files);
   if (!cvs.length) {
     resultEl.innerHTML = "<p class='review'>اختر ملف سيرة واحدًا على الأقل.</p>";
     return;
@@ -32,8 +42,10 @@ export async function approveAndAnalyze(version) {
   }
 }
 
+// Read the selection ONE FILE AT A TIME (upload.js), so we never hold every file's bytes in memory
+// at once — the memory-safety the naive Promise.all(map(read)) lacked (founder-flagged).
 function readFiles(fileList) {
-  return Promise.all(Array.from(fileList).map(readOne));
+  return readFilesSequential(Array.from(fileList), readOne);
 }
 
 // .txt/.md go as text (content); .pdf/.docx go as base64 bytes (content_b64) — exactly one, per the

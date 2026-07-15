@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.inbound.http.schemas import MAX_BATCH_CVS
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import (
@@ -41,6 +42,14 @@ def test_page_injects_the_current_enum_vocabulary() -> None:
     assert ",".join(b.value for b in Band) in html  # the JS reads bands from here, not a hardcode
     assert ",".join(v.value for v in Verdict) in html
     assert "{{BANDS}}" not in html and "{{VERDICTS}}" not in html  # placeholders were replaced
+
+
+def test_page_injects_the_batch_cap_from_the_server() -> None:
+    # The UI refuses an over-cap selection using THIS value, so it must equal the server's cap — a
+    # drift would let the browser read/send more than the server accepts (ADR-0018/0019).
+    html = _served_index()
+    assert f'content="{MAX_BATCH_CVS}"' in html
+    assert "{{MAX_BATCH_CVS}}" not in html  # placeholder was replaced
 
 
 def test_frontend_labels_cover_every_enum_value() -> None:

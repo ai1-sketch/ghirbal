@@ -2,13 +2,24 @@
 // grouped by category for a deliberate review, and only advance on an explicit approval click.
 
 import { postJson } from "./api.js";
+import { maxBatchCvs } from "./config.js";
 import { confirmEl, cvsEl, mustsEl, resultEl } from "./dom.js";
 import { setRubric } from "./state.js";
 import { approveAndAnalyze } from "./batch.js";
+import { batchCapMessage, overBatchCap } from "./upload.js";
 
 export async function prepare() {
   confirmEl.hidden = true;
   resultEl.hidden = true;
+  // The hard cap: refuse an over-cap selection at the gate, before any server call or file read, so
+  // the platform never accepts more than MAX_BATCH_CVS files (founder-required).
+  const nCvs = cvsEl.files ? cvsEl.files.length : 0;
+  const max = maxBatchCvs();
+  if (overBatchCap(nCvs, max)) {
+    confirmEl.hidden = false;
+    confirmEl.innerHTML = "<p class='review'>" + batchCapMessage(nCvs, max) + "</p>";
+    return;
+  }
   const resp = await postJson("/rubric", { must_have_text: mustsEl.value });
   confirmEl.hidden = false;
   if (resp.status === 422) {

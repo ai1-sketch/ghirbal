@@ -32,6 +32,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
 from ghirbal.adapters.inbound.http.schemas import (
+    MAX_BATCH_CVS,
     MAX_BODY_BYTES,
     MAX_CONTENT_CHARS,
     MAX_CV_B64_CHARS,
@@ -172,14 +173,17 @@ def _install_request_logging(api: FastAPI) -> None:
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
-    # Inject the enum vocabularies so the client reads them from ONE source (these enums), never
-    # hardcodes them (ADR-0018). Values are enum members — no untrusted content, safe to inject.
+    # Inject the enum vocabularies + the batch cap so the client reads them from ONE source, never
+    # hardcodes them (ADR-0018). Values are enum members / an int — no untrusted content, safe to
+    # inject. MAX_BATCH_CVS lets the UI refuse an over-cap selection BEFORE reading any file into
+    # memory, so the server cap and the client cap can never drift.
     index_html = (
         (_STATIC_DIR / "index.html")
         .read_text(encoding="utf-8")
         .replace("{{CSRF_TOKEN}}", csrf_token)
         .replace("{{BANDS}}", ",".join(b.value for b in Band))
         .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
+        .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
     )
 
     @api.get("/", response_class=HTMLResponse)
