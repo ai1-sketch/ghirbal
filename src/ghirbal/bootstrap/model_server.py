@@ -13,6 +13,7 @@ thin I/O around them.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import re
 import subprocess
@@ -28,6 +29,15 @@ logger = logging.getLogger(__name__)
 _DEVICE_RE = re.compile(r"Vulkan(\d+):\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\)")
 _OFFLOAD_ALL = 99  # -ngl: offload every layer that fits; llama.cpp keeps the rest on CPU
 _HTTP_OK = 200
+_ZERO_SHA = "0" * 64  # the settings default = "no expected hash configured"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -90,6 +100,7 @@ class LlamaServerSupervisor:
         min_gpu_free_mib: int = 4096,
         context_size: int = 8192,
         health_timeout: float = 180.0,
+        expected_sha256: str = "",
     ) -> None:
         self._model_path = model_path
         self._llama_dir = llama_dir
@@ -100,12 +111,29 @@ class LlamaServerSupervisor:
         self._min_gpu_free_mib = min_gpu_free_mib
         self._context_size = context_size
         self._health_timeout = health_timeout
+        self._expected_sha256 = expected_sha256
+        self._model_sha256 = ""  # computed at start(), tied to the bytes actually served (INV-6)
         self._proc: subprocess.Popen[bytes] | None = None
         self._job: int | None = None  # Windows Job handle kept alive to bind the child's lifetime
 
     @property
     def base_url(self) -> str:
         return f"http://{self._host}:{self._port}"
+
+    @property
+    def model_sha256(self) -> str:
+        """SHA-256 of the model file this supervisor loaded — the real provenance (INV-6)."""
+        return self._model_sha256
+
+    def _port_already_serving(self) -> bool:
+        with (
+            contextlib.suppress(OSError),
+            urllib.request.urlopen(  # noqa: S310 — loopback only
+                self.base_url + "/health", timeout=2
+            ) as resp,
+        ):
+            return resp.status == _HTTP_OK
+        return False
 
     def _server_exe(self, backend: str) -> Path:
         return self._llama_dir / backend / "llama-server.exe"
@@ -136,6 +164,25 @@ class LlamaServerSupervisor:
         )
 
     def start(self) -> None:
+        # Refuse to attach to a foreign/stale server on our port: otherwise a /health 200 from an
+        # UNKNOWN model would be taken as "ready" and every scorecard would stamp a provenance SHA
+        # that doesn't match the model actually answering (red-team, INV-6).
+        if self._port_already_serving():
+            raise RuntimeError(
+                f"a server already answers /health on port {self._port} — stop it, "
+                f"or set a different GHIRBAL_MODEL_PORT"
+            )
+        # Provenance tied to the real bytes (INV-6): hash the file we're about to serve; if an
+        # expected SHA is configured, a mismatch is a hard stop (tamper/wrong-file guard).
+        self._model_sha256 = sha256_file(self._model_path)
+        if (
+            self._expected_sha256 not in ("", _ZERO_SHA)
+            and self._expected_sha256 != self._model_sha256
+        ):
+            raise RuntimeError(
+                f"model SHA-256 mismatch: file {self._model_sha256[:12]} != "
+                f"configured {self._expected_sha256[:12]}"
+            )
         plan = self.plan()
         exe = self._server_exe(plan.backend)
         if not exe.exists():

@@ -23,6 +23,7 @@ def _supervisor(settings: Settings) -> LlamaServerSupervisor:
         gpu_policy=settings.gpu_policy,
         gpu_device=settings.gpu_device,
         context_size=settings.model_context_size,
+        expected_sha256=settings.inference_model_sha256,  # hard-checked against the file at start
     )
 
 
@@ -35,7 +36,13 @@ def main() -> None:
     supervisor = _supervisor(settings) if settings.model_path else None
     if supervisor is not None:
         supervisor.start()  # blocks until llama-server is healthy, or raises
-        settings = settings.model_copy(update={"inference_url": supervisor.base_url})
+        # Stamp provenance from the model that ACTUALLY loaded, not a static config value (INV-6).
+        settings = settings.model_copy(
+            update={
+                "inference_url": supervisor.base_url,
+                "inference_model_sha256": supervisor.model_sha256,
+            }
+        )
     try:
         app = build_application(settings)
         uvicorn.run(app.api, host=settings.host, port=settings.port, log_config=None)

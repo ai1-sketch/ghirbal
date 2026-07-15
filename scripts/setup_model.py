@@ -31,7 +31,13 @@ MANIFEST = {
     "filename": "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
     "sha256": "cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a",
     "llama_version": "b10015",
-    "llama_builds": ("cpu", "vulkan"),  # CPU-first + Vulkan for auto-GPU (R-RUN-2)
+    # CPU-first + Vulkan (auto-GPU, R-RUN-2). Each zip's SHA-256 is verified BEFORE it is extracted
+    # and run — the binaries execute with the user's privileges, so they get the same integrity
+    # check as the model data (red-team: never run an unverified download).
+    "llama_builds": {
+        "cpu": "b850b461695b4c3e3811757fe20ae218bce06018a7f274c6c56485cf23adf980",
+        "vulkan": "e2b63eba0fb124e51c93159540e11a861236f3701636d417b92504209a315210",
+    },
 }
 _LLAMA_URL = (
     "https://github.com/ggml-org/llama.cpp/releases/download/{v}/llama-{v}-bin-win-{b}-x64.zip"
@@ -74,16 +80,23 @@ def main() -> int:
     print(f"  model verified: sha256={actual[:12]}...")
 
     version = str(MANIFEST["llama_version"])
-    for build in MANIFEST["llama_builds"]:
-        target = llama_dir / str(build)
+    for build, expected in MANIFEST["llama_builds"].items():
+        target = llama_dir / build
         if (target / "llama-server.exe").exists():
             continue
         zip_path = llama_dir / f"{build}.zip"
         _download(_LLAMA_URL.format(v=version, b=build), zip_path)
+        got = _sha256(zip_path)
+        if got != expected:  # never extract + run an unverified binary
+            print(
+                f"SHA-256 MISMATCH for llama.cpp {build} — expected {expected}, got {got}",
+                file=sys.stderr,
+            )
+            return 1
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(target)
         zip_path.unlink()
-        print(f"  llama.cpp {build} build: {target}")
+        print(f"  llama.cpp {build} build verified + extracted: {target}")
 
     print("\nSetup complete. Run the whole product with one command:\n")
     print(f"  set GHIRBAL_MODEL_PATH={model_path}")

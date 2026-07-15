@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import pytest
 
-from ghirbal.bootstrap.model_server import GpuDevice, parse_devices, select_plan
+from ghirbal.bootstrap.model_server import GpuDevice, parse_devices, select_plan, sha256_file
 
 _LIST_DEVICES = """Available devices:
   Vulkan0: NVIDIA GeForce RTX 4050 Laptop GPU (5920 MiB, 5152 MiB free)
@@ -61,3 +64,11 @@ def test_gpu_policy_errors_when_nothing_qualifies() -> None:
 def test_unknown_policy_is_rejected() -> None:
     with pytest.raises(ValueError, match="gpu_policy"):
         select_plan((), policy="metal", device_filter="", min_free_mib=4096)
+
+
+def test_sha256_file_matches_hashlib(tmp_path: Path) -> None:
+    # Streams in chunks — the model provenance (INV-6) depends on this being the real file digest.
+    blob = b"gemma weights " * 100_000
+    f = tmp_path / "model.gguf"
+    f.write_bytes(blob)
+    assert sha256_file(f) == hashlib.sha256(blob).hexdigest()
