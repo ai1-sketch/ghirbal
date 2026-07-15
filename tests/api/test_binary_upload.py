@@ -212,6 +212,41 @@ def test_batch_oversize_cv_is_a_review_row_not_a_whole_batch_drop() -> None:
     assert by_id["ok"]["scorecard_id"] is not None  # the valid CV still scored
 
 
+def test_batch_long_filename_cv_scores_and_does_not_drop_the_batch() -> None:
+    # A CV with a long filename (cv_id = filename + "#idx" > 128 chars) is a valid CV — it must
+    # score, and must NOT 422 the whole batch via a DTO id cap (INV-5, red-team F6).
+    client = _client()
+    version = _approved(client)
+    long_name = "résumé_" + "a" * 130 + ".txt"
+    cvs = [
+        {"cv_id": long_name + "#0", "filename": long_name, "content": "Python developer"},
+        {"cv_id": "ok#1", "filename": "ok.txt", "content": "Python developer"},
+    ]
+    start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert start.status_code == 200
+    by_id = {i["cv_id"]: i for i in _wait_done(client, start.json()["job_id"])["items"]}
+    assert by_id[long_name + "#0"]["scorecard_id"] is not None  # the long-name CV still scored
+    assert by_id["ok#1"]["scorecard_id"] is not None
+
+
+def test_batch_bad_source_combo_is_a_review_row_not_a_batch_drop() -> None:
+    # A batch item with BOTH or NEITHER source must become a review row, not a 422 that drops the
+    # whole batch — BatchCvIn has no DTO xor; _cv_bytes enforces it per-CV (INV-5, red-team F6).
+    client = _client()
+    version = _approved(client)
+    cvs = [
+        {"cv_id": "both", "filename": "b.txt", "content": "x", "content_b64": "eA=="},
+        {"cv_id": "neither", "filename": "n.txt"},
+        {"cv_id": "ok", "filename": "ok.txt", "content": "Python developer"},
+    ]
+    start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert start.status_code == 200
+    by_id = {i["cv_id"]: i for i in _wait_done(client, start.json()["job_id"])["items"]}
+    assert by_id["both"]["error"] is not None  # nothing dropped (INV-5)
+    assert by_id["neither"]["error"] is not None
+    assert by_id["ok"]["scorecard_id"] is not None
+
+
 def test_both_or_neither_source_rejected() -> None:
     client = _client()
     version = _approved(client)

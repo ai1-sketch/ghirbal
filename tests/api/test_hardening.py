@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ghirbal.adapters.inbound.http.app import create_app
@@ -113,6 +115,18 @@ def test_chunked_body_without_content_length_is_413() -> None:
     # makes httpx omit Content-Length and use chunked transfer.
     resp = _small_cap_client().post("/analyze", content=(b"x" * 100 for _ in range(5)))
     assert resp.status_code == 413
+
+
+def test_body_cap_rejection_is_logged_as_413_not_400(caplog: pytest.LogCaptureFixture) -> None:
+    # The streaming 413 replaces a swallowed inner 400; the request_done access line must report the
+    # real client status (413), not the phantom 400 (red-team F5).
+    with caplog.at_level(logging.INFO):
+        resp = _small_cap_client().post("/analyze", content=(b"x" * 100 for _ in range(5)))
+    assert resp.status_code == 413
+    done = [r.getMessage() for r in caplog.records if "event=request_done" in r.getMessage()]
+    assert done, "no request_done access line was logged"
+    assert all("status=413" in m for m in done)
+    assert not any("status=400" in m for m in done)
 
 
 def test_normal_request_under_cap_still_works_with_the_middleware() -> None:

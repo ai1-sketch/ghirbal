@@ -130,10 +130,11 @@ def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
 
 
 def _install_request_logging(api: FastAPI) -> None:
-    # Registered AFTER the guards so it is the OUTERMOST middleware (Starlette wraps last-added
-    # first): it observes the guards' early 403/413 and the final status, and mints the request_id
-    # that every downstream use-case/adapter log line carries (ADR-0020). Route = the path only,
-    # never the query string; a CV never rides in a URL.
+    # Registered AFTER the guards so it observes the guards' early 403/413, mints the request_id
+    # every downstream log line carries (ADR-0020), and reports the final status. One layer sits
+    # OUTSIDE it — BodySizeLimitMiddleware — whose streaming 413 replaces a swallowed inner 400, so
+    # it stamps the real client status in the scope for us to read (red-team F5). Route = the path
+    # only, never the query string; a CV never rides in a URL.
     @api.middleware("http")
     async def request_logging(request: Request, call_next: Handler) -> Response:
         token = request_id_var.set(uuid.uuid4().hex[:12])
@@ -155,11 +156,14 @@ def _install_request_logging(api: FastAPI) -> None:
             response.headers["X-Request-Id"] = (
                 request_id_var.get()
             )  # map a report back to log lines
+            # The outer body-cap middleware overrides the response with a 413; trust its stamped
+            # status over the swallowed inner one (red-team F5).
+            status = request.scope.get("ghirbal_body_limit_status", response.status_code)
             logger.info(
                 "event=request_done method=%s route=%s status=%s duration_ms=%s",
                 request.method,
                 request.url.path,
-                response.status_code,
+                status,
                 elapsed,
             )
             return response
@@ -221,14 +225,18 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
 
 
 def _cv_bytes(content: str | None, content_b64: str | None) -> bytes:
-    # The DTO guarantees exactly one is set. Text -> UTF-8; binary -> a STRICT base64 decode
-    # (rejects non-alphabet bytes). The PER-CV size budgets are enforced HERE, not as DTO field
-    # caps, so one oversize CV in a batch is a single review row, not a 422 that drops the batch
-    # (INV-5, red-team D2); the aggregate body is bounded by BodySizeLimitMiddleware.
+    # Text -> UTF-8; binary -> a STRICT base64 decode (rejects non-alphabet bytes). The PER-CV size
+    # budgets are enforced HERE, not as DTO field caps, so one oversize CV in a batch is a single
+    # review row, not a 422 that drops the batch (INV-5, red-team D2); the aggregate body is bounded
+    # by BodySizeLimitMiddleware. The "exactly one source" rule is checked here too — /analyze's DTO
+    # already guarantees it, but a batch item does not (BatchCvIn is loose, red-team F6), so a
+    # both/neither item becomes a review row instead of 422-ing the whole batch.
     # EVERY malformed input normalizes to binascii.Error so both callers route it identically —
     # /analyze -> 422, /batch -> a review row (INV-4/5). Two cases raise a plain ValueError that is
     # NOT a binascii.Error and would otherwise crash the whole request (red-team D1): a non-ASCII
     # content_b64, and text carrying a lone surrogate (e.g. JSON "\ud800") that UTF-8 can't encode.
+    if (content is None) == (content_b64 is None):
+        raise binascii.Error("exactly one of content / content_b64 is required")
     if content is not None:
         if len(content) > MAX_CONTENT_CHARS:
             raise ResourceLimitExceeded("CV text over the char budget")

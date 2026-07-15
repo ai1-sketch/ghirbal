@@ -10,6 +10,11 @@ under the cap the app reads the body normally.
 Sending the 413 from inside the wrapped ``receive`` (rather than raising) is deliberate: FastAPI
 turns any exception raised from ``receive`` into a generic 400 "error parsing the body", so a raise
 would bound memory but return the wrong status. Emitting the response here keeps the 413 correct.
+
+Precondition: every Ghirbal route reads the request body (during validation) BEFORE it emits its
+response, so the cap always trips before the app has started responding. A future endpoint that
+streamed a response while still lazily reading the body would break that assumption (a 413 injected
+mid-response is a protocol error) and would need this revisited.
 """
 
 from __future__ import annotations
@@ -50,6 +55,10 @@ class BodySizeLimitMiddleware:
                 total += len(message.get("body", b""))
                 if total > self._max_bytes:
                     rejected = True
+                    # The disconnect we feed makes the inner app produce a 400 that we then swallow;
+                    # record the REAL client status so the outer request-logging (nested inside this
+                    # middleware) reports 413, not that phantom 400 (red-team F5).
+                    scope["ghirbal_body_limit_status"] = 413
                     # PII-safe: only the route path + the cap, never body content (R-PII-1).
                     logger.warning(
                         "event=body_too_large route=%s max_bytes=%s status=413",

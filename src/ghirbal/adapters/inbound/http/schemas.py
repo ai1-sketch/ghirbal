@@ -35,12 +35,14 @@ MAX_BODY_BYTES = 512_000_000
 
 
 class _CvInput(BaseModel):
-    """A CV supplied as text (.txt/.md) OR base64 bytes (PDF/DOCX) — exactly one (ADR-0019)."""
+    """A single CV (for /analyze) as text (.txt/.md) OR base64 bytes (PDF/DOCX) — exactly one
+    (ADR-0019). Strict: a bad single CV is just a 422, so DTO-level caps are fine here. The batch
+    input (BatchCvIn) is deliberately looser so one bad item can't drop the whole batch (INV-5)."""
 
     cv_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=256)
-    # No size cap here on purpose: enforced per-CV in _cv_bytes so one oversize CV in a batch is a
-    # review row, not a whole-batch 422 (INV-5, red-team D2). cv_id/filename stay capped.
+    # No SIZE cap on content here: enforced per-CV in _cv_bytes (oversize -> 413), symmetric with
+    # the batch path (red-team D2). The identifier caps above are fine for a single CV.
     content: str | None = None  # .txt/.md text
     content_b64: str | None = None  # PDF/DOCX bytes (base64)
 
@@ -144,8 +146,17 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
     )
 
 
-class BatchCvIn(_CvInput):
-    pass
+class BatchCvIn(BaseModel):
+    """A CV inside a /batch — validated PER-ITEM in _batch_cv, NOT here, so one bad item can't 422
+    the whole batch and drop every other candidate (INV-5, red-team F6). Deliberately looser than
+    _CvInput: cv_id/filename are required but uncapped (an over-long name is a real CV, not a drop),
+    and there is no source xor (a both/neither combo becomes one review row downstream). The
+    aggregate request body is bounded by BodySizeLimitMiddleware; per-CV size by _cv_bytes."""
+
+    cv_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+    content: str | None = None
+    content_b64: str | None = None
 
 
 class BatchRequest(BaseModel):
