@@ -150,7 +150,7 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   before any read; 2 → normal flow scores both. **Red-team (3 lenses): 0 confirmed.** It surfaced one
   pre-existing rough edge — a full in-count batch over the 512MB body budget showed a generic error —
   fixed to a size-specific 413 message (commit 506af41). The earlier chunking follow-up task is
-  **superseded** (the founder chose a hard cap). **238 Python + 20 JS tests, all gates green.**
+  **superseded** (the founder chose a hard cap). **237 Python + 20 JS tests, all gates green.**
 
 ## On your return — handoff
 
