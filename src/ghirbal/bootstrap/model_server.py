@@ -1,0 +1,200 @@
+"""Supervise a local ``llama-server`` child so the app owns the model lifecycle, not the operator
+(R-RUN-2). CPU-first by default; automatically offloads to a GPU when one with enough free VRAM is
+present (via the Vulkan build, which covers NVIDIA / AMD / Intel), and falls back to CPU otherwise.
+
+Loopback only (INV-1). On Windows the child is placed in a Job object with kill-on-close, so it can
+never be orphaned if the app exits or crashes. A dead server is not a hang: the backend's next call
+fails closed to a review state (INV-4), and the supervisor can be restarted.
+
+The device-parsing and the build/offload choice are pure functions (unit-tested); the class is the
+thin I/O around them.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import re
+import subprocess
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+from ghirbal.bootstrap import _winjob
+
+logger = logging.getLogger(__name__)
+
+_DEVICE_RE = re.compile(r"Vulkan(\d+):\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\)")
+_OFFLOAD_ALL = 99  # -ngl: offload every layer that fits; llama.cpp keeps the rest on CPU
+_HTTP_OK = 200
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    index: int
+    name: str
+    free_mib: int
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    backend: str  # "cpu" | "vulkan"
+    n_gpu_layers: int
+    main_gpu: int | None  # the chosen Vulkan device index, or None for CPU
+
+
+def parse_devices(list_devices_output: str) -> tuple[GpuDevice, ...]:
+    """Parse ``llama-server --list-devices`` text into the Vulkan devices it reports."""
+    return tuple(
+        GpuDevice(int(m.group(1)), m.group(2).strip(), int(m.group(4)))
+        for m in _DEVICE_RE.finditer(list_devices_output)
+    )
+
+
+def select_plan(
+    devices: tuple[GpuDevice, ...], *, policy: str, device_filter: str, min_free_mib: int
+) -> LaunchPlan:
+    """Pick CPU vs GPU and which device. ``policy``: auto | cpu | gpu.
+
+    auto: use the GPU with the MOST free VRAM that clears ``min_free_mib``, else CPU. gpu: same but
+    error if none qualifies. cpu: force CPU. ``device_filter`` (a case-insensitive name substring,
+    e.g. "RTX") narrows the candidates — the escape hatch when a laptop has both a discrete and an
+    integrated GPU and "most free VRAM" would pick the wrong one.
+    """
+    if policy == "cpu":
+        return LaunchPlan("cpu", 0, None)
+    if policy not in ("auto", "gpu"):
+        raise ValueError(f"unknown gpu_policy {policy!r} (auto|cpu|gpu)")
+    candidates = [d for d in devices if d.free_mib >= min_free_mib]
+    if device_filter:
+        candidates = [d for d in candidates if device_filter.lower() in d.name.lower()]
+    if not candidates:
+        if policy == "gpu":
+            raise RuntimeError("gpu_policy=gpu but no Vulkan device met the free-VRAM budget")
+        return LaunchPlan("cpu", 0, None)
+    best = max(candidates, key=lambda d: d.free_mib)
+    return LaunchPlan("vulkan", _OFFLOAD_ALL, best.index)
+
+
+class LlamaServerSupervisor:
+    def __init__(  # noqa: PLR0913 — a runtime supervisor's config: paths + host/port + GPU policy
+        self,
+        *,
+        model_path: Path,
+        llama_dir: Path,
+        host: str,
+        port: int,
+        gpu_policy: str = "auto",
+        gpu_device: str = "",
+        min_gpu_free_mib: int = 4096,
+        context_size: int = 8192,
+        health_timeout: float = 180.0,
+    ) -> None:
+        self._model_path = model_path
+        self._llama_dir = llama_dir
+        self._host = host
+        self._port = port
+        self._gpu_policy = gpu_policy
+        self._gpu_device = gpu_device
+        self._min_gpu_free_mib = min_gpu_free_mib
+        self._context_size = context_size
+        self._health_timeout = health_timeout
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._job: int | None = None  # Windows Job handle kept alive to bind the child's lifetime
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self._host}:{self._port}"
+
+    def _server_exe(self, backend: str) -> Path:
+        return self._llama_dir / backend / "llama-server.exe"
+
+    def _list_gpus(self) -> tuple[GpuDevice, ...]:
+        exe = self._server_exe("vulkan")
+        if not exe.exists():
+            return ()
+        try:
+            out = subprocess.run(  # noqa: S603 — our own build path + a fixed flag, no shell
+                [str(exe), "--list-devices"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("event=gpu_probe_failed")  # no device info -> treat as CPU-only
+            return ()
+        return parse_devices(out.stdout)
+
+    def plan(self) -> LaunchPlan:
+        return select_plan(
+            self._list_gpus(),
+            policy=self._gpu_policy,
+            device_filter=self._gpu_device,
+            min_free_mib=self._min_gpu_free_mib,
+        )
+
+    def start(self) -> None:
+        plan = self.plan()
+        exe = self._server_exe(plan.backend)
+        if not exe.exists():
+            raise FileNotFoundError(f"llama-server not found: {exe}")
+        cmd = [
+            str(exe),
+            "-m",
+            str(self._model_path),
+            "--host",
+            self._host,
+            "--port",
+            str(self._port),
+            "-ngl",
+            str(plan.n_gpu_layers),
+            "-c",
+            str(self._context_size),
+        ]
+        if plan.main_gpu is not None:
+            cmd += ["--main-gpu", str(plan.main_gpu), "-sm", "none"]
+        # PII-safe: backend/device/port only, never model content (R-PII-1).
+        logger.info(
+            "event=model_server_start backend=%s n_gpu_layers=%s main_gpu=%s port=%s",
+            plan.backend,
+            plan.n_gpu_layers,
+            plan.main_gpu,
+            self._port,
+        )
+        self._proc = subprocess.Popen(  # noqa: S603 — our own build path + fixed args, no shell
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        self._job = _winjob.bind_kill_on_exit(self._proc.pid)  # can't orphan the child (R-RUN-2)
+        self._await_health()
+
+    def _await_health(self) -> None:
+        deadline = time.monotonic() + self._health_timeout
+        url = self.base_url + "/health"
+        while time.monotonic() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                raise RuntimeError(f"llama-server exited early (code {self._proc.returncode})")
+            with contextlib.suppress(OSError), urllib.request.urlopen(url, timeout=3) as resp:  # noqa: S310
+                if resp.status == _HTTP_OK:
+                    logger.info("event=model_server_ready port=%s", self._port)
+                    return
+            time.sleep(2)
+        self.stop()
+        raise TimeoutError(f"llama-server not healthy within {self._health_timeout}s")
+
+    def stop(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._proc.wait(timeout=10)
+        self._proc = None
+        _winjob.release(self._job)  # kill-on-close reaps any straggler (no-op off Windows)
+        self._job = None
+
+    def __enter__(self) -> LlamaServerSupervisor:
+        self.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()

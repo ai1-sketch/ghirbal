@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
     parse_timeout_seconds: float = 10.0  # hard wall for a binary parse in its subprocess (ADR-0019)
 
+    # Managed model runtime (ADR-0021). model_path set -> the app starts + supervises a local
+    # llama-server; empty -> the fake backend (or a manually-run server via inference_url).
+    model_path: str = ""  # path to the GGUF
+    llama_dir: str = ""  # dir holding the cpu/ and vulkan/ llama-server.exe builds
+    model_port: int = 18080  # loopback port for the managed llama-server (distinct from `port`)
+    gpu_policy: str = "auto"  # auto | cpu | gpu — CPU-first, auto-offload to a GPU (R-RUN-2)
+    gpu_device: str = ""  # optional device-name substring to force (e.g. "RTX") when auto mispicks
+    model_context_size: int = 8192
+
     @field_validator("host")
     @classmethod
     def _loopback_only(cls, value: str) -> str:
@@ -56,6 +65,13 @@ class Settings(BaseSettings):
         if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"unknown log level (ADR-0020); got {value!r}")
         return level
+
+    @field_validator("gpu_policy")
+    @classmethod
+    def _valid_gpu_policy(cls, value: str) -> str:
+        if value not in {"auto", "cpu", "gpu"}:
+            raise ValueError(f"gpu_policy must be auto|cpu|gpu (R-RUN-2); got {value!r}")
+        return value
 
     @field_validator("inference_url")
     @classmethod

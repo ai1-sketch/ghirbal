@@ -1,12 +1,29 @@
-"""Entry point: start the local server on loopback (INV-1)."""
+"""Entry point: start the local server on loopback (INV-1), and — when a model is configured —
+start and own a local llama-server first, so `python -m ghirbal` launches the whole product with
+one command (R-RUN-2)."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import uvicorn
 
 from ghirbal.bootstrap.composition import build_application
 from ghirbal.bootstrap.logging_config import configure_logging
-from ghirbal.bootstrap.settings import load_settings
+from ghirbal.bootstrap.model_server import LlamaServerSupervisor
+from ghirbal.bootstrap.settings import Settings, load_settings
+
+
+def _supervisor(settings: Settings) -> LlamaServerSupervisor:
+    return LlamaServerSupervisor(
+        model_path=Path(settings.model_path),
+        llama_dir=Path(settings.llama_dir),
+        host=settings.host,
+        port=settings.model_port,
+        gpu_policy=settings.gpu_policy,
+        gpu_device=settings.gpu_device,
+        context_size=settings.model_context_size,
+    )
 
 
 def main() -> None:
@@ -14,8 +31,17 @@ def main() -> None:
     # inside the logging regime (ADR-0020). log_config=None stops uvicorn clobbering ours.
     settings = load_settings()
     configure_logging(settings)
-    app = build_application(settings)
-    uvicorn.run(app.api, host=settings.host, port=settings.port, log_config=None)
+
+    supervisor = _supervisor(settings) if settings.model_path else None
+    if supervisor is not None:
+        supervisor.start()  # blocks until llama-server is healthy, or raises
+        settings = settings.model_copy(update={"inference_url": supervisor.base_url})
+    try:
+        app = build_application(settings)
+        uvicorn.run(app.api, host=settings.host, port=settings.port, log_config=None)
+    finally:
+        if supervisor is not None:
+            supervisor.stop()
 
 
 if __name__ == "__main__":
