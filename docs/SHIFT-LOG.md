@@ -100,6 +100,33 @@ parser surface (zip-bomb DOCX, PDF resource exhaustion, base64/Content-Length bu
   guard doing a *capped streaming read* so a lying `ZipInfo.file_size` can't bypass); the third
   (Content-Length gate skips a chunked/absent header) is scoped into the binary slice. **211 tests.**
 
+- **T6 — Founder APPROVED binary upload ("ممتاز الان رح تبدا رفع ملفات PDF/DOCX") → Phase 3.5 SHIPPED,
+  browser-verified, twice red-teamed. ADR-0019 → Accepted.** With explicit sign-off the deferral in the
+  decision above was lifted. Built in gated vertical slices (each tested + gated): **S1** DTO
+  `content_b64` + exactly-one discriminator + decoded-byte budget; **S3** parser text ceilings + a
+  pinned XXE/entity-non-resolution test; **S4** the honest linchpin — a one-shot `SubprocessDocumentParser`
+  (`spawn` + `Pipe` + `poll(timeout)` + `terminate`) wrapping ONLY the native pdf/docx parsers, so a
+  crafted file that hangs/segfaults their C code is a fail-closed review row, not a server crash; **S5**
+  frontend upload path (`b64.js` + `node --test`, `batch.js` suffix branch, `index.html accept`).
+  **Browser-verified end-to-end** against the real subprocess-sandboxed server: a real PDF uploaded via
+  the UI → a roster row with `unreadable=0` (the subprocess parse produced text; must-have-gap band is
+  just the Fake backend's empty output failing closed). **S6 hard red-team (6 lenses + adversarial
+  default-refute verify): 4 confirmed, all fixed** — **D1 (HIGH)** non-ASCII `content_b64` / lone-surrogate
+  `content` raised a plain `ValueError`/`UnicodeEncodeError` that escaped the `binascii.Error` handlers →
+  `/batch` 500 dropped the whole batch, `/analyze` 500 (now normalized in `_cv_bytes`); **D4 (MED)**
+  FastAPI's default 422 echoed the raw CV + 500-crashed on a surrogate → a custom handler returns loc+msg
+  only (R-PII-1); **D3 (LOW-MED)** `MAX_BODY_BYTES` was header-only and the ADR/comments claimed a
+  streaming guard that never existed → a real pure-ASGI `BodySizeLimitMiddleware` (docs made honest);
+  **D2 (MED)** the DTO field caps 422'd the whole batch on one oversize CV → per-CV enforcement in
+  `_cv_bytes`. **A re-red-team of those fixes (4 lenses): 2 more, both fixed** — **F6 (MED)** D2 was
+  incomplete (cv_id/filename caps + xor still dropped the batch on a long-filename CV) → `BatchCvIn` is
+  now a loose standalone model; **F5 (LOW)** the streaming 413 was mis-logged as `status=400` → the
+  middleware stamps the real status in the ASGI scope. **A final focused adversarial pass on F5/F6 found
+  ZERO new defects.** Commits: 6b44c69 (S5), 882bc4d (D1+D4), 0cd28f0 (D3), 8864af2 (D2), 47773f8
+  (F5+F6). **234 Python + 16 JS tests, all gates green.** *One residual, flagged as a follow-up task
+  (not shipped):* the frontend posts all files in ONE `/batch` and `cvs` is capped at 500, so >500 CVs
+  422s the whole batch — client-side chunking is the fix.
+
 ## On your return — handoff
 
 **State: `main` is releasable, the whole gate is green.** Everything below is committed to `main` in
@@ -111,14 +138,17 @@ clean single-concern commits with rule-ID citations; every decision is in this l
    guarantee, an AST gate + a canary proving it, local + bounded (INV-1/R-SEC-2), correlation ids.
    Red-teamed (1 LOW fixed).
 3. A core-pipeline correctness review (T4) — findings + fixes recorded below.
+4. **Shipped binary PDF/DOCX upload (Phase 3.5, ADR-0019 Accepted) after your approval** — base64
+   transport, a subprocess sandbox for the native parsers, a streaming body cap; browser-verified
+   end-to-end; **twice red-teamed (4 impl findings + 2 fix-of-fix findings, all fixed)**. Details in T6.
 
 **Decisions you may want to revisit (rationale in-line above):**
-- **Binary PDF/DOCX upload — designed, NOT shipped.** [ADR-0019](adr/0019-binary-cv-upload.md) is
-  **Proposed** and sign-off-ready (base64-in-JSON + a subprocess sandbox for the native parsers). I did
-  NOT enable the untrusted-binary surface. The parser INV-7 caps it needs (page cap, DOCX
-  decompression bound) are **already shipped** this shift; the remaining slice is the input path + text
-  ceiling + XXE pin + streaming wire cap + the subprocess wrapper + the frontend, gated by a hard
-  red-team. **Your call: approve ADR-0019 and I implement it, or adjust the design.**
+- **Binary PDF/DOCX upload — SHIPPED per your approval** ("رح تبدا رفع ملفات PDF/DOCX").
+  [ADR-0019](adr/0019-binary-cv-upload.md) is **Accepted**, with the full implementation + red-team
+  outcome appended to it. The one thing I did NOT do: client-side batch chunking for >500 CVs (the
+  frontend posts all files in one `/batch`, capped at 500) — that whole-batch-drop path is **spawned as
+  a follow-up task**, not shipped, because it is a separate frontend-batching concern. If you'd rather I
+  bump the cap or chunk it now, say so.
 - **Logging scope:** per-parser extraction lines and the **redacted diagnostic-export** (R-PII-1/
   R-OBS-1 asks for a user-triggered, redacted log-export) are consciously deferred follow-ups — small,
   safe, and additive whenever you want them.
@@ -127,8 +157,7 @@ clean single-concern commits with rule-ID citations; every decision is in this l
 **Still founder-blocked (unchanged):** the GGUF model + the 3 validation gates; the golden-set eval;
 the `llama-server` supervisor — all need the real model / labeled Gulf CVs / hardware.
 
-**Next steps, in priority order:** (1) **approve ADR-0019** → I implement binary upload with its
-subprocess sandbox + hard red-team; (2) the redacted diagnostic-export (small); (3) a
-durable/resumable batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change).
-Founder-blocked items (model, golden-set eval, llama-server supervisor) still need the GGUF + real
-Gulf CVs.
+**Next steps, in priority order:** (1) **client-side batch chunking** for >500 CVs (spawned task —
+the last whole-batch-drop path); (2) the redacted diagnostic-export (small); (3) a durable/resumable
+batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change). Founder-blocked items
+(model, golden-set eval, llama-server supervisor) still need the GGUF + real Gulf CVs.

@@ -1,6 +1,6 @@
 # 0019 — Binary PDF/DOCX upload: base64 transport + hostile-parser hardening
-- Status: **Proposed** (awaits founder sign-off — designed + red-teamed during the autonomous shift; NOT yet shipped)
-- Date: 2026-07-14
+- Status: **Accepted** — founder-approved ("رح تبدا رفع ملفات PDF/DOCX") and shipped 2026-07-15; implemented in gated slices, browser-verified, and twice red-teamed (see *Implementation & red-team outcome* below)
+- Date: 2026-07-14 (proposed) · 2026-07-15 (accepted + shipped)
 
 ## Context
 ADR-0017 deferred binary CV upload to its own slice with its own ADR + a hard red-team, because it is
@@ -87,3 +87,53 @@ a binary INPUT PATH** from the browser to those bytes.
 fail-closed matrix + a hard red-team of the implementation. Without the sandbox, hold — the "never
 crash/hang" guarantee is not honest. The parser caps are already done, so the remaining slice is the
 input path + text ceiling + XXE pin + streaming cap + the subprocess wrapper + the frontend.
+
+---
+
+## Implementation & red-team outcome (Accepted, shipped 2026-07-15)
+
+Founder approved on 2026-07-15 ("ممتاز الان رح تبدا رفع ملفات PDF/DOCX"). Built in gated vertical
+slices, each tested + gated; browser-verified end-to-end (a real PDF uploaded via the UI → a roster
+row with `unreadable=0`, i.e. the subprocess parse produced text); then **twice** red-teamed.
+
+**What shipped (all of the recommendation):**
+- **Transport / DTO / decoded-byte budget** (item 1–3) as designed: `content_b64`, exactly-one
+  discriminator, strict `base64.b64decode(validate=True)`, decoded-byte + text-char budgets.
+- **Subprocess sandbox** (item 5's ⬜): `SubprocessDocumentParser` (`spawn` child + `Pipe` +
+  `poll(timeout)` + `terminate`) wraps ONLY the native pdf/docx parsers; text stays in-process.
+- **Text ceilings + XXE pin** (item 5's ⬜): symmetric extracted-text caps; a behavioural test pins
+  that python-docx does not resolve XML entities (a dep bump that re-enables it fails the test).
+- **Streaming wire body cap** (item 4): shipped as a pure-ASGI `BodySizeLimitMiddleware` — see D3.
+- **Frontend** (item 6): `b64.js` (dependency-free, `node --test`) + `batch.js` suffix branch +
+  `index.html accept`.
+
+**S6 red-team of the implementation (6 lenses + adversarial default-refute verify) — 4 confirmed,
+all fixed:**
+- **D1 (HIGH, INV-4/5):** a non-ASCII `content_b64` raises a plain `ValueError` (not `binascii.Error`)
+  and lone-surrogate `content` raises `UnicodeEncodeError` — neither was caught, so `/batch` returned
+  500 and dropped every candidate, `/analyze` returned 500. `_cv_bytes` now normalizes both to
+  `binascii.Error` → `/analyze` 422, `/batch` review row. *(commit 882bc4d)*
+- **D4 (MED, R-PII-1):** FastAPI's default 422 handler echoed the raw CV `input` (and 500-crashed on
+  a lone surrogate). A custom `RequestValidationError` handler returns loc+msg only. *(882bc4d)*
+- **D3 (LOW-MED, INV-7):** `MAX_BODY_BYTES` was checked only against the Content-Length header — a
+  chunked/absent/lying header bypassed it, and this ADR (item 4) + a code comment claimed a
+  streaming guard that was never built. Now a real pure-ASGI `BodySizeLimitMiddleware` counts body
+  bytes and 413s past the cap; the docs were made honest. *(commit 0cd28f0)*
+- **D2 (MED, INV-5):** the pydantic per-field size caps 422'd the whole `/batch` when one CV was
+  oversize. Per-CV size enforcement moved into `_cv_bytes` → that CV is a review row, the rest score.
+  *(commit 8864af2)*
+
+**Re-red-team of the fixes (4 lenses) — 2 confirmed, all fixed:**
+- **F6 (MED, INV-5):** D2 was incomplete — `cv_id`(128)/`filename`(256) caps + the source-xor still
+  422'd the whole batch for one long-filename CV (`cv_id = filename + "#" + idx`). `BatchCvIn` is now
+  a loose standalone model; exactly-one-source is enforced per-CV in `_cv_bytes`. *(commit 47773f8)*
+- **F5 (LOW):** the streaming 413 was mis-logged as `request_done status=400` (the swallowed inner
+  response). The middleware now stamps the real client status in the ASGI scope. *(47773f8)*
+
+A final focused adversarial pass on F5/F6 found **zero** new defects.
+
+**Known residual (accepted, flagged for a follow-up slice):** the frontend posts all selected files
+in ONE `/batch`, and `BatchRequest.cvs` is capped at `MAX_BATCH_CVS=500`, so selecting >500 CVs
+422s the whole batch. It is a *loud* rejection of a documented R-SEC-2 budget (not a silent drop),
+and the only whole-batch-drop path a real user can hit now that the per-CV drops are closed. The fix
+is client-side chunking to ≤500 per request (spawned as a follow-up task).
