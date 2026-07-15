@@ -20,7 +20,10 @@ MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 
 # Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES MUST equal settings.max_cv_bytes — an
 # adapter can't import bootstrap (import-linter), so a test asserts they agree. MAX_CV_B64_CHARS
-# caps the base64 field before any decode is allocated (4 base64 chars per 3 bytes, rounded up).
+# bounds the base64 field before any decode is allocated (4 base64 chars per 3 bytes, rounded up).
+# These are PER-CV budgets enforced in _cv_bytes (app.py), NOT pydantic field caps: a DTO cap would
+# reject the whole /batch when one CV is oversize, dropping the rest (INV-5, red-team D2). The
+# aggregate request body is bounded separately by BodySizeLimitMiddleware.
 MAX_CV_BYTES = 2_000_000
 MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
 
@@ -36,8 +39,10 @@ class _CvInput(BaseModel):
 
     cv_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=256)
-    content: str | None = Field(default=None, max_length=MAX_CONTENT_CHARS)  # .txt/.md text
-    content_b64: str | None = Field(default=None, max_length=MAX_CV_B64_CHARS)  # PDF/DOCX bytes
+    # No size cap here on purpose: enforced per-CV in _cv_bytes so one oversize CV in a batch is a
+    # review row, not a whole-batch 422 (INV-5, red-team D2). cv_id/filename stay capped.
+    content: str | None = None  # .txt/.md text
+    content_b64: str | None = None  # PDF/DOCX bytes (base64)
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> _CvInput:

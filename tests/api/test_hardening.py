@@ -71,10 +71,12 @@ def test_evidence_is_the_claim_text_not_an_id() -> None:
     assert scored[0]["evidence"] == ["Python developer, 6 years."]  # the actual paragraph (INV-3)
 
 
-def test_oversized_content_is_422() -> None:
+def test_oversized_content_is_413() -> None:
+    # Size is enforced per-CV in _cv_bytes now (not a DTO field cap), so oversize text is a clean
+    # 413 on /analyze — and a per-CV review row in a batch, never a whole-batch drop (D2).
     client = _client()
     body = _body(_approved(client), content="x" * (MAX_CONTENT_CHARS + 1))
-    assert client.post("/analyze", json=body).status_code == 422
+    assert client.post("/analyze", json=body).status_code == 413
 
 
 def test_oversized_body_is_413_before_it_is_buffered() -> None:

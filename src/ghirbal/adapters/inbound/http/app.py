@@ -33,6 +33,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BODY_BYTES,
+    MAX_CONTENT_CHARS,
+    MAX_CV_B64_CHARS,
     MAX_CV_BYTES,
     AnalyzeRequest,
     BatchCvIn,
@@ -220,18 +222,25 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
 
 def _cv_bytes(content: str | None, content_b64: str | None) -> bytes:
     # The DTO guarantees exactly one is set. Text -> UTF-8; binary -> a STRICT base64 decode
-    # (rejects non-alphabet bytes) + a decoded-byte recheck over the field cap (ADR-0019).
+    # (rejects non-alphabet bytes). The PER-CV size budgets are enforced HERE, not as DTO field
+    # caps, so one oversize CV in a batch is a single review row, not a 422 that drops the batch
+    # (INV-5, red-team D2); the aggregate body is bounded by BodySizeLimitMiddleware.
     # EVERY malformed input normalizes to binascii.Error so both callers route it identically —
     # /analyze -> 422, /batch -> a review row (INV-4/5). Two cases raise a plain ValueError that is
     # NOT a binascii.Error and would otherwise crash the whole request (red-team D1): a non-ASCII
     # content_b64, and text carrying a lone surrogate (e.g. JSON "\ud800") that UTF-8 can't encode.
     if content is not None:
+        if len(content) > MAX_CONTENT_CHARS:
+            raise ResourceLimitExceeded("CV text over the char budget")
         try:
             return content.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise binascii.Error("CV text is not valid UTF-8") from exc
+    b64 = content_b64 or ""
+    if len(b64) > MAX_CV_B64_CHARS:  # reject before the decode is allocated
+        raise ResourceLimitExceeded("CV base64 over the char budget")
     try:
-        raw = base64.b64decode(content_b64 or "", validate=True)
+        raw = base64.b64decode(b64, validate=True)
     except ValueError as exc:  # binascii.Error (bad alphabet) OR non-ASCII str -> plain ValueError
         raise binascii.Error("CV base64 is invalid") from exc
     if len(raw) > MAX_CV_BYTES:

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from fpdf import FPDF
 
 from ghirbal.adapters.inbound.http.app import create_app
-from ghirbal.adapters.inbound.http.schemas import MAX_CV_BYTES
+from ghirbal.adapters.inbound.http.schemas import MAX_CONTENT_CHARS, MAX_CV_BYTES
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
@@ -194,6 +194,22 @@ def test_lone_surrogate_input_is_clean_422_not_500() -> None:
         "/analyze", content=_raw_json(body), headers={"Content-Type": "application/json"}
     )
     assert resp.status_code == 422
+
+
+def test_batch_oversize_cv_is_a_review_row_not_a_whole_batch_drop() -> None:
+    # One oversize CV must NOT 422 the whole batch (which the old DTO field cap did) — it becomes a
+    # review row while the others still score (INV-5, red-team D2).
+    client = _client()
+    version = _approved(client)
+    cvs = [
+        {"cv_id": "big", "filename": "big.txt", "content": "x" * (MAX_CONTENT_CHARS + 1)},
+        {"cv_id": "ok", "filename": "ok.txt", "content": "Python developer"},
+    ]
+    start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert start.status_code == 200
+    by_id = {i["cv_id"]: i for i in _wait_done(client, start.json()["job_id"])["items"]}
+    assert by_id["big"]["error"] is not None  # nothing dropped (INV-5)
+    assert by_id["ok"]["scorecard_id"] is not None  # the valid CV still scored
 
 
 def test_both_or_neither_source_rejected() -> None:
