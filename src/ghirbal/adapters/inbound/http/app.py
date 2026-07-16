@@ -35,6 +35,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     MAX_CONTENT_CHARS,
     MAX_CV_B64_CHARS,
     MAX_CV_BYTES,
+    TEST_GATE_MIN_CVS,
     AnalyzeRequest,
     BatchCvIn,
     BatchRequest,
@@ -102,6 +103,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
         .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
         .replace("{{CATEGORIES}}", ",".join(c.value for c in RequirementCategory))
         .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
+        .replace("{{TEST_GATE}}", str(TEST_GATE_MIN_CVS))
     )
 
     @api.get("/", response_class=HTMLResponse)

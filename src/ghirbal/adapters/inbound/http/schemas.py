@@ -23,6 +23,10 @@ from ghirbal.domain.value_objects import (
 # CV text budget (R-SEC-2) — the SAME ceiling the parsers apply to extracted text (domain.limits).
 MAX_CONTENT_CHARS = MAX_CV_TEXT_CHARS
 MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
+# Above this many uploaded CVs, the wizard offers a "quick test" (score one CV, chosen
+# deterministically) before the whole batch, so the recruiter sees a real result first (ADR-0024).
+# Injected as a <meta> like MAX_BATCH_CVS so the client threshold can't drift from the server's.
+TEST_GATE_MIN_CVS = 5
 
 # Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES is single-sourced in domain.limits (the
 # parsers and Settings import the same value — no drift). MAX_CV_B64_CHARS bounds the base64 field

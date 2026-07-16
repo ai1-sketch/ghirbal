@@ -107,14 +107,17 @@ via env later. Run the WHOLE gate. Red-team (correctness/security/simplicity) vi
 
 ---
 
-## STEP 1 — Backend: TEST_GATE meta plumbing  [status: TODO]
-`TEST_GATE_MIN_CVS = 5` in schemas.py; `.replace("{{TEST_GATE}}", …)` in app.py; `<meta>` in
-index.html; extend test_frontend_contract.py. No behavior change.
+## STEP 1 — Backend: TEST_GATE meta plumbing  [status: DONE 2026-07-16]
+`TEST_GATE_MIN_CVS = 5` in schemas.py; `.replace("{{TEST_GATE}}", …)` in app.py; `ghirbal-test-gate`
+`<meta>` in index.html; `test_page_injects_the_quick_test_gate_from_the_server` added. No behavior change.
 
-## STEP 2 — Frontend: wizard.js pure reducer + tests  [status: TODO]
-DOM-free reducer: states UPLOAD→JD→CRITERIA_EDIT⇄CRITERIA_REVIEW→RUN→RESULTS; predicates
-hasAtLeastOneCriterion, criteriaOrigin(snapshot compare), showTest(nCvs>gate), canStart, back();
-named effects (ASSEMBLE/APPROVE/ANALYZE_ONE/ANALYZE_ALL); invalidation on edits. Node-tested. Not wired.
+## STEP 2 — Frontend: wizard.js pure reducer + tests  [status: DONE 2026-07-16]
+`static/js/wizard.js` — DOM-free `reduce(ctx,event)->{ctx,effect}`, states upload→jd→criteriaEdit⇄
+criteriaReview→run→results; predicates hasAtLeastOneCriterion, **criteriaAreSuggested (snapshot
+compare, NOT input-event — Codex)**, showTest, canStart, back; effects suggest/assemble/approve/
+analyzeOne/analyzeAll; **edit invalidates version+approval+test (Codex)**. `tests/js/wizard.test.mjs`
+= 17 tests (JS total 37). Not wired to the DOM yet — Step 3.
+_Commit: Steps 1+2 = "wizard foundation"._
 
 ## STEP 3 — Frontend: wizard shell (Increment A, engine untouched)  [status: TODO]
 index.html → 5 sections + stepper; DELETE demo default criteria; stepper.js, screen_upload.js,

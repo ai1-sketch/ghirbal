@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from ghirbal.adapters.inbound.http.app import create_app
-from ghirbal.adapters.inbound.http.schemas import MAX_BATCH_CVS
+from ghirbal.adapters.inbound.http.schemas import MAX_BATCH_CVS, TEST_GATE_MIN_CVS
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import (
@@ -52,6 +52,14 @@ def test_page_injects_the_batch_cap_from_the_server() -> None:
     html = _served_index()
     assert f'content="{MAX_BATCH_CVS}"' in html
     assert "{{MAX_BATCH_CVS}}" not in html  # placeholder was replaced
+
+
+def test_page_injects_the_quick_test_gate_from_the_server() -> None:
+    # The wizard offers a quick test above this CV count; single-sourced from the server (ADR-0024)
+    # like the batch cap, so the client threshold can't drift.
+    html = _served_index()
+    assert f'name="ghirbal-test-gate" content="{TEST_GATE_MIN_CVS}"' in html
+    assert "{{TEST_GATE}}" not in html  # placeholder was replaced
 
 
 def test_frontend_labels_cover_every_enum_value() -> None:
