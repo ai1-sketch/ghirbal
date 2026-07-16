@@ -122,20 +122,24 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
 
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
-        # Warn (never block, INV-8) if the human pasted a whole document into the criteria box. The
-        # model decides by TYPE, not length — a length rule can't (a long criterion is legit, a
-        # newline-pasted document is all-short-lines). Runs before assembly so the flag rides the
-        # confirm screen the human reviews.
-        looks_like_document = criteria_look_like_document(
+        # Don't manufacture requirements from a pasted document (the ADR-0022 sin) — symmetric with
+        # /suggest refusing a CV in the JD box. The model decides by TYPE, not length (a long
+        # criterion is legit; a newline-pasted document is all-short-lines). Detect FIRST and, if it
+        # is a document, assemble and store NOTHING — return only the wrong-box flag. force_criteria
+        # is the human's override for the rare misread, so a real list is never blocked (INV-8).
+        if not body.force_criteria and criteria_look_like_document(
             body.must_have_text, body.nice_to_have_text, deps.backend
-        )
+        ):
+            return RubricOut(
+                version="", approved=False, requirements=[], criteria_look_like_document=True
+            )
         try:
             rubric = create_rubric(
                 body.must_have_text, store, body.nice_to_have_text, body.jd_context
             )
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        return rubric_to_out(rubric, looks_like_document)
+        return rubric_to_out(rubric)
 
     @api.post("/rubric/suggest")
     def suggest_route(body: SuggestRequirementsRequest) -> SuggestedCriteriaOut:

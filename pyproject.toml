@@ -54,11 +54,12 @@ max-complexity = 10
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# golden = the judgment-quality eval against a real model; excluded from the default run (it needs
-# a running llama-server), opt in with `pytest -m golden`.
-addopts = "-q -m 'not golden'"
+# golden / classifier = evals against a real model; excluded from the default run (they need a
+# running llama-server), opt in with `pytest -m golden` / `pytest -m classifier`.
+addopts = "-q -m 'not golden and not classifier'"
 markers = [
     "golden: judgment-quality eval; skipped unless GHIRBAL_INFERENCE_URL points at a llama-server",
+    "classifier: wrong-box classifier-quality eval (ADR-0023); skipped unless GHIRBAL_INFERENCE_URL",
 ]
 filterwarnings = [
     # Known third-party deprecation from Starlette's TestClient — not our code.

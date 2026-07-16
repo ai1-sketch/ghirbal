@@ -1,8 +1,9 @@
-"""The model tells a criteria list from a pasted document by TYPE, not length (ADR-0022).
+"""The model tells a criteria list from a pasted document by TYPE, not length (ADR-0022/0023).
 
-A length rule can't: a long single criterion is legit, several criteria share a line, and a document
-pasted with newlines is all-short-lines. The model reasons then ends with an underscore marker; only
-that marker (never the reasoning prose) flags a document. Warning only — never blocks (INV-8).
+classify_criteria only builds the prompt; the shared wrong-box classifier reads the verdict (an
+abstract marker + strict tri-state parse). Here we prove the delegation: a document verdict flags, a
+list verdict does not, empty text never calls the model, and a model failure fails open (INV-8).
+Marker convention: خيار_أ = a requirements list (proceed), خيار_ب = source-document material (warn).
 """
 
 from __future__ import annotations
@@ -34,23 +35,23 @@ class _DeadBackend:
 
 
 def test_a_criteria_list_is_not_flagged() -> None:
-    b = _Backend("قائمة متطلّبات قصيرة.\nمعايير_فرز")
+    b = _Backend("النص قائمة متطلّبات قصيرة.\nخيار_أ")
     assert criteria_look_like_document("خبرة في Python\nقيادة فريق", "", b) is False
 
 
 def test_a_pasted_document_is_flagged() -> None:
-    b = _Backend("النص سيرة شخص يصف نفسه.\nمستند_كامل")
+    b = _Backend("النص سيرة شخص يصف نفسه.\nخيار_ب")
     assert criteria_look_like_document("الاسم: خالد. خبرتي 10 سنوات...", "", b) is True
 
 
-def test_the_marker_only_fires_on_the_underscore_verdict() -> None:
-    # The reasoning prose may say "مستند" (space) while weighing; only the underscore token flags.
-    b = _Backend("قد يبدو مستندًا لكنه في الحقيقة معايير.\nمعايير_فرز")
+def test_an_unclear_verdict_proceeds() -> None:
+    # No standalone marker -> UNKNOWN -> proceed (fail-open); the human still reviews on screen.
+    b = _Backend("لستُ متأكّدًا من نوع هذا النصّ")
     assert criteria_look_like_document("خبرة في Python", "", b) is False
 
 
 def test_empty_criteria_never_calls_the_model() -> None:
-    b = _Backend("مستند_كامل")  # would flag — but must not even be called
+    b = _Backend("خيار_ب")  # would flag — but must not even be called
     assert criteria_look_like_document("   ", "  ", b) is False
     assert b.request is None
 
@@ -61,7 +62,7 @@ def test_a_model_failure_fails_open() -> None:
 
 
 def test_it_classifies_the_combined_must_and_nice_text() -> None:
-    b = _Backend("معايير_فرز")
+    b = _Backend("قائمة.\nخيار_أ")
     criteria_look_like_document("a must line", "a nice line", b)
     assert b.request is not None
     assert "a must line" in b.request.prompt

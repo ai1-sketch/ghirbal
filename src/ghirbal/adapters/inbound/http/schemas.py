@@ -69,6 +69,10 @@ class CreateRubricRequest(BaseModel):
     # The human writes both boxes; the JD is judging context, not a source of requirements (0022).
     nice_to_have_text: str = Field(default="", max_length=MAX_CONTENT_CHARS)
     jd_context: str = Field(default="", max_length=MAX_CONTENT_CHARS)
+    # Override for the rare misread: the human insists the boxes ARE criteria (not a pasted
+    # document), so the server skips the document-check and assembles. Authorship stays sovereign
+    # (INV-8) — the assist may decline to manufacture criteria, but it never blocks a real list.
+    force_criteria: bool = False
 
 
 class SuggestRequirementsRequest(BaseModel):
@@ -94,12 +98,14 @@ class RubricOut(BaseModel):
     version: str
     approved: bool
     requirements: list[RequirementOut]
-    # The model judged the pasted criteria a whole document (a CV/JD), not a list — a wrong-box
-    # mistake the confirm screen warns about (ADR-0022). A warning only; nothing is blocked.
+    # True ONLY when the model judged the criteria box to hold a whole document (a CV/JD), not a
+    # list — so the server assembled NOTHING (version/requirements empty), symmetric with /suggest
+    # refusing a CV in the JD box (ADR-0022). The confirm screen shows the wrong-box warning and an
+    # override (force_criteria). A warning that manufactures no garbage — never a block (INV-8).
     criteria_look_like_document: bool = False
 
 
-def rubric_to_out(rubric: Rubric, criteria_look_like_document: bool = False) -> RubricOut:
+def rubric_to_out(rubric: Rubric) -> RubricOut:
     return RubricOut(
         version=rubric.version,
         approved=rubric.approved,
@@ -107,7 +113,6 @@ def rubric_to_out(rubric: Rubric, criteria_look_like_document: bool = False) -> 
             RequirementOut(id=r.id, text=r.text, category=r.category, source=r.source)
             for r in rubric.requirements
         ],
-        criteria_look_like_document=criteria_look_like_document,
     )
 
 

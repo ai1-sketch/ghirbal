@@ -80,19 +80,40 @@ def test_approve_unknown_version_is_404() -> None:
     assert _client().post("/rubric/deadbeef/approve").status_code == 404
 
 
-def test_prepare_warns_when_the_criteria_are_a_pasted_document() -> None:
+def test_prepare_warns_and_assembles_nothing_when_the_criteria_are_a_document() -> None:
     # Wrong-box: a CV pasted into the criteria box. The model classifies it a document (by type, not
-    # length); the confirm screen warns. The rubric is still assembled (INV-8 — the human decides).
-    backend = FakeInferenceBackend(canned_text="النص سيرة شخص.\nمستند_كامل")
+    # length), so the server assembles and stores NOTHING — no garbage criteria, and no version to
+    # approve. Symmetric with /suggest refusing a CV in the JD box (ADR-0022).
+    backend = FakeInferenceBackend(canned_text="النص سيرة شخص.\nخيار_ب")
     resp = _client(backend).post("/rubric", json={"must_have_text": "الاسم: خالد. خبرتي..."})
     assert resp.status_code == 200
-    assert resp.json()["criteria_look_like_document"] is True
+    data = resp.json()
+    assert data["criteria_look_like_document"] is True
+    assert data["requirements"] == []  # NOT assembled from the pasted document
+    assert data["version"] == ""  # no rubric created — nothing to approve
 
 
 def test_prepare_does_not_warn_on_a_normal_criteria_list() -> None:
-    backend = FakeInferenceBackend(canned_text="قائمة معايير.\nمعايير_فرز")
+    backend = FakeInferenceBackend(canned_text="قائمة معايير.\nخيار_أ")
     resp = _client(backend).post("/rubric", json={"must_have_text": "خبرة في Python\nقيادة فريق"})
-    assert resp.json()["criteria_look_like_document"] is False
+    data = resp.json()
+    assert data["criteria_look_like_document"] is False
+    assert [r["text"] for r in data["requirements"]] == ["خبرة في Python", "قيادة فريق"]
+
+
+def test_force_criteria_assembles_even_when_it_looks_like_a_document() -> None:
+    # The human overrides the wrong-box warning: force_criteria tells the server to skip the
+    # document check and assemble from their text — authorship stays theirs (INV-8), so a real list
+    # is never permanently blocked by a misread. The canned "document" verdict is not consulted.
+    backend = FakeInferenceBackend(canned_text="النص سيرة.\nخيار_ب")
+    resp = _client(backend).post(
+        "/rubric",
+        json={"must_have_text": "خبرة في Python\nقيادة فريق", "force_criteria": True},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["criteria_look_like_document"] is False
+    assert [r["text"] for r in data["requirements"]] == ["خبرة في Python", "قيادة فريق"]
 
 
 def test_suggest_drafts_criteria_and_stores_nothing() -> None:
@@ -112,7 +133,7 @@ def test_suggest_drafts_criteria_and_stores_nothing() -> None:
 def test_suggest_refuses_a_cv_in_the_jd_box() -> None:
     # Wrong-box guard (ADR-0022): the classify pass ends with the CV marker, the endpoint surfaces
     # it, and no criteria are fabricated from the pasted CV.
-    backend = FakeInferenceBackend(canned_text="يخصّ شخصًا يصف نفسه.\nسيرة_ذاتية")
+    backend = FakeInferenceBackend(canned_text="يخصّ شخصًا يصف نفسه.\nخيار_ب")
     resp = _client(backend).post("/rubric/suggest", json={"jd_text": "الاسم: أحمد. خبرتي: ..."})
     assert resp.status_code == 200
     data = resp.json()

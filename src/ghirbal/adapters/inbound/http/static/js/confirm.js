@@ -21,13 +21,21 @@ export async function prepare() {
     confirmEl.innerHTML = "<p class='review'>" + batchCapMessage(nCvs, max) + "</p>";
     return;
   }
-  // The server classifies the criteria (a model call) — show a working state during the short wait.
+  await requestRubric(false);
+}
+
+// Assemble a rubric from the boxes (the server classifies the text first, a short model call). force=
+// true is the human's override after a wrong-box warning: it tells the server to skip the document-
+// check and assemble even if the text reads like a document — a real, prose-like criteria list is
+// never permanently blocked (INV-8).
+async function requestRubric(force) {
   confirmEl.hidden = false;
   confirmEl.innerHTML = "<p class='muted'>...جاري تحضير المعايير</p>";
   const resp = await postJson("/rubric", {
     must_have_text: mustsEl.value,
     nice_to_have_text: nicesEl.value,
     jd_context: jdEl.value,
+    force_criteria: force,
   });
   if (resp.status === 422) {
     confirmEl.innerHTML =
@@ -38,24 +46,48 @@ export async function prepare() {
     confirmEl.innerHTML = "<p class='review'>تعذّر تحضير المعايير.</p>";
     return;
   }
-  renderConfirm(await resp.json());
+  const rubric = await resp.json();
+  // The server refused to assemble because the boxes look like a whole document — there is NO rubric
+  // to review. Show the wrong-box warning + the override, never dozens of garbage "criteria" (0022).
+  if (rubric.criteria_look_like_document) renderDocumentWarning();
+  else renderConfirm(rubric);
 }
 
-// Never auto-advances; "عدّل" returns to the form to change the criteria or files.
+// The model judged the criteria box to hold a whole document, so the server assembled NOTHING (no
+// garbage criteria to rubber-stamp). Offer the two honest choices: fix the boxes (expected), or
+// override if the model misread a real, prose-like criteria list (INV-8 — never a hard block).
+function renderDocumentWarning() {
+  confirmEl.innerHTML = "";
+  const warn = document.createElement("p");
+  warn.className = "review";
+  warn.textContent =
+    "ما لصقتَه في خانة المعايير يبدو مستندًا كاملًا (سيرة ذاتية أو وصف وظيفي)، لا قائمة معايير — رجّح أنّه في الخانة الخطأ. لم تُستخرَج أيّ معايير. ضع الوصف في خانته، والسِّيَر في خانة الملفات، واكتب المعايير سطرًا سطرًا.";
+  confirmEl.appendChild(warn);
+
+  const actions = document.createElement("div");
+  actions.className = "confirm-actions";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "primary"; // fixing the boxes is the expected path
+  edit.textContent = "عدّل الخانات";
+  edit.addEventListener("click", () => {
+    confirmEl.hidden = true; // back to the form to move the text to its right box
+  });
+  const anyway = document.createElement("button");
+  anyway.type = "button";
+  anyway.className = "secondary"; // override (INV-8): re-request forcing assembly if the model misread
+  anyway.textContent = "هذه معاييري فعلًا — استخدمها";
+  anyway.addEventListener("click", () => requestRubric(true));
+  actions.appendChild(edit);
+  actions.appendChild(anyway);
+  confirmEl.appendChild(actions);
+}
+
+// Never auto-advances; "عدّل" returns to the form. The deliberate review the human approves (INV-8):
+// scope + provenance, criteria grouped, then the approve gate.
 function renderConfirm(rubric) {
   confirmEl.innerHTML = "";
   setRubric(rubric.requirements); // labels for the evidence panel (S3)
-
-  // Non-blocking warning (never a rule, never a block — INV-8): the model judged the criteria box to
-  // hold a whole DOCUMENT (a CV/JD), not criteria. It decides by TYPE, not length, so it catches a
-  // long single criterion (fine) vs a newline-pasted document (wrong) that a length rule can't.
-  if (rubric.criteria_look_like_document) {
-    const warn = document.createElement("p");
-    warn.className = "review";
-    warn.textContent =
-      "ما في خانة المعايير يبدو مستندًا كاملًا (سيرة ذاتية أو وصف وظيفي)، لا قائمة معايير. راجِعه — ضع الوصف في خانته، والسِيَر في خانة الملفات، واكتب المعايير سطرًا سطرًا. القرار لك.";
-    confirmEl.appendChild(warn);
-  }
 
   const head = document.createElement("p");
   head.className = "lbl";

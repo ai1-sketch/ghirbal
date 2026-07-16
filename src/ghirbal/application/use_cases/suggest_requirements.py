@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest, StopReason
+from ghirbal.application.use_cases.wrongbox_classify import looks_like_wrong_box
 from ghirbal.domain.cv import sanitize_untrusted
 
 logger = logging.getLogger(__name__)
@@ -33,15 +34,12 @@ def _asset(name: str) -> str:
 _JOB_PLACEHOLDER = "{{JOB_TEXT}}"
 _INPUT_PLACEHOLDER = "{{INPUT_TEXT}}"
 _TEMPLATE = _asset("extract.v1.txt")
-_CLASSIFY_TEMPLATE = _asset("classify_input.v1.txt")
+# abstract markers + tri-state parse (ADR-0023); not provenance-versioned, so no ".vN" (red-team F5)
+_CLASSIFY_TEMPLATE = _asset("classify_input.txt")
 _MAX_TOKENS = 1024  # measured: a ~40-line JD drafts ~15 criteria in ~360 tokens; ~2.5x margin
-_CLASSIFY_TOKENS = 100  # a one-line reason + the verdict token; measured ~2-6s
-
-# The classify step ends its verdict with this exact underscore token when the text is a CV. The
-# underscore form appears ONLY in that verdict line, never in the reasoning prose ("سيرة ذاتية" with
-# a space), so a substring test is unambiguous. Stop at the data fence so the model can't ramble.
-_CV_MARKER = "سيرة_ذاتية"
-_CLASSIFY_STOP = ("<<<",)
+_CLASSIFY_SAMPLE_CHARS = (
+    2000  # a CV's nature is obvious early; keeps the classify prompt in-context
+)
 
 
 @dataclass(frozen=True)
@@ -90,19 +88,15 @@ def _is_cv_not_a_jd(jd_text: str, backend: InferenceBackend) -> bool:
     """A focused, SEPARATE first pass: did the user paste a CV into the job-description box?
 
     It must be its own call — folding the check into the extraction prompt failed (measured): the
-    "extract criteria" framing dominates and the model extracts anyway. Given room to reason in its
-    own call, the model reliably tells a person's CV (even a terse one — it spots the name) from a
-    role's requirements. Only a CLEAR "this is a CV" verdict refuses; anything unclear proceeds, so
-    a genuine JD is never falsely blocked (the human reviews every drafted criterion anyway).
+    "extract criteria" framing dominates and the model extracts anyway. The verdict is read by the
+    shared wrong-box classifier (ADR-0023): an ABSTRACT marker (immune to the lexical echo / both-
+    markers ramble that meaningful markers suffered) + a strict tri-state parse, so an UNKNOWN or
+    unclear generation proceeds (fail-open) — a genuine JD is never falsely blocked, and the human
+    reviews every drafted criterion anyway.
     """
     head, tail = _CLASSIFY_TEMPLATE.split(_INPUT_PLACEHOLDER, 1)
-    prompt = head + sanitize_untrusted(jd_text, flatten=False) + tail
-    verdict = backend.infer(
-        InferenceRequest(
-            prompt=prompt, grammar=None, max_tokens=_CLASSIFY_TOKENS, seed=0, stop=_CLASSIFY_STOP
-        )
-    )
-    return _CV_MARKER in verdict.text
+    prompt = head + sanitize_untrusted(jd_text[:_CLASSIFY_SAMPLE_CHARS], flatten=False) + tail
+    return looks_like_wrong_box(prompt, backend)
 
 
 def suggest_requirements(jd_text: str, backend: InferenceBackend) -> SuggestedCriteria:
