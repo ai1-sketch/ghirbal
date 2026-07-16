@@ -45,15 +45,17 @@ def test_infer_returns_content_and_provenance() -> None:
 
 
 # The field names + values below are VERIFIED against a live llama-server (b10015), not guessed: a
-# natural stop reports stop_type="eos"; hitting the ceiling reports stop_type="limit" with the text
-# cut mid-sentence; and `truncated` is a DIFFERENT fact — the PROMPT did not fit.
+# natural stop reports stop_type="eos"; a caller-supplied stop string reports stop_type="word" (a
+# clean end, where we asked); hitting the ceiling reports stop_type="limit" with the text cut
+# mid-sentence; and `truncated` is a DIFFERENT fact — the PROMPT did not fit.
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
         ({"content": "x", "stop_type": "eos"}, StopReason.COMPLETE),
+        ({"content": "x", "stop_type": "word"}, StopReason.COMPLETE),  # stopped where we asked
         ({"content": "x", "stop_type": "limit"}, StopReason.TRUNCATED),
-        ({"content": "x", "stop_type": "eos", "truncated": True}, StopReason.TRUNCATED),
-        ({"content": "x", "stop_type": "word"}, StopReason.UNKNOWN),  # unfamiliar -> fail closed
+        ({"content": "x", "stop_type": "word", "truncated": True}, StopReason.TRUNCATED),
+        ({"content": "x", "stop_type": "odd"}, StopReason.UNKNOWN),  # unfamiliar -> fail closed
         ({"content": "x"}, StopReason.UNKNOWN),  # silent server -> never "complete"
     ],
 )
@@ -82,6 +84,18 @@ def test_grammar_and_greedy_decoding_are_sent() -> None:
     _backend(handler).infer(InferenceRequest(prompt="p", grammar='root ::= "x"'))
     assert captured["grammar"] == 'root ::= "x"'
     assert captured["temperature"] == 0.0  # determinism (INV-6)
+
+
+def test_stop_sequences_are_forwarded() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"content": "notes", "stop_type": "word"})
+
+    result = _backend(handler).infer(InferenceRequest(prompt="p", stop=("<<<", "END")))
+    assert captured["stop"] == ["<<<", "END"]  # the reasoning pass stops at the notes fence
+    assert result.stop_reason is StopReason.COMPLETE  # stopping there is a clean end, not a cut
 
 
 def test_non_200_is_invalid_response() -> None:

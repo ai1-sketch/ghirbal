@@ -16,7 +16,8 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryScorecardRepository,
 )
 
-_APP_LOGGER = "ghirbal.adapters.inbound.http.app"
+# request_done + guard_rejected are emitted by the middleware module (extracted from app.py).
+_MW_LOGGER = "ghirbal.adapters.inbound.http.middleware"
 
 
 def _app() -> FastAPI:
@@ -30,7 +31,7 @@ def _app() -> FastAPI:
 
 def test_request_done_is_logged_and_request_id_echoed(caplog: pytest.LogCaptureFixture) -> None:
     client = TestClient(_app(), base_url="http://localhost")
-    with caplog.at_level(logging.INFO, logger=_APP_LOGGER):
+    with caplog.at_level(logging.INFO, logger=_MW_LOGGER):
         resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.headers.get("x-request-id")  # a report maps back to the log line
@@ -44,7 +45,7 @@ def test_guard_rejection_is_logged_with_a_reason_not_the_secret(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     client = TestClient(_app(), base_url="http://localhost")  # no Origin/CSRF -> rejected
-    with caplog.at_level(logging.WARNING, logger=_APP_LOGGER):
+    with caplog.at_level(logging.WARNING, logger=_MW_LOGGER):
         resp = client.post("/analyze", json={"cv_id": "x"})
     assert resp.status_code == 403
     messages = [r.getMessage() for r in caplog.records]

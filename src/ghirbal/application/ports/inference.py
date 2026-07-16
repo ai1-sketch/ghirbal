@@ -33,6 +33,10 @@ class InferenceRequest:
     grammar: str | None = None
     max_tokens: int = 512
     seed: int = 0  # fixed seed for determinism (INV-6)
+    # Strings that end generation the moment the model emits one. Used by the ungrammared reasoning
+    # pass to stop AT the notes fence — a small model left unbounded rambles on and echoes the whole
+    # template, hitting the token ceiling and reporting TRUNCATED even after reasoning correctly.
+    stop: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

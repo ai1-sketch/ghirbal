@@ -16,13 +16,10 @@ import base64
 import binascii
 import logging
 import secrets
-import time
-import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -31,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
+from ghirbal.adapters.inbound.http.middleware import install_guards, install_request_logging
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BATCH_CVS,
     MAX_BODY_BYTES,
@@ -51,7 +49,6 @@ from ghirbal.adapters.inbound.http.schemas import (
     rubric_to_out,
     to_response,
 )
-from ghirbal.application.correlation import request_id_var
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
@@ -89,91 +86,6 @@ class _Deps:
     repo: ScorecardRepository
     rubric_store: RubricStore
     batch_runner: BatchJobRunner
-
-
-def _install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
-    @api.middleware("http")
-    async def guards(request: Request, call_next: Handler) -> Response:
-        # CSRF, two locks: a state-changing request must carry a loopback Origin (a MISSING one is
-        # rejected too — a real browser sends Origin on same-origin POST, R-SEC-1/FIX-6) AND the
-        # per-process token served in the page, so only the human-rendered UI can drive a mutation.
-        if request.method in _MUTATING:
-            origin = request.headers.get("origin")
-            if origin is None or urlparse(origin).hostname not in host_set:
-                logger.warning(
-                    "event=guard_rejected method=%s route=%s status=403 reason=%s",
-                    request.method,
-                    request.url.path,
-                    "bad_origin",
-                )
-                return Response("request origin missing or not allowed", status_code=403)
-            if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), csrf_token):
-                logger.warning(
-                    "event=guard_rejected method=%s route=%s status=403 reason=%s",
-                    request.method,
-                    request.url.path,
-                    "csrf",
-                )
-                return Response("missing or invalid CSRF token", status_code=403)
-            # Fast-path: reject by the DECLARED size before the body is read at all. This is only a
-            # cheap optimization for the honest-header case; a chunked/absent/lying Content-Length
-            # skips it and is caught instead by BodySizeLimitMiddleware, which counts real bytes as
-            # they arrive (the actual bound, red-team D3).
-            declared = request.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
-                logger.warning(
-                    "event=guard_rejected method=%s route=%s status=413 reason=%s",
-                    request.method,
-                    request.url.path,
-                    "oversized",
-                )
-                return Response("request body too large", status_code=413)
-        response = await call_next(request)
-        response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
-
-
-def _install_request_logging(api: FastAPI) -> None:
-    # Registered AFTER the guards so it observes the guards' early 403/413, mints the request_id
-    # every downstream log line carries (ADR-0020), and reports the final status. One layer sits
-    # OUTSIDE it — BodySizeLimitMiddleware — whose streaming 413 replaces a swallowed inner 400, so
-    # it stamps the real client status in the scope for us to read (red-team F5). Route = the path
-    # only, never the query string; a CV never rides in a URL.
-    @api.middleware("http")
-    async def request_logging(request: Request, call_next: Handler) -> Response:
-        token = request_id_var.set(uuid.uuid4().hex[:12])
-        started = time.perf_counter()
-        try:
-            try:
-                response = await call_next(request)
-            except Exception:
-                elapsed = round((time.perf_counter() - started) * 1000, 1)
-                logger.error(
-                    "event=request_failed method=%s route=%s status=500 duration_ms=%s",
-                    request.method,
-                    request.url.path,
-                    elapsed,
-                    exc_info=True,
-                )
-                raise
-            elapsed = round((time.perf_counter() - started) * 1000, 1)
-            response.headers["X-Request-Id"] = (
-                request_id_var.get()
-            )  # map a report back to log lines
-            # The outer body-cap middleware overrides the response with a 413; trust its stamped
-            # status over the swallowed inner one (red-team F5).
-            status = request.scope.get("ghirbal_body_limit_status", response.status_code)
-            logger.info(
-                "event=request_done method=%s route=%s status=%s duration_ms=%s",
-                request.method,
-                request.url.path,
-                status,
-                elapsed,
-            )
-            return response
-        finally:
-            request_id_var.reset(token)
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
@@ -393,8 +305,8 @@ def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-con
     api.add_exception_handler(RequestValidationError, _safe_validation_error)  # no CV echo (D4)
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
-    _install_guards(api, set(hosts), csrf_token)
-    _install_request_logging(api)  # after guards -> outermost -> sees the final status (ADR-0020)
+    install_guards(api, set(hosts), csrf_token)
+    install_request_logging(api)  # after guards -> outermost -> sees the final status (ADR-0020)
     # The REAL body-size bound: counts bytes as they arrive, so a chunked/absent Content-Length
     # can't slip past the header fast-path (red-team D3). Added LAST -> outermost, above the
     # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.

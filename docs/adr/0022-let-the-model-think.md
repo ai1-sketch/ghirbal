@@ -1,7 +1,9 @@
 # 0022 — Let the model think: deliberation, three inputs, and human-authored criteria
 
-- Status: **Proposed (rev. 3 — post red-team + founder's rulings)** — the four open questions are
-  settled (§7–§11); three of them by measurement, one of which **reversed** rev.2. No code written yet.
+- Status: **Accepted — SHIPPED (2026-07-16).** All six stages (S0–S5) implemented, gated, and
+  live-verified on the real model; the founder's exact failing case is now a passing golden
+  regression test. rev. 3's rulings (§7–§11) stand. History below is kept as the record of how it
+  was reasoned and measured — including the claims the red-team and re-measurement corrected.
 - Date: 2026-07-16
 - Supersedes parts of: ADR‑0014 (single grammar-constrained call), ADR‑0015 (typed-lines rubric)
 
@@ -257,8 +259,18 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   **Live-verified on the founder's JD:** the shipped `extract.v1.txt` drafted **10 must + 6 nice** in
   21.6 s — every heading/title/duty dropped, "a plus" → nice, "ML and NLP" split into two, and the
   soft skills correctly placed as nice-to-have. The 42-line garbage is now 16 clean, editable criteria.
-- **S5** — golden acceptance: **the founder's exact JD + the gas-manager CV**, asserting 0/8 must-haves
-  and a review verdict — **through the box the user actually used**, plus the new path.
+- **S5** — **DONE (2026-07-16).** The founder's exact case is now a golden regression test
+  (`tests/golden/`, fixtures `ai_developer_jd.txt` + `gas_plant_manager_cv.txt`): JD as context +
+  human-authored must/nice criteria + the gas-manager CV, asserting **no technical must-have is a
+  positive verdict**, `must_have_gap`, and review — the case that started this ADR now guards it.
+  **The golden run caught a regression the per-stage live checks missed** (this is what an acceptance
+  gate is for): S2's reasoning pass had no stop signal, so the small model reasoned correctly and then
+  echoed the whole template until it hit the token ceiling → `TRUNCATED` → S0 (rightly) discarded it →
+  a clear "senior Python developer" came back `unassessable`. i.e. the fix had introduced **false
+  negatives**. Fixed with a measured stop sequence: the reasoning request now sends `stop=["<<<"]`, so
+  the model stops the instant it starts a fence after its notes (`stop_type="word"`, verified live →
+  COMPLETE, not truncated). The synthetic golden set went **40% → 80% decision accuracy, 80% → 0%
+  unassessable-rate**, and the founder case passes. `InferenceRequest` gained a `stop` field.
 
 ## Consequences / accepted trade-offs
 

@@ -178,8 +178,16 @@ class _Outcome:
     laundered_reasoning: bool
 
 
+# The think prompt ends at "<<<NOTES>>>", so the model generates INTO the notes region. Stop it the
+# instant it tries to write a fence marker: a small model does not emit EOS after its notes — it
+# echoes the whole template and hits the token ceiling, reporting TRUNCATED even after reasoning
+# correctly. Measured: without this a clear "senior Python developer" came back unassessable (S0
+# rightly discards a truncated reasoning pass); with it the model stops at ~15 tokens, clean.
+_THINK_STOP = ("<<<",)
+
+
 def _think(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend) -> InferenceResult:
-    """Pass 1: no grammar, nothing to satisfy — just the question and room to answer it."""
+    """Pass 1: no grammar, nothing to satisfy — the question, room to answer, and a stop fence."""
     return backend.infer(
         InferenceRequest(
             prompt=build_think_prompt(rubric, blocks),
@@ -187,6 +195,7 @@ def _think(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
             max_tokens=_THINK_TOKENS_FLOOR
             + _THINK_TOKENS_PER_REQUIREMENT * len(rubric.requirements),
             seed=0,
+            stop=_THINK_STOP,
         )
     )
 

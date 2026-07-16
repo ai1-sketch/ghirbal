@@ -23,10 +23,16 @@ _DEFAULT_TIMEOUT_SECONDS = 120.0
 _HTTP_OK = 200
 
 # llama-server's own words for why it stopped, VERIFIED against b10015 (not guessed): a natural stop
-# reports stop_type="eos"; hitting the token ceiling reports stop_type="limit" with the text cut
-# mid-sentence. `truncated` is a DIFFERENT fact — the PROMPT did not fit, so the model never saw all
-# its input — which is equally unusable, so both map to TRUNCATED.
-_STOP_TYPES: dict[str, StopReason] = {"eos": StopReason.COMPLETE, "limit": StopReason.TRUNCATED}
+# reports stop_type="eos"; hitting a caller-supplied stop string reports stop_type="word" (a CLEAN
+# end — generation stopped exactly where we asked, e.g. the notes fence); hitting the token ceiling
+# reports stop_type="limit" with the text cut mid-sentence. `truncated` is a DIFFERENT fact — the
+# PROMPT did not fit, so the model never saw all its input — which is equally unusable, so both map
+# to TRUNCATED.
+_STOP_TYPES: dict[str, StopReason] = {
+    "eos": StopReason.COMPLETE,
+    "word": StopReason.COMPLETE,
+    "limit": StopReason.TRUNCATED,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +66,8 @@ class LlamaCppBackend:
         }
         if request.grammar is not None:
             payload["grammar"] = request.grammar
+        if request.stop:
+            payload["stop"] = list(request.stop)
         data = self._post_completion(payload)
         return InferenceResult(
             text=_content(data),

@@ -8,18 +8,23 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from pathlib import Path
 
 import pytest
 
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
-from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
+from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
 from ghirbal.application.use_cases.score_cv import score_cv
 from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.rubric_assembly import assemble_rubric
+from ghirbal.domain.value_objects import RequirementCategory
 
 from .metrics import report, score
 
 pytestmark = pytest.mark.golden
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_POSITIVE = {"supported", "partial", "contradicted"}  # verdicts that assert the CV shows something
 
 # Gates (tune with the real Gulf set). Decision accuracy = supported-vs-not, the recruiter-relevant
 # call; a not-supported gap the model calls `unassessable` still counts as the right decision.
@@ -93,3 +98,51 @@ def test_golden_set_quality() -> None:
     print("\n" + report(metrics))  # noqa: T201 — the eval report is the point of running it
     assert metrics.decision_accuracy >= _MIN_DECISION_ACCURACY, report(metrics)
     assert metrics.unassessable_rate <= _MAX_UNASSESSABLE_RATE, report(metrics)
+
+
+def test_founder_acceptance_case() -> None:
+    """The exact case that started ADR-0022 becomes the guard against its return (S5).
+
+    The founder pasted an "AI Developer" job description as the criteria and uploaded a gas-plant
+    manager's CV; the tool marked "AI Developer" **supported** (evidence: the candidate's name),
+    reported **39.5 %**, and did NOT flag review. Here the JD is CONTEXT, the criteria are
+    human-authored (a must-have box + a nice-to-have box), and the whole ADR-0022 pipeline runs.
+
+    The guards, scorecard-level and independent of the aggregate metrics above:
+      1. NO technical must-have may be a positive verdict — a gas-plant manager cannot support an
+         AI-developer requirement, so any positive claim is the original false positive resurrected.
+      2. The candidate must land in must-have-gap review (INV-4/5) — never a silent, sure score.
+      3. The soft-skill that inflated him to 39.5 % is a nice-to-have: it may match, but it cannot
+         rescue him past the mandatory bar.
+    """
+    backend = _backend()
+    jd = (_FIXTURES / "ai_developer_jd.txt").read_text(encoding="utf-8")
+    cv = (_FIXTURES / "gas_plant_manager_cv.txt").read_text(encoding="utf-8")
+    must = (
+        "إتقان لغة Python\n"
+        "خبرة عملية في تطوير تطبيقات الذكاء الاصطناعي\n"
+        "خبرة في أطر عمل الذكاء الاصطناعي مثل LangChain"
+    )
+    nice = "مهارات تواصل وعمل جماعي ممتازة"  # the overlap that "saved" him to 39.5% — must not gate
+    rubric = dataclasses.replace(
+        assemble_rubric(must_have_drafts(must) + nice_to_have_drafts(nice), jd), approved=True
+    )
+    card = score_cv("founder-acceptance", segment_blocks(cv), rubric, backend)
+
+    must_ids = {r.id for r in rubric.requirements if r.category is RequirementCategory.MUST_HAVE}
+    by_id = {s.requirement_id: s for s in card.scored}
+    for rid in must_ids:
+        verdict = by_id[rid].verdict.value
+        assert verdict not in _POSITIVE, (
+            f"false positive resurrected: must-have {rid} = {verdict} — a gas-plant manager "
+            f"cannot support an AI-developer requirement (the exact ADR-0022 bug)"
+        )
+    for scored in card.scored:  # a positive verdict still cites a real block (INV-3), never a name
+        if scored.verdict.value in _POSITIVE:
+            assert scored.evidence_quotes, f"{scored.requirement_id}: positive verdict, no evidence"
+
+    assert card.coverage.must_have_gap is True, "the gas manager must be flagged, not passed"
+    assert card.needs_review is True, "never a silent, confident score (INV-4)"
+    assert card.coverage.percent is None or card.coverage.percent < 50, (
+        f"a nice-to-have overlap must not rescue him past the bar (got {card.coverage.percent})"
+    )
