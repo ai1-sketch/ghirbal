@@ -24,13 +24,23 @@ def _blocks(n: int) -> tuple[Block, ...]:
     return tuple(Block(BlockId(f"B{i}"), f"block {i} text") for i in range(1, n + 1))
 
 
+def _req(rid: str) -> str:
+    head = r'"{\"requirement_id\":\"' + rid + r'\",\"verdict\":"'
+    mid = r'",\"support_block_ids\":"'
+    return f'{head} citing-verdict {mid} blocks "}}" | {head} non-citing-verdict {mid} "[]" "}}"'
+
+
+# The verdict DECIDES which anchor shape may follow it (ADR-0022 S1): a citing verdict reaches
+# `blocks` (non-empty), a non-citing one is welded to a literal "[]". "No evidence" with 84 quotes
+# attached is now underivable, not merely discouraged in the prompt.
 EXPECTED_2x3 = "\n".join(
     [
         r'root ::= "{\"requirements\":[" req-0 "," req-1 "]}"',
-        r'req-0 ::= "{\"requirement_id\":\"R1\",\"verdict\":" verdict ",\"support_block_ids\":" blocks "}"',  # noqa: E501
-        r'req-1 ::= "{\"requirement_id\":\"R2\",\"verdict\":" verdict ",\"support_block_ids\":" blocks "}"',  # noqa: E501
-        r'verdict ::= "\"supported\"" | "\"partial\"" | "\"unsupported\"" | "\"contradicted\"" | "\"unassessable\""',  # noqa: E501
-        r'blocks ::= "[]" | "[" block-id ( "," block-id ){0,2} "]"',
+        f"req-0 ::= {_req('R1')}",
+        f"req-1 ::= {_req('R2')}",
+        r'non-citing-verdict ::= "\"unassessable\"" | "\"unsupported\""',
+        r'citing-verdict ::= "\"contradicted\"" | "\"partial\"" | "\"supported\""',
+        r'blocks ::= "[" block-id ( "," block-id ){0,2} "]"',
         r'block-id ::= "\"B1\"" | "\"B2\"" | "\"B3\""',
     ]
 )
@@ -65,17 +75,21 @@ def test_empty_rubric_degrades_to_empty_array() -> None:
     assert grammar == r'root ::= "{\"requirements\":[]}"'
 
 
-def test_no_blocks_forces_empty_anchor_list() -> None:
+def test_no_blocks_leaves_only_the_non_citing_branch() -> None:
+    # With nothing to cite, a citing verdict would reference an undefined `blocks` rule — so the
+    # branch must not exist at all. An empty CV can reach review; it can never be "supported".
     grammar = build_grammar(_rubric("R1"), _blocks(0))
-    assert 'blocks ::= "[]"' in grammar
+    assert '",\\"support_block_ids\\":" "[]"' in grammar  # the literal, inline
+    assert "blocks ::=" not in grammar
     assert "block-id ::=" not in grammar  # empty alternation would be invalid GBNF
+    assert not any(ln.startswith("citing-verdict ::=") for ln in grammar.splitlines())
 
 
 def test_anchor_list_is_bounded_to_block_count() -> None:
     # Bounded repetition ({0,M-1}) so a repeat can't run unbounded -> worst_case stays exact.
     assert "{0,4}" in build_grammar(_rubric("R1"), _blocks(5))
     single = build_grammar(_rubric("R1"), _blocks(1))
-    assert 'blocks ::= "[]" | "[" block-id "]"' in single  # no degenerate {0,0}
+    assert 'blocks ::= "[" block-id "]"' in single  # non-empty; no degenerate {0,0}
 
 
 def test_grammar_is_deterministic() -> None:

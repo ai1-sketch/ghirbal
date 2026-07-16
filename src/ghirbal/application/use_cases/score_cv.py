@@ -33,7 +33,13 @@ from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, RequirementResult, Verdict, compute_coverage
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementResult,
+    Verdict,
+    compute_coverage,
+    requires_evidence,
+)
 
 SCHEMA_VERSION = "2"  # bumped: provenance now carries model_trust (INV-6 comparability)
 PROMPT_VERSION = "2"  # grammar-constrained evidence-first prompt (ADR-0014)
@@ -88,8 +94,8 @@ def _resolve(
 ) -> tuple[Verdict, tuple[BlockId, ...], tuple[str, ...]]:
     """Validate evidence anchors and resolve them to their block TEXT (INV-3).
 
-    A positive verdict needs a real anchor; the anchored text is carried so the
-    scorecard can show the applicant's actual claim, not an opaque id.
+    A claiming verdict needs a real anchor; the anchored text is carried so the scorecard can show
+    the applicant's actual claim, not an opaque id.
     """
     if judgment is None:
         return Verdict.UNASSESSABLE, (), ()
@@ -97,8 +103,14 @@ def _resolve(
     # render the same quote to the reviewer twice (core review, LOW). Coverage is verdict-based, so
     # this is presentation-only.
     valid = tuple(dict.fromkeys(b for b in judgment.support_block_ids if b in blocks_by_id))
-    if judgment.verdict in (Verdict.SUPPORTED, Verdict.PARTIAL) and not valid:
+    # The SAME domain rule the grammar enforces at generation time (requires_evidence), applied
+    # here at validation time — so a backend without a grammar, or a tampered payload, cannot
+    # smuggle in a claim with nothing behind it. An unanchored claim is a question, not a claim.
+    if requires_evidence(judgment.verdict) and not valid:
         return Verdict.UNASSESSABLE, (), ()
+    # Symmetrically: a verdict that says the CV shows nothing carries no quotes, whatever it sent.
+    if not requires_evidence(judgment.verdict):
+        return judgment.verdict, (), ()
     quotes = tuple(blocks_by_id[b] for b in valid)
     return judgment.verdict, valid, quotes
 

@@ -34,6 +34,24 @@ class Verdict(Enum):
     UNASSESSABLE = "unassessable"
 
 
+# A verdict that CLAIMS the CV shows something must point at WHERE; one that says the CV shows
+# nothing must point at nothing. "No evidence" plus 84 quotes is not a judgment, it is a
+# contradiction — and the model did exactly that once nothing enforced it (ADR-0022). This is a rule
+# about what a verdict MEANS, so it lives beside the enum, not in the grammar that renders it. It
+# constrains the SHAPE of an answer, never the judgment: all five verdicts stay freely available.
+CITING_VERDICTS: frozenset[Verdict] = frozenset(
+    {Verdict.SUPPORTED, Verdict.PARTIAL, Verdict.CONTRADICTED}
+)
+# Derived, never re-typed: the two sets are total and disjoint BY CONSTRUCTION, so a verdict added
+# to the enum tomorrow can never silently become unrepresentable — it lands here and cites nothing.
+NON_CITING_VERDICTS: frozenset[Verdict] = frozenset(Verdict) - CITING_VERDICTS
+
+
+def requires_evidence(verdict: Verdict) -> bool:
+    """Whether this verdict must be anchored to at least one block (INV-3)."""
+    return verdict in CITING_VERDICTS
+
+
 class RequirementCategory(Enum):
     MUST_HAVE = "must_have"
     NICE_TO_HAVE = "nice_to_have"

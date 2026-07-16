@@ -213,7 +213,16 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   **The core is NOT given the context size** — a deliberate divergence from the red-team's fix: the
   window is a *runtime* fact (R‑ARCH‑12), the server already enforces it, and detecting the cut is
   strictly simpler and more honest than predicting it. Erring small is now safe by construction.
-- **S1** — grammar coupling (+ `worst_case_output` fix). Kills the 84-block dump; 5× faster extraction.
+- **S1** — **DONE (2026-07-16).** The rule moved to the DOMAIN (`CITING_VERDICTS` /
+  `NON_CITING_VERDICTS` beside `Verdict`, with `NON_CITING` *derived* so the partition is total and
+  disjoint by construction — a verdict added tomorrow can never silently vanish from the grammar).
+  Its three consumers now read that one definition: the grammar (`citing-verdict` → non-empty
+  `blocks` | `non-citing-verdict` → literal `[]`), `worst_case_output` (max over LEGAL shapes), and
+  `_resolve` (same rule at validation, so a backend with no grammar can't smuggle a claim past it).
+  An empty CV drops the citing branch entirely — it can reach review, never "supported".
+  Live-verified: llama.cpp accepts the grammar and no negative verdict carries a quote.
+  **Honest scope: S1 fixes the SHAPE, not the judgment** — the same live run still returned
+  `Python → supported` anchored to a chemistry degree. That is S2's job, and this is the proof.
 - **S2** — two-phase deliberation (+ notes sanitised/fenced). The decisive quality fix.
 - **S3** — three inputs: JD context + مُفضَّل box + **migration v3** (jd_context, injection_suspected).
 - **S4** — the "اقترح معايير" assist.
