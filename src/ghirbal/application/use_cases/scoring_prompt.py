@@ -1,10 +1,15 @@
-"""Assemble the scoring prompt from the versioned asset + this request's data.
+"""Assemble the two scoring prompts from the versioned asset + this request's data.
 
 The prompt only *steers* the model (the grammar enforces the shape). Untrusted CV and
 requirement text is stripped of hiding places and fenced between markers, and injected by
 splitting the trusted template — never by scanning the data — so injected text cannot forge
 a fence or smuggle a placeholder (INV-7). The asset is a versioned resource so the guard can
 prove it asks for no number (INV-2); ``PROMPT_VERSION`` stamps provenance (INV-6).
+
+Scoring is two passes over ONE template (ADR-0022): the model first thinks aloud into the NOTES
+region, then answers under the grammar with its own notes in front of it. Splitting the template at
+``{{NOTES}}`` makes the answer prompt begin with EXACTLY the think prompt — prefix-compatibility is
+therefore structural (the KV prefix is reused, and the passes cannot drift apart), not a comment.
 """
 
 from __future__ import annotations
@@ -16,9 +21,10 @@ from ghirbal.domain.rubric import Rubric
 
 _REQ_PLACEHOLDER = "{{REQUIREMENTS}}"
 _CV_PLACEHOLDER = "{{CV_BLOCKS}}"
+_NOTES_PLACEHOLDER = "{{NOTES}}"
 
 # Loaded once at import from the packaged asset (a fixed constant, not external I/O).
-_TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v1.txt").read_text("utf-8")
+_TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v2.txt").read_text("utf-8")
 
 
 def _sanitize(text: str) -> str:
@@ -31,9 +37,33 @@ def _sanitize(text: str) -> str:
     return FENCE_RUN.sub(lambda m: " ".join(m.group()), flat)
 
 
-def build_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
+def _around_notes(rubric: Rubric, blocks: tuple[Block, ...]) -> tuple[str, str]:
+    """This request's filled template, split into (head, tail) around the NOTES region."""
     req_lines = "\n".join(f"[{_sanitize(r.id)}] {_sanitize(r.text)}" for r in rubric.requirements)
     block_lines = "\n".join(f"[{b.id}] {_sanitize(b.text)}" for b in blocks)
     head, rest = _TEMPLATE.split(_REQ_PLACEHOLDER, 1)
-    mid, tail = rest.split(_CV_PLACEHOLDER, 1)
-    return head + req_lines + mid + block_lines + tail
+    mid, rest = rest.split(_CV_PLACEHOLDER, 1)
+    before_notes, tail = rest.split(_NOTES_PLACEHOLDER, 1)
+    return head + req_lines + mid + block_lines + before_notes, tail
+
+
+def build_think_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
+    """Pass 1: everything up to the open NOTES fence, so the model generates INTO that region.
+
+    It deliberately stops before the JSON instruction (which lives in the tail): asked for a verdict
+    it would blurt one, and being forced to blurt is what made a gas-plant manager an "AI Developer"
+    (ADR-0022). Here it has nothing to satisfy but the question.
+    """
+    head, _ = _around_notes(rubric, blocks)
+    return head
+
+
+def build_answer_prompt(rubric: Rubric, blocks: tuple[Block, ...], notes: str) -> str:
+    """Pass 2: the same head, the model's own notes as DATA, then the JSON instruction.
+
+    ``notes`` is the model's free text — the one place an instruction hidden in a CV could be
+    laundered out of the data region and into the model's own voice. It is sanitised like any other
+    untrusted text and stays inside the NOTES fence, which rule 4 of the asset covers explicitly.
+    """
+    head, tail = _around_notes(rubric, blocks)
+    return head + _sanitize(notes) + tail

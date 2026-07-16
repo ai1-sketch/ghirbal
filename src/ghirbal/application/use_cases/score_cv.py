@@ -28,8 +28,8 @@ from ghirbal.application.use_cases.scoring_grammar import (
     build_grammar,
     worst_case_output,
 )
-from ghirbal.application.use_cases.scoring_prompt import build_prompt
-from ghirbal.domain.cv import Block
+from ghirbal.application.use_cases.scoring_prompt import build_answer_prompt, build_think_prompt
+from ghirbal.domain.cv import Block, has_injection_markers
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
@@ -42,7 +42,14 @@ from ghirbal.domain.value_objects import (
 )
 
 SCHEMA_VERSION = "2"  # bumped: provenance now carries model_trust (INV-6 comparability)
-PROMPT_VERSION = "2"  # grammar-constrained evidence-first prompt (ADR-0014)
+PROMPT_VERSION = "3"  # think-then-answer, verdict-coupled evidence (ADR-0022)
+
+# Reasoning budget. Measured on the real model: ~26 tokens per requirement for a one-line-per-
+# requirement pass, so this is a ~2x margin. Sizing it wrong is safe in BOTH directions: too small
+# and the pass reports TRUNCATED and fails closed to review (S0); too large and the grammar-free
+# pass simply stops when it has said its piece.
+_THINK_TOKENS_FLOOR = 128
+_THINK_TOKENS_PER_REQUIREMENT = 48
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +171,63 @@ def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
     return judgments
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    judgments: dict[str, _Judgment]
+    result: InferenceResult  # whichever pass ran last — it carries the provenance (INV-6)
+    laundered_reasoning: bool
+
+
+def _think(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend) -> InferenceResult:
+    """Pass 1: no grammar, nothing to satisfy — just the question and room to answer it."""
+    return backend.infer(
+        InferenceRequest(
+            prompt=build_think_prompt(rubric, blocks),
+            grammar=None,
+            max_tokens=_THINK_TOKENS_FLOOR
+            + _THINK_TOKENS_PER_REQUIREMENT * len(rubric.requirements),
+            seed=0,
+        )
+    )
+
+
+def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend) -> _Outcome:
+    """Think, then answer — the whole model interaction, and the only place it happens.
+
+    Forcing the verdict to be the ~12th token the model ever emits is what produced confident
+    nonsense; given room to think first, the same model reasons correctly (ADR-0022). The grammar
+    still binds the ANSWER, so INV-2 (no number is derivable) and INV-3 (an anchor is a real block
+    id) are untouched — the reasoning text is never parsed for a value, never stored, never quoted,
+    and never logged (R-PII-1).
+    """
+    notes = _think(rubric, blocks, backend)
+    if notes.stop_reason is not StopReason.COMPLETE:
+        # A cut thought is not a cheap thought — it is an unknown one. Do NOT spend a second pass
+        # deriving a confident verdict from half an argument: that is exactly how a truncated
+        # reasoning pass would resurrect a silent, wrong score (S0 exists for this).
+        logger.warning(
+            "event=reasoning_incomplete rubric_version=%s stop_reason=%s requirement_count=%s",
+            rubric.version,
+            notes.stop_reason.value,
+            len(rubric.requirements),
+        )
+        return _Outcome({}, notes, laundered_reasoning=False)
+    # The model's own voice is the one channel that can carry an instruction OUT of the fenced data
+    # region. Sanitising + re-fencing it neutralises the text; flagging it means a CV that tried
+    # still reaches a human (INV-9). Detection here is best-effort — see ADR-0022 on what we do NOT
+    # detect — but the grammar bounds the worst case to a flipped verdict.
+    laundered = has_injection_markers(notes.text)
+    answer = backend.infer(
+        InferenceRequest(
+            prompt=build_answer_prompt(rubric, blocks, notes.text),
+            grammar=build_grammar(rubric, blocks),  # the hard constraint (INV-2/3/7)
+            max_tokens=_max_tokens(rubric, blocks),
+            seed=0,
+        )
+    )
+    return _Outcome(_judgments(answer, rubric), answer, laundered_reasoning=laundered)
+
+
 def score_cv(
     cv_id: str,
     blocks: tuple[Block, ...],
@@ -176,23 +240,18 @@ def score_cv(
         raise RubricNotApproved(rubric.version)
 
     blocks_by_id = {b.id: b.text for b in blocks}
-    request = InferenceRequest(
-        prompt=build_prompt(rubric, blocks),
-        grammar=build_grammar(rubric, blocks),  # the hard constraint (INV-2/3/7) — was inert before
-        max_tokens=_max_tokens(rubric, blocks),
-        seed=0,
-    )
-    result = backend.infer(request)
-    judgments = _judgments(result, rubric)
+    outcome = _judge(rubric, blocks, backend)
+    result = outcome.result
 
     scored: list[ScoredRequirement] = []
     coverage_inputs: list[RequirementResult] = []
     for req in rubric.requirements:
-        verdict, anchors, quotes = _resolve(judgments.get(req.id), blocks_by_id)
+        verdict, anchors, quotes = _resolve(outcome.judgments.get(req.id), blocks_by_id)
         scored.append(ScoredRequirement(req.id, verdict, anchors, quotes))
         coverage_inputs.append(RequirementResult(req.id, req.category, verdict, req.weight))
 
     coverage = compute_coverage(coverage_inputs)
+    injection_suspected = injection_suspected or outcome.laundered_reasoning
     needs_review = (
         injection_suspected  # a CV that attacked the prompt is never a silent strong fit (FIX-3)
         or coverage.percent is None

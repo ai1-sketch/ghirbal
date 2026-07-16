@@ -7,7 +7,7 @@ the request, so both the wiring (the once-inert grammar is now passed) and resol
 from __future__ import annotations
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import PROMPT_VERSION, score_cv
 from ghirbal.application.use_cases.scoring_grammar import worst_case_output
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
@@ -100,7 +100,7 @@ def test_conforming_output_resolves_to_the_intended_scorecard() -> None:
     assert by_id["R1"].evidence_block_ids == (BlockId("B1"), BlockId("B3"))
     assert by_id["R1"].evidence_quotes == ("senior developer since 2019", "led a team of five")
     assert by_id["R2"].verdict is Verdict.UNSUPPORTED
-    assert card.provenance.prompt_version == "2"
+    assert card.provenance.prompt_version == PROMPT_VERSION  # bumped to 3 by ADR-0022 (think first)
 
 
 def test_positive_without_anchor_downgrades_to_unassessable() -> None:

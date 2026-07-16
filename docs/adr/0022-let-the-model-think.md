@@ -223,7 +223,16 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   Live-verified: llama.cpp accepts the grammar and no negative verdict carries a quote.
   **Honest scope: S1 fixes the SHAPE, not the judgment** — the same live run still returned
   `Python → supported` anchored to a chemistry degree. That is S2's job, and this is the proof.
-- **S2** — two-phase deliberation (+ notes sanitised/fenced). The decisive quality fix.
+- **S2** — **DONE (2026-07-16).** `judge.v2.txt` carries a NOTES region; the template is split at
+  `{{NOTES}}`, so the answer prompt begins with EXACTLY the think prompt — prefix-compatibility is
+  structural, not a comment, and the passes cannot drift. The think prompt stops before the JSON
+  instruction (which lives in the tail), so the model is never asked for a verdict it must blurt.
+  Pass-1 notes are sanitised + re-fenced as DATA (rule 4 covers the NOTES region explicitly) and
+  `has_injection_markers` on them ORs into `injection_suspected`. A non-COMPLETE reasoning pass
+  yields nothing and skips pass 2 entirely — a cut thought is not a cheap thought (S0's floor).
+  **Live-verified, same CV/criteria as S1's run:** `Python → supported ← "ماجستير في الهندسة
+  الكيميائية"` became **`unsupported ← []`**; Git likewise; the gas manager now fails must-haves and
+  lands in review. 29.7 s for 3 criteria + 84 blocks. `PROMPT_VERSION` → 3.
 - **S3** — three inputs: JD context + مُفضَّل box + **migration v3** (jd_context, injection_suspected).
 - **S4** — the "اقترح معايير" assist.
 - **S5** — golden acceptance: **the founder's exact JD + the gas-manager CV**, asserting 0/8 must-haves
