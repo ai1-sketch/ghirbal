@@ -57,6 +57,7 @@ from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.application.use_cases.batch_runner import BatchJobRunner
 from ghirbal.application.use_cases.batch_score import AnalysisPorts, Band, BatchCv
+from ghirbal.application.use_cases.classify_criteria import criteria_look_like_document
 from ghirbal.application.use_cases.create_rubric import create_rubric
 from ghirbal.application.use_cases.suggest_requirements import suggest_requirements
 from ghirbal.domain.errors import (
@@ -121,13 +122,20 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
 
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
+        # Warn (never block, INV-8) if the human pasted a whole document into the criteria box. The
+        # model decides by TYPE, not length — a length rule can't (a long criterion is legit, a
+        # newline-pasted document is all-short-lines). Runs before assembly so the flag rides the
+        # confirm screen the human reviews.
+        looks_like_document = criteria_look_like_document(
+            body.must_have_text, body.nice_to_have_text, deps.backend
+        )
         try:
             rubric = create_rubric(
                 body.must_have_text, store, body.nice_to_have_text, body.jd_context
             )
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        return rubric_to_out(rubric)
+        return rubric_to_out(rubric, looks_like_document)
 
     @api.post("/rubric/suggest")
     def suggest_route(body: SuggestRequirementsRequest) -> SuggestedCriteriaOut:

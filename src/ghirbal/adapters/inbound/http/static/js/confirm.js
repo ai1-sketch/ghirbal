@@ -7,7 +7,6 @@ import { confirmEl, cvsEl, jdEl, mustsEl, nicesEl, resultEl } from "./dom.js";
 import { setRubric } from "./state.js";
 import { approveAndAnalyze } from "./batch.js";
 import { batchCapMessage, overBatchCap } from "./upload.js";
-import { looksLikeJdPaste } from "./criteria.js";
 import { CATEGORY_GROUPS } from "./vocab.js";
 
 export async function prepare() {
@@ -22,12 +21,14 @@ export async function prepare() {
     confirmEl.innerHTML = "<p class='review'>" + batchCapMessage(nCvs, max) + "</p>";
     return;
   }
+  // The server classifies the criteria (a model call) — show a working state during the short wait.
+  confirmEl.hidden = false;
+  confirmEl.innerHTML = "<p class='muted'>...جاري تحضير المعايير</p>";
   const resp = await postJson("/rubric", {
     must_have_text: mustsEl.value,
     nice_to_have_text: nicesEl.value,
     jd_context: jdEl.value,
   });
-  confirmEl.hidden = false;
   if (resp.status === 422) {
     confirmEl.innerHTML =
       "<p class='review'>أضِف متطلبًا واحدًا على الأقل (إلزاميًا أو مفضّلًا).</p>";
@@ -45,14 +46,15 @@ function renderConfirm(rubric) {
   confirmEl.innerHTML = "";
   setRubric(rubric.requirements); // labels for the evidence panel (S3)
 
-  // Non-blocking nudge (never a rule): if the must-have box looks like a pasted JD and the JD box is
-  // empty, the human probably meant to paste it there and write criteria themselves (ADR-0022).
-  if (looksLikeJdPaste(mustsEl.value) && !jdEl.value.trim()) {
-    const hint = document.createElement("p");
-    hint.className = "review";
-    hint.textContent =
-      "يبدو أنّ ما كتبته في خانة المتطلبات وصفٌ وظيفي. ضَعه في خانة «الوصف الوظيفي» أعلاه، واكتب المعايير بنفسك — القرار لك.";
-    confirmEl.appendChild(hint);
+  // Non-blocking warning (never a rule, never a block — INV-8): the model judged the criteria box to
+  // hold a whole DOCUMENT (a CV/JD), not criteria. It decides by TYPE, not length, so it catches a
+  // long single criterion (fine) vs a newline-pasted document (wrong) that a length rule can't.
+  if (rubric.criteria_look_like_document) {
+    const warn = document.createElement("p");
+    warn.className = "review";
+    warn.textContent =
+      "ما في خانة المعايير يبدو مستندًا كاملًا (سيرة ذاتية أو وصف وظيفي)، لا قائمة معايير. راجِعه — ضع الوصف في خانته، والسِيَر في خانة الملفات، واكتب المعايير سطرًا سطرًا. القرار لك.";
+    confirmEl.appendChild(warn);
   }
 
   const head = document.createElement("p");

@@ -80,6 +80,21 @@ def test_approve_unknown_version_is_404() -> None:
     assert _client().post("/rubric/deadbeef/approve").status_code == 404
 
 
+def test_prepare_warns_when_the_criteria_are_a_pasted_document() -> None:
+    # Wrong-box: a CV pasted into the criteria box. The model classifies it a document (by type, not
+    # length); the confirm screen warns. The rubric is still assembled (INV-8 — the human decides).
+    backend = FakeInferenceBackend(canned_text="النص سيرة شخص.\nمستند_كامل")
+    resp = _client(backend).post("/rubric", json={"must_have_text": "الاسم: خالد. خبرتي..."})
+    assert resp.status_code == 200
+    assert resp.json()["criteria_look_like_document"] is True
+
+
+def test_prepare_does_not_warn_on_a_normal_criteria_list() -> None:
+    backend = FakeInferenceBackend(canned_text="قائمة معايير.\nمعايير_فرز")
+    resp = _client(backend).post("/rubric", json={"must_have_text": "خبرة في Python\nقيادة فريق"})
+    assert resp.json()["criteria_look_like_document"] is False
+
+
 def test_suggest_drafts_criteria_and_stores_nothing() -> None:
     backend = FakeInferenceBackend(canned_text="MUST: إتقان Python\nNICE: معرفة Docker")
     client = _client(backend)

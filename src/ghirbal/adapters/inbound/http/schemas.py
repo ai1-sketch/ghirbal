@@ -94,9 +94,12 @@ class RubricOut(BaseModel):
     version: str
     approved: bool
     requirements: list[RequirementOut]
+    # The model judged the pasted criteria a whole document (a CV/JD), not a list — a wrong-box
+    # mistake the confirm screen warns about (ADR-0022). A warning only; nothing is blocked.
+    criteria_look_like_document: bool = False
 
 
-def rubric_to_out(rubric: Rubric) -> RubricOut:
+def rubric_to_out(rubric: Rubric, criteria_look_like_document: bool = False) -> RubricOut:
     return RubricOut(
         version=rubric.version,
         approved=rubric.approved,
@@ -104,6 +107,7 @@ def rubric_to_out(rubric: Rubric) -> RubricOut:
             RequirementOut(id=r.id, text=r.text, category=r.category, source=r.source)
             for r in rubric.requirements
         ],
+        criteria_look_like_document=criteria_look_like_document,
     )
 
 
