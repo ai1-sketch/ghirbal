@@ -53,7 +53,9 @@ class Settings(BaseSettings):
     model_port: int = 18080  # loopback port for the managed llama-server (distinct from `port`)
     gpu_policy: str = "auto"  # auto | cpu | gpu — CPU-first, auto-offload to a GPU (R-RUN-2)
     gpu_device: str = ""  # optional device-name substring to force (e.g. "RTX") when auto mispicks
-    model_context_size: int = 8192
+    # 32768: measured to hold the JD context + 84 CV blocks + the reasoning pass with room to spare,
+    # at +170 MB of KV cache over 8192 — a rounding error on a recruiter's laptop (ADR-0022 §9).
+    model_context_size: int = 32768
 
     @field_validator("host")
     @classmethod

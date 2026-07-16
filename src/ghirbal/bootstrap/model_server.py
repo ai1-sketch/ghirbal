@@ -202,6 +202,10 @@ class LlamaServerSupervisor:
             str(plan.n_gpu_layers),
             "-c",
             str(self._context_size),
+            # One slot: Ghirbal is a single-user local app scoring CVs one at a time, so parallel
+            # slots only split the KV cache and add reused-vs-fresh-prefix variance (ADR-0022).
+            "--parallel",
+            "1",
         ]
         if plan.main_gpu is not None:
             cmd += ["--main-gpu", str(plan.main_gpu), "-sm", "none"]
