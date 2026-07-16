@@ -138,11 +138,17 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
         try:
             draft = suggest_requirements(body.jd_text, deps.backend)
         except GhirbalError:
-            return SuggestedCriteriaOut(must_have_text="", nice_to_have_text="", truncated=True)
+            return SuggestedCriteriaOut(
+                must_have_text="",
+                nice_to_have_text="",
+                truncated=True,
+                not_a_job_description=False,
+            )
         return SuggestedCriteriaOut(
             must_have_text=draft.must_have_text,
             nice_to_have_text=draft.nice_to_have_text,
             truncated=draft.truncated,
+            not_a_job_description=draft.not_a_job_description,
         )
 
     @api.post("/rubric/{version}/approve")

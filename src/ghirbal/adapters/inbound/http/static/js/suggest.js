@@ -30,6 +30,11 @@ export async function suggestCriteria() {
       return;
     }
     const data = await resp.json();
+    // Wrong-box guard: the model judged this a CV/other, not a JD. Don't fabricate criteria from it.
+    if (data.not_a_job_description) {
+      note("هذا لا يبدو وصفًا وظيفيًّا (قد يكون سيرة ذاتية). ضَعه في مكانه الصحيح — الوصف هنا، والسِيَر في خانة الملفات.");
+      return;
+    }
     mustsEl.value = data.must_have_text;
     nicesEl.value = data.nice_to_have_text;
     if (!data.must_have_text && !data.nice_to_have_text) {

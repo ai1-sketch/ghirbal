@@ -80,6 +80,7 @@ class SuggestedCriteriaOut(BaseModel):
     must_have_text: str
     nice_to_have_text: str
     truncated: bool
+    not_a_job_description: bool  # the text looks like a CV/other, not a JD — wrong box (ADR-0022)
 
 
 class RequirementOut(BaseModel):

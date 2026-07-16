@@ -94,6 +94,17 @@ def test_suggest_drafts_criteria_and_stores_nothing() -> None:
     assert "version" not in data
 
 
+def test_suggest_refuses_a_cv_in_the_jd_box() -> None:
+    # Wrong-box guard (ADR-0022): the classify pass ends with the CV marker, the endpoint surfaces
+    # it, and no criteria are fabricated from the pasted CV.
+    backend = FakeInferenceBackend(canned_text="يخصّ شخصًا يصف نفسه.\nسيرة_ذاتية")
+    resp = _client(backend).post("/rubric/suggest", json={"jd_text": "الاسم: أحمد. خبرتي: ..."})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["not_a_job_description"] is True
+    assert data["must_have_text"] == "" and data["nice_to_have_text"] == ""
+
+
 def test_suggest_requires_a_non_empty_jd() -> None:
     assert _client().post("/rubric/suggest", json={"jd_text": ""}).status_code == 422
 

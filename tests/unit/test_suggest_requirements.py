@@ -48,6 +48,24 @@ def test_marker_is_case_insensitive() -> None:
     assert draft.nice_to_have_text == "Docker"
 
 
+def test_a_cv_in_the_jd_box_is_refused_not_fabricated_into_criteria() -> None:
+    # The founder's wrong-box case. The SEPARATE classify pass reasons then ends with the CV marker;
+    # we surface that instead of inventing criteria from one candidate's résumé — and never run the
+    # extraction pass at all (the _Backend here would happily "extract" if we did).
+    draft = suggest_requirements(
+        "خالد الشمري، مهندس، خبرة 7 سنوات.", _Backend("يخصّ شخصًا.\nسيرة_ذاتية")
+    )
+    assert draft.not_a_job_description is True
+    assert draft.must_have_text == "" and draft.nice_to_have_text == ""
+
+
+def test_the_underscore_marker_only_fires_on_the_verdict_not_the_reasoning() -> None:
+    # The reasoning prose says "سيرة ذاتية" (space) while weighing the options, but the verdict is
+    # وصف_وظيفي — so we must proceed, not refuse. The underscore form disambiguates.
+    draft = suggest_requirements("jd", _Backend("قد يبدو سيرة ذاتية لكنه يعلن دورًا.\nوصف_وظيفي"))
+    assert draft.not_a_job_description is False
+
+
 def test_a_cut_draft_is_flagged_truncated() -> None:
     draft = suggest_requirements("jd", _Backend("MUST: Python", StopReason.TRUNCATED))
     assert draft.truncated is True  # the UI tells the human the list may be partial
