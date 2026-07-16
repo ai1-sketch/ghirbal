@@ -66,6 +66,9 @@ class AnalyzeRequest(_CvInput):
 
 class CreateRubricRequest(BaseModel):
     must_have_text: str = Field(max_length=MAX_CONTENT_CHARS)
+    # The human writes both boxes; the JD is judging context, not a source of requirements (0022).
+    nice_to_have_text: str = Field(default="", max_length=MAX_CONTENT_CHARS)
+    jd_context: str = Field(default="", max_length=MAX_CONTENT_CHARS)
 
 
 class RequirementOut(BaseModel):

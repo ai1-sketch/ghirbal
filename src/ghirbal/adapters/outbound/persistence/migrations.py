@@ -36,6 +36,16 @@ _MIGRATIONS: tuple[str, ...] = (
         payload_json TEXT    NOT NULL
     );
     """,
+    # v3 — the job description a rubric was written against, carried as judging CONTEXT, plus
+    # whether that JD itself tried to instruct the model (ADR-0022). Columns rather than a payload
+    # reshape: the reader needs no shape-dispatch, and an existing row simply defaults to "no JD",
+    # which is exactly what it was scored with. `jd_context` is part of the version hash, so a
+    # rubric that failed to persist it would no longer hash to its own version and be rejected on
+    # read — the column and the hash cannot drift apart in silence (INV-6).
+    """
+    ALTER TABLE rubrics ADD COLUMN jd_context TEXT NOT NULL DEFAULT '';
+    ALTER TABLE rubrics ADD COLUMN injection_suspected INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)

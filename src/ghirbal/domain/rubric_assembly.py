@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
+from ghirbal.domain.cv import has_injection_markers
 from ghirbal.domain.errors import EmptyRubric
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
@@ -29,17 +30,28 @@ def _order_key(draft: RequirementDraft) -> int:
     return 0 if draft.category is RequirementCategory.MUST_HAVE else 1
 
 
-def _version(requirements: tuple[Requirement, ...]) -> str:
-    # Content hash over every field incl. source, so two rubrics compare equal only when identical
-    # in what a human approved (INV-6). The \x1f separator can't occur in sanitized text.
+def rubric_version(requirements: tuple[Requirement, ...], jd_context: str = "") -> str:
+    """The version of a rubric IS the hash of its content — the one definition of that (INV-6).
+
+    Public because the read path recomputes it: a stored rubric whose content no longer hashes to
+    its stored version is corrupt, whether because a field was hashed but never persisted or because
+    the row was edited after a human approved it (INV-8).
+
+    Hashes every field incl. source, so two rubrics compare equal only when identical in what a
+    human approved. The \\x1f/\\x1e separators cannot occur in sanitized text. An ABSENT JD
+    contributes nothing, so a rubric with no JD hashes exactly as it did before ADR-0022 — the
+    field is additive, not a silent invalidation of every rubric already approved.
+    """
     canonical = "\n".join(
         f"{r.id}\x1f{r.text}\x1f{r.category.value}\x1f{r.weight}\x1f{r.source.value}"
         for r in requirements
     )
+    if jd_context:
+        canonical += "\x1e" + jd_context
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def assemble_rubric(drafts: tuple[RequirementDraft, ...]) -> Rubric:
+def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") -> Rubric:
     """Fold drafts into one unapproved Rubric: must-have first, ids R1..Rn, hashed version."""
     if not drafts:
         raise EmptyRubric("no requirements from any source")
@@ -48,4 +60,10 @@ def assemble_rubric(drafts: tuple[RequirementDraft, ...]) -> Rubric:
         Requirement(f"R{i}", d.text, d.category, source=d.source)
         for i, d in enumerate(ordered, start=1)
     )
-    return Rubric(requirements, version=_version(requirements), approved=False)
+    return Rubric(
+        requirements,
+        version=rubric_version(requirements, jd_context),
+        approved=False,
+        jd_context=jd_context,
+        injection_suspected=has_injection_markers(jd_context) if jd_context else False,
+    )

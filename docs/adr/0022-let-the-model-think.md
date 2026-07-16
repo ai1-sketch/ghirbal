@@ -233,7 +233,19 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   **Live-verified, same CV/criteria as S1's run:** `Python → supported ← "ماجستير في الهندسة
   الكيميائية"` became **`unsupported ← []`**; Git likewise; the gas manager now fails must-haves and
   lands in review. 29.7 s for 3 criteria + 84 blocks. `PROMPT_VERSION` → 3.
-- **S3** — three inputs: JD context + مُفضَّل box + **migration v3** (jd_context, injection_suspected).
+- **S3** — **DONE (2026-07-16).** Three inputs, human authors every criterion. `Rubric` gained
+  `jd_context` + `injection_suspected` (both part of the version hash); `must_have`/`nice_to_have`
+  boxes map to the existing `RequirementCategory` (so مُفضَّل counts toward the percentage but never
+  gates — `compute_coverage` already did this, the category was the missing half). Migration **v3**
+  adds the two columns; an existing v2 row upgrades to "no JD" (proven by a real frozen-v2 DB test).
+  **The red-team's HIGH is now unrepresentable:** `rubric_from_stored` recomputes the version from the
+  loaded content and rejects any mismatch — a field hashed but not persisted, or a row edited after
+  approval, both fail closed (this also hardens INV-8: approval is bound to exact content). The JD is
+  fenced + sanitised in its own `JOB_CONTEXT` region of the prompt (untrusted, INV-9); its injection
+  flag rides the rubric to every CV in the batch. UI: JD box + مُفضَّل box + a non-blocking hint when
+  the must-have box still looks like a pasted JD. **Live-verified end-to-end:** the founder's JD as
+  context + written criteria + the gas-manager CV → 0/2 must-haves, the "good communication" overlap
+  correctly demoted to a non-gating nice-to-have → `must_have_gap` → review.
 - **S4** — the "اقترح معايير" assist.
 - **S5** — golden acceptance: **the founder's exact JD + the gas-manager CV**, asserting 0/8 must-haves
   and a review verdict — **through the box the user actually used**, plus the new path.

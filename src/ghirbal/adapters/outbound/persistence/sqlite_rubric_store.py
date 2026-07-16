@@ -32,9 +32,16 @@ class SqliteRubricStore:
         payload = json.dumps(requirements_to_dict(rubric))
         with self._lock:
             self._conn.execute(
-                "INSERT OR IGNORE INTO rubrics (version, approved, created_at, payload_json) "
-                "VALUES (?, 0, ?, ?)",  # OR IGNORE: identical content keeps its prior approval
-                (rubric.version, created_at, payload),
+                "INSERT OR IGNORE INTO rubrics "
+                "(version, approved, created_at, payload_json, jd_context, injection_suspected) "
+                "VALUES (?, 0, ?, ?, ?, ?)",  # OR IGNORE: identical content keeps prior approval
+                (
+                    rubric.version,
+                    created_at,
+                    payload,
+                    rubric.jd_context,
+                    int(rubric.injection_suspected),
+                ),
             )
             self._conn.commit()
         return rubric.version
@@ -42,11 +49,13 @@ class SqliteRubricStore:
     def get(self, version: str) -> Rubric | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT approved, payload_json FROM rubrics WHERE version = ?", (version,)
+                "SELECT approved, payload_json, jd_context, injection_suspected "
+                "FROM rubrics WHERE version = ?",
+                (version,),
             ).fetchone()
         if row is None:
             return None
-        return rubric_from_stored(version, bool(row[0]), str(row[1]))
+        return rubric_from_stored(version, bool(row[0]), str(row[1]), str(row[2]), bool(row[3]))
 
     def approve(self, version: str) -> None:
         with self._lock:

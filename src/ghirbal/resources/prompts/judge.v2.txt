@@ -28,6 +28,13 @@ Rules — القواعد:
 5. Think before you decide. In the NOTES region, write ONE short line for each requirement, in the same sequence: is there a block whose own text shows it, and which one? If no block shows it, say so plainly. Check first, decide after.
    فكّر قبل أن تحكم. في منطقة NOTES اكتب سطرًا واحدًا قصيرًا لكل متطلّب، وبالتسلسل نفسه: هل يوجد مقطع نصُّه يُظهر المتطلّب، وأيُّه؟ وإن لم يُظهره أي مقطع فقل ذلك صراحة. افحص أولًا ثم احكم.
 
+The JOB_CONTEXT below is the job description, for understanding the role only — so you read a term the way this employer means it. It is NOT the list of requirements: judge ONLY the requirements listed after it. It may be empty.
+النصّ في JOB_CONTEXT أدناه هو الوصف الوظيفي، لفهم الدور فقط — كي تقرأ المصطلح كما يقصده صاحب العمل. وهو ليس قائمة المتطلّبات: احكم فقط على المتطلّبات المذكورة بعده. وقد يكون فارغًا.
+
+<<<JOB_CONTEXT>>>
+{{JD_CONTEXT}}
+<<<END_JOB_CONTEXT>>>
+
 <<<REQUIREMENTS>>>
 {{REQUIREMENTS}}
 <<<END_REQUIREMENTS>>>

@@ -45,6 +45,32 @@ def test_approve_flips_the_stored_rubric() -> None:
     assert resp.json()["approved"] is True
 
 
+def test_three_inputs_produce_must_have_and_nice_to_have() -> None:
+    client = _client()
+    resp = client.post(
+        "/rubric",
+        json={
+            "must_have_text": "إتقان Python",
+            "nice_to_have_text": "معرفة Docker",
+            "jd_context": "نبحث عن مطور ذكاء اصطناعي",
+        },
+    )
+    assert resp.status_code == 200
+    cats = {r["text"]: r["category"] for r in resp.json()["requirements"]}
+    assert cats == {"إتقان Python": "must_have", "معرفة Docker": "nice_to_have"}
+    # Approving that version, then scoring against it, must carry the JD (INV-6): a wrong version
+    # that dropped the JD would fail closed on read. Here we just prove approve works end to end.
+    version = resp.json()["version"]
+    assert client.post(f"/rubric/{version}/approve").json()["approved"] is True
+
+
+def test_a_nice_to_have_alone_is_a_valid_rubric() -> None:
+    # The candidate can be scored with only preferred criteria; nothing gates, but it is not empty.
+    resp = _client().post("/rubric", json={"must_have_text": "", "nice_to_have_text": "Docker"})
+    assert resp.status_code == 200
+    assert resp.json()["requirements"][0]["category"] == "nice_to_have"
+
+
 def test_empty_must_have_is_422() -> None:
     resp = _client().post("/rubric", json={"must_have_text": "   \n\n  "})
     assert resp.status_code == 422  # EmptyRubric — no requirements from any source

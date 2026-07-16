@@ -205,7 +205,9 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
         try:
-            rubric = create_rubric(body.must_have_text, store)
+            rubric = create_rubric(
+                body.must_have_text, store, body.nice_to_have_text, body.jd_context
+            )
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
         return rubric_to_out(rubric)

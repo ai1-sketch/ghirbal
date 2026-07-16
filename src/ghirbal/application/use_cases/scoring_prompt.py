@@ -19,6 +19,7 @@ from importlib.resources import files
 from ghirbal.domain.cv import FENCE_RUN, Block, strip_invisible
 from ghirbal.domain.rubric import Rubric
 
+_JD_PLACEHOLDER = "{{JD_CONTEXT}}"
 _REQ_PLACEHOLDER = "{{REQUIREMENTS}}"
 _CV_PLACEHOLDER = "{{CV_BLOCKS}}"
 _NOTES_PLACEHOLDER = "{{NOTES}}"
@@ -38,13 +39,21 @@ def _sanitize(text: str) -> str:
 
 
 def _around_notes(rubric: Rubric, blocks: tuple[Block, ...]) -> tuple[str, str]:
-    """This request's filled template, split into (head, tail) around the NOTES region."""
+    """This request's filled template, split into (head, tail) around the NOTES region.
+
+    The JD is untrusted like any CV (INV-9): it is sanitised and stays inside its own fence, so a JD
+    that tries to instruct the model is data, not a command. It sits in the head, so both passes see
+    the same context — and it is part of ``rubric.version``, so the version can't promise a JD the
+    prompt didn't use.
+    """
+    jd = _sanitize(rubric.jd_context)
     req_lines = "\n".join(f"[{_sanitize(r.id)}] {_sanitize(r.text)}" for r in rubric.requirements)
     block_lines = "\n".join(f"[{b.id}] {_sanitize(b.text)}" for b in blocks)
-    head, rest = _TEMPLATE.split(_REQ_PLACEHOLDER, 1)
+    head, rest = _TEMPLATE.split(_JD_PLACEHOLDER, 1)
+    after_jd, rest = rest.split(_REQ_PLACEHOLDER, 1)
     mid, rest = rest.split(_CV_PLACEHOLDER, 1)
     before_notes, tail = rest.split(_NOTES_PLACEHOLDER, 1)
-    return head + req_lines + mid + block_lines + before_notes, tail
+    return head + jd + after_jd + req_lines + mid + block_lines + before_notes, tail
 
 
 def build_think_prompt(rubric: Rubric, blocks: tuple[Block, ...]) -> str:

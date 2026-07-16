@@ -251,7 +251,12 @@ def score_cv(
         coverage_inputs.append(RequirementResult(req.id, req.category, verdict, req.weight))
 
     coverage = compute_coverage(coverage_inputs)
-    injection_suspected = injection_suspected or outcome.laundered_reasoning
+    # Three ways untrusted text can have tried to steer this judgment: the CV (caught at parse), the
+    # model's own reasoning (S2), and the JD itself — which reaches EVERY CV in the batch, so its
+    # flag rides with the rubric rather than being re-derived per CV (INV-9).
+    injection_suspected = (
+        injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
+    )
     needs_review = (
         injection_suspected  # a CV that attacked the prompt is never a silent strong fit (FIX-3)
         or coverage.percent is None

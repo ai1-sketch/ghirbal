@@ -22,11 +22,20 @@ def store(request: pytest.FixtureRequest, tmp_path: Path) -> RubricStore:
     return SqliteRubricStore(tmp_path / "ghirbal.db")
 
 
-def _rubric(*texts: str) -> Rubric:
+def _rubric(*texts: str, jd: str = "") -> Rubric:
     drafts = tuple(
         RequirementDraft(t, RequirementCategory.MUST_HAVE, RubricSource.TYPED) for t in texts
     )
-    return assemble_rubric(drafts)
+    return assemble_rubric(drafts, jd)
+
+
+def test_jd_context_round_trips_through_the_store(store: RubricStore) -> None:
+    # Both stores must carry the JD the version promises (ADR-0022): the SQLite guard recomputes the
+    # version on read, so a store that dropped it would fail closed rather than score without it.
+    rubric = _rubric("python", jd="نبحث عن مطور ذكاء اصطناعي يتقن Python")
+    fetched = store.get(store.save(rubric))
+    assert fetched is not None
+    assert fetched.jd_context == "نبحث عن مطور ذكاء اصطناعي يتقن Python"
 
 
 def test_save_returns_version_and_get_round_trips(store: RubricStore) -> None:

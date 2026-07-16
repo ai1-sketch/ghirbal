@@ -22,6 +22,14 @@ class Rubric:
     requirements: tuple[Requirement, ...]
     version: str
     approved: bool = False  # scoring refuses to run until a human approves (INV-8)
+    # The job description, carried as CONTEXT for judging (ADR-0022): it is NOT a source of
+    # requirements — the human writes those — it only tells the model what the role means, so
+    # "experience with APIs" is read as software, not petroleum API standards. Part of `version`,
+    # so one version always means one set of scoring inputs (INV-6).
+    jd_context: str = ""
+    # The JD itself tried to instruct the model. It is untrusted text like any CV (INV-9), and it
+    # reaches EVERY CV in the batch — so the flag rides with the rubric to every scorecard.
+    injection_suspected: bool = False
 
     def __post_init__(self) -> None:
         ids = [r.id for r in self.requirements]

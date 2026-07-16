@@ -1,7 +1,8 @@
-"""Use-case: assemble a rubric from the user's inputs and store it PENDING (ADR-0015/0016).
+"""Use-case: assemble a rubric from the user's inputs and store it PENDING (ADR-0015/0016/0022).
 
-Increment A wires typed must-haves only. JD extraction (Increment B) adds a second draft source
-here — merged before assembly — without touching the store or the scorer.
+The human authors every criterion (INV-8). Three inputs: the must-have box, the nice-to-have box,
+and the job description carried as judging context (never a source of requirements — the model may
+DRAFT criteria from it, but the human still writes/approves them, ADR-0022).
 """
 
 from __future__ import annotations
@@ -9,20 +10,29 @@ from __future__ import annotations
 import logging
 
 from ghirbal.application.ports.rubric_store import RubricStore
-from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
+from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import assemble_rubric
 
 logger = logging.getLogger(__name__)
 
 
-def create_rubric(must_have_text: str, store: RubricStore) -> Rubric:
-    rubric = assemble_rubric(must_have_drafts(must_have_text))  # EmptyRubric if no requirements
+def create_rubric(
+    must_have_text: str,
+    store: RubricStore,
+    nice_to_have_text: str = "",
+    jd_context: str = "",
+) -> Rubric:
+    drafts = must_have_drafts(must_have_text) + nice_to_have_drafts(nice_to_have_text)
+    rubric = assemble_rubric(drafts, jd_context)  # EmptyRubric if no requirements at all
     store.save(rubric)  # stored PENDING — only the human approves (INV-8)
-    # Audit line: version + count only — the criteria prose (possibly PII) is never logged (R-PII-1)
+    # Audit line: version + counts + a bool — the criteria/JD prose (possibly PII) is never logged
+    # (R-PII-1). injection_suspected on the JD is worth an operator seeing.
     logger.info(
-        "event=rubric_created rubric_version=%s requirement_count=%s",
+        "event=rubric_created rubric_version=%s requirement_count=%s has_jd=%s injection=%s",
         rubric.version,
         len(rubric.requirements),
+        bool(jd_context),
+        rubric.injection_suspected,
     )
     return rubric
