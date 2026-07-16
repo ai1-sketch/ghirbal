@@ -14,7 +14,12 @@ import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
-from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest
+from ghirbal.application.ports.inference import (
+    InferenceBackend,
+    InferenceRequest,
+    InferenceResult,
+    StopReason,
+)
 from ghirbal.application.use_cases.scoring_grammar import (
     KEY_REQUIREMENT_ID,
     KEY_REQUIREMENTS,
@@ -98,11 +103,53 @@ def _resolve(
     return judgment.verdict, valid, quotes
 
 
+# The grammar's output is JSON + ASCII ids, where a token is ~4 chars; halving the character count
+# is a ~2x safety margin in TOKENS. The old code used `2 * len(...)` as if a character were a
+# token — an 8x overshoot that asked for 47,774 tokens of an 8,192 context. Asking for too much is
+# NOT free (the server has a real ceiling); asking for too little is safe, because a cut answer now
+# reports stop_reason=TRUNCATED and fails closed to review (INV-4) instead of being scored.
+_CHARS_PER_TOKEN = 2
+
+
 def _max_tokens(rubric: Rubric, blocks: tuple[Block, ...]) -> int:
-    # Size to the grammar's worst-case output so a full answer never truncates. Over-
-    # allocating is free: the grammar forces EOS once the JSON is complete, so the model
-    # stops well before this ceiling. Truncation, if it ever happened, fails closed (INV-4).
-    return 2 * len(worst_case_output(rubric, blocks)) + 128
+    return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + 128
+
+
+def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
+    """The model's judgments — or NOTHING if the answer cannot be trusted as whole (INV-4).
+
+    Two ways an answer is unusable, and both must reach the human:
+    - it never finished (``stop_reason`` is not COMPLETE). A cut answer is not a cheap answer, it is
+      an UNKNOWN one. Until now this was caught only by accident — the grammar forces EOS, so a cut
+      JSON failed to parse. That accident does not cover a free-generation phase (ADR-0022), so the
+      check is explicit here.
+    - it finished but is unparseable.
+    Returning nothing makes every requirement UNASSESSABLE downstream — which IS the review path.
+    """
+    if result.stop_reason is not StopReason.COMPLETE:
+        logger.warning(
+            "event=model_output_incomplete rubric_version=%s stop_reason=%s requirement_count=%s",
+            rubric.version,
+            result.stop_reason.value,
+            len(rubric.requirements),
+        )
+        return {}
+    judgments = _parse_judgments(result.text)
+    if not judgments and rubric.requirements:
+        # The model returned nothing usable — every requirement becomes UNASSESSABLE (fail closed).
+        # Log a content-free digest (never the raw output, R-PII-1) to diagnose garbage output.
+        # Derive the scalars OUTSIDE the log call so the taint-gate never sees `result.text`.
+        raw_len = len(result.text)
+        raw_sha8 = hashlib.sha256(result.text.encode("utf-8", "replace")).hexdigest()[:8]
+        logger.warning(
+            "event=model_output_unparseable rubric_version=%s requirement_count=%s "
+            "raw_len=%s raw_sha8=%s",
+            rubric.version,
+            len(rubric.requirements),
+            raw_len,
+            raw_sha8,
+        )
+    return judgments
 
 
 def score_cv(
@@ -124,21 +171,7 @@ def score_cv(
         seed=0,
     )
     result = backend.infer(request)
-    judgments = _parse_judgments(result.text)
-    if not judgments and rubric.requirements:
-        # The model returned nothing usable — every requirement becomes UNASSESSABLE (fail closed).
-        # Log a content-free digest (never the raw output, R-PII-1) to diagnose garbage output.
-        # Derive the scalars OUTSIDE the log call so the taint-gate never sees `result.text`.
-        raw_len = len(result.text)
-        raw_sha8 = hashlib.sha256(result.text.encode("utf-8", "replace")).hexdigest()[:8]
-        logger.warning(
-            "event=model_output_unparseable rubric_version=%s requirement_count=%s "
-            "raw_len=%s raw_sha8=%s",
-            rubric.version,
-            len(rubric.requirements),
-            raw_len,
-            raw_sha8,
-        )
+    judgments = _judgments(result, rubric)
 
     scored: list[ScoredRequirement] = []
     coverage_inputs: list[RequirementResult] = []

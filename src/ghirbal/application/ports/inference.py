@@ -7,9 +7,24 @@ config/adapter change behind this port — never a core edit.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Protocol
 
 from ghirbal.domain.value_objects import ProvenanceTrust
+
+
+class StopReason(Enum):
+    """Why generation stopped — the difference between a whole answer and a cut one (INV-4).
+
+    A runtime concern, so it lives on the port, not in the domain: it never reaches a scorecard.
+    Today a cut answer is caught only by ACCIDENT (the grammar forces EOS, so a cut JSON fails to
+    parse). An unparsed free-generation phase (ADR-0022) has no such accident, so the reason a
+    generation ended must be a first-class fact the backend reports.
+    """
+
+    COMPLETE = "complete"  # the model stopped on its own — EOS, or the grammar was satisfied
+    TRUNCATED = "truncated"  # it hit a ceiling (token budget / context) — the text may be cut
+    UNKNOWN = "unknown"  # the backend did not say — we CANNOT claim the text is whole
 
 
 @dataclass(frozen=True)
@@ -28,6 +43,10 @@ class InferenceResult:
     # Whether that hash was verified against the served bytes — defaults to the least-trusting state
     # so a backend that doesn't set it can never imply "verified" (INV-6).
     model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
+    # Why generation stopped. Defaults to UNKNOWN, NOT COMPLETE: a backend that stays silent must
+    # never be read as "this answer is whole" — that would fail OPEN (INV-4). Same reasoning as
+    # model_trust above: silence is the least-trusting state, never the most.
+    stop_reason: StopReason = StopReason.UNKNOWN
 
 
 class InferenceBackend(Protocol):

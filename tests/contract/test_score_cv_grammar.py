@@ -6,7 +6,7 @@ the request, so both the wiring (the once-inert grammar is now passed) and resol
 
 from __future__ import annotations
 
-from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
+from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.application.use_cases.score_cv import score_cv
 from ghirbal.application.use_cases.scoring_grammar import worst_case_output
 from ghirbal.domain.cv import Block
@@ -21,7 +21,14 @@ class CapturingBackend:
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
         self.request = request
-        return InferenceResult(text=self._canned, model_id="fake", model_sha256="0" * 64)
+        # COMPLETE is honest: canned text is whole. The default is UNKNOWN so that a double which
+        # stays silent fails closed rather than implying a finished answer (INV-4).
+        return InferenceResult(
+            text=self._canned,
+            model_id="fake",
+            model_sha256="0" * 64,
+            stop_reason=StopReason.COMPLETE,
+        )
 
     def health(self) -> bool:
         return True
@@ -47,7 +54,25 @@ def test_score_cv_now_builds_and_passes_the_grammar() -> None:
     assert "block-id ::=" in request.grammar
     assert r'"\"supported\""' in request.grammar
     assert request.seed == 0
-    assert request.max_tokens == 2 * len(worst_case_output(rubric, blocks)) + 128
+    # Pin the INTENT, not the arithmetic (this used to assert the buggy formula itself): the budget
+    # must cover the grammar's worst-case answer in TOKENS — JSON + ASCII ids run ~4 chars/token.
+    assert request.max_tokens >= len(worst_case_output(rubric, blocks)) // 4
+
+
+def test_token_budget_never_treats_a_character_as_a_token() -> None:
+    # The regression that actually bit, at the scale it bit: 42 requirements x 84 blocks made the
+    # `2 * len(worst_case)` ask for 47,774 tokens of an 8,192 context. The budget must scale with
+    # TOKENS, so at scale it lands well below the character count. (A too-SMALL budget is safe now:
+    # a cut answer reports stop_reason=TRUNCATED and fails closed to review — INV-4.)
+    rubric, blocks = _rubric(*(f"R{i}" for i in range(1, 43))), _blocks(84)
+    backend = CapturingBackend("{}")
+    score_cv("cv1", blocks, rubric, backend)
+
+    request = backend.request
+    assert request is not None
+    worst_chars = len(worst_case_output(rubric, blocks))
+    assert request.max_tokens < worst_chars  # never the chars-as-tokens overshoot
+    assert request.max_tokens >= worst_chars // 4  # but still covers the worst case
 
 
 def test_conforming_output_resolves_to_the_intended_scorecard() -> None:

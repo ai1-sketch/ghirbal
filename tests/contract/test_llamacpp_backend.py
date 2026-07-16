@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
-from ghirbal.application.ports.inference import InferenceRequest
+from ghirbal.application.ports.inference import InferenceRequest, StopReason
 from ghirbal.domain.errors import (
     BackendTimeout,
     BackendUnavailable,
@@ -42,6 +42,34 @@ def test_infer_returns_content_and_provenance() -> None:
     assert result.model_id == "gemma-test"
     assert result.model_sha256 == "a" * 64
     assert result.model_trust is ProvenanceTrust.VERIFIED
+
+
+# The field names + values below are VERIFIED against a live llama-server (b10015), not guessed: a
+# natural stop reports stop_type="eos"; hitting the ceiling reports stop_type="limit" with the text
+# cut mid-sentence; and `truncated` is a DIFFERENT fact — the PROMPT did not fit.
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"content": "x", "stop_type": "eos"}, StopReason.COMPLETE),
+        ({"content": "x", "stop_type": "limit"}, StopReason.TRUNCATED),
+        ({"content": "x", "stop_type": "eos", "truncated": True}, StopReason.TRUNCATED),
+        ({"content": "x", "stop_type": "word"}, StopReason.UNKNOWN),  # unfamiliar -> fail closed
+        ({"content": "x"}, StopReason.UNKNOWN),  # silent server -> never "complete"
+    ],
+)
+def test_stop_reason_is_read_from_the_server(body: dict[str, object], expected: StopReason) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=body)
+
+    assert _backend(handler).infer(InferenceRequest(prompt="p")).stop_reason is expected
+
+
+def test_missing_content_is_invalid_even_with_a_clean_stop() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"stop_type": "eos"})
+
+    with pytest.raises(InvalidBackendResponse):
+        _backend(handler).infer(InferenceRequest(prompt="p"))
 
 
 def test_grammar_and_greedy_decoding_are_sent() -> None:

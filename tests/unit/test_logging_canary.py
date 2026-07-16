@@ -18,7 +18,7 @@ import pytest
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
-from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
+from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.application.use_cases.batch_runner import BatchJobRunner
@@ -36,7 +36,14 @@ class _SentinelBackend:
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
         _ = request
-        return InferenceResult(text=SENTINEL, model_id="fake", model_sha256="0" * 64)
+        # COMPLETE so this exercises the UNPARSEABLE path (the sentinel is not JSON) rather than the
+        # new incomplete-generation path — the canary is about content never reaching a log.
+        return InferenceResult(
+            text=SENTINEL,
+            model_id="fake",
+            model_sha256="0" * 64,
+            stop_reason=StopReason.COMPLETE,
+        )
 
     def health(self) -> bool:
         return True

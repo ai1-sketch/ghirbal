@@ -113,11 +113,15 @@ founder's exact bug.**
   confident** JSON from truncated reasoning. A spurious `supported` ⇒ no `must_have_gap`, no
   unassessable, a computed percent, `needs_review=False`. **That is 39.5 % again.**
   CODING_STANDARDS.md names it: *"invalid/**truncated** model output → review state" (INV‑4)*.
-- `InferenceResult` gains `truncated: bool` / `stop_reason`, **defaulted to the fail-closed value** so
-  a backend that omits them can never imply "complete" — mirroring `model_trust`'s default
-  (ports/inference.py:30). `_post_completion` currently reads `["content"]` and discards
-  `truncated`/`stopped_limit`/`tokens_predicted`; it must read them. **Phase‑1 truncated ⇒ every
-  requirement UNASSESSABLE ⇒ review**, with a test.
+- `InferenceResult` gains `stop_reason: StopReason` (COMPLETE / TRUNCATED / **UNKNOWN**), defaulted to
+  **UNKNOWN** so a silent backend can never imply "complete" — mirroring `model_trust`. A generation
+  that is not COMPLETE ⇒ every requirement UNASSESSABLE ⇒ review.
+  **Field-name correction (measured against llama-server b10015 — the red-team's proposed fix would
+  have been a dead guard):** `truncated` does **not** mean the output was cut; it means the **prompt**
+  did not fit. A cut output reports **`stop_type="limit"`** (verified: `n_predict=8` on a counting
+  prompt returned `stop_type=limit` with the text cut mid-sentence, while `truncated` stayed `False`).
+  Both are unusable — a cut answer, or an answer to a question the model never fully saw — so both map
+  to TRUNCATED. Anything unrecognised maps to UNKNOWN. **Do not key this on `truncated` alone.**
 - `_max_tokens = 2*len(worst_case_output)+128` is **characters × 2, not tokens** — that is how it
   reached **47 774** against a context of 8 192. The correct bound is `context − prompt_tokens`, and
   **neither fact can reach `score_cv` today**: `model_context_size` goes only to the supervisor, and
@@ -202,8 +206,13 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
 
 ## Staged rollout (each stage its own gate + red-team)
 
-- **S0** — **port + truncation → review, and the token-based `n_predict` bound.** Must land *before*
-  S2: it is the fail-closed floor the whole design stands on.
+- **S0** — **DONE (2026-07-16).** `StopReason` on the port (default UNKNOWN); the adapter reads
+  llama-server's real `stop_type`/`truncated`; `score_cv` discards any non-COMPLETE generation ⇒
+  UNASSESSABLE ⇒ review; `_max_tokens` is token-based (was chars-as-tokens: 47 774 of an 8 192
+  context). Live-verified against the real server (COMPLETE vs TRUNCATED) + 11 new tests.
+  **The core is NOT given the context size** — a deliberate divergence from the red-team's fix: the
+  window is a *runtime* fact (R‑ARCH‑12), the server already enforces it, and detecting the cut is
+  strictly simpler and more honest than predicting it. Erring small is now safe by construction.
 - **S1** — grammar coupling (+ `worst_case_output` fix). Kills the 84-block dump; 5× faster extraction.
 - **S2** — two-phase deliberation (+ notes sanitised/fenced). The decisive quality fix.
 - **S3** — three inputs: JD context + مُفضَّل box + **migration v3** (jd_context, injection_suspected).

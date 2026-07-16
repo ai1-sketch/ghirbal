@@ -11,16 +11,22 @@ becomes a typed, fail-closed error (INV-4) — never a raw crash.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
-from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
+from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.domain.errors import BackendTimeout, BackendUnavailable, InvalidBackendResponse
 from ghirbal.domain.value_objects import ProvenanceTrust
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
 _HTTP_OK = 200
+
+# llama-server's own words for why it stopped, VERIFIED against b10015 (not guessed): a natural stop
+# reports stop_type="eos"; hitting the token ceiling reports stop_type="limit" with the text cut
+# mid-sentence. `truncated` is a DIFFERENT fact — the PROMPT did not fit, so the model never saw all
+# its input — which is equally unusable, so both map to TRUNCATED.
+_STOP_TYPES: dict[str, StopReason] = {"eos": StopReason.COMPLETE, "limit": StopReason.TRUNCATED}
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +60,13 @@ class LlamaCppBackend:
         }
         if request.grammar is not None:
             payload["grammar"] = request.grammar
-        content = self._post_completion(payload)
+        data = self._post_completion(payload)
         return InferenceResult(
-            text=content,
+            text=_content(data),
             model_id=self._model_id,
             model_sha256=self._model_sha256,
             model_trust=self._trust,
+            stop_reason=_stop_reason(data),
         )
 
     def health(self) -> bool:
@@ -69,7 +76,7 @@ class LlamaCppBackend:
             logger.warning("event=backend_health_false base_url=%s", self._base_url)  # loopback
             return False
 
-    def _post_completion(self, payload: dict[str, Any]) -> str:
+    def _post_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
         # Only transport-level, content-free fields (base_url is loopback, INV-1) — never the
         # prompt, grammar, or response body (R-PII-1). Failures fail closed upstream (INV-4).
         try:
@@ -88,11 +95,36 @@ class LlamaCppBackend:
             logger.warning("event=invalid_backend_response status_code=%s", response.status_code)
             raise InvalidBackendResponse(f"llama-server returned status {response.status_code}")
         try:
-            content = response.json()["content"]
-        except (KeyError, ValueError) as exc:
-            logger.warning("event=invalid_backend_response reason=%s", "no_content_field")
-            raise InvalidBackendResponse("response had no 'content' field") from exc
-        if not isinstance(content, str):
-            logger.warning("event=invalid_backend_response reason=%s", "content_not_text")
-            raise InvalidBackendResponse("response 'content' was not text")
-        return content
+            data = response.json()
+        except ValueError as exc:
+            logger.warning("event=invalid_backend_response reason=%s", "body_not_json")
+            raise InvalidBackendResponse("response body was not JSON") from exc
+        if not isinstance(data, dict):
+            logger.warning("event=invalid_backend_response reason=%s", "body_not_object")
+            raise InvalidBackendResponse("response body was not a JSON object")
+        return cast(dict[str, Any], data)
+
+
+def _content(data: dict[str, Any]) -> str:
+    content = data.get("content")
+    if not isinstance(content, str):
+        # Absent or non-text -> the response is unusable; fail closed upstream (INV-4).
+        logger.warning("event=invalid_backend_response reason=%s", "no_content_field")
+        raise InvalidBackendResponse("response had no text 'content' field")
+    return content
+
+
+def _stop_reason(data: dict[str, Any]) -> StopReason:
+    """Map llama-server's stop fields to the port's vocabulary — fail closed on anything unfamiliar.
+
+    A prompt that did not fit (`truncated`) is as unusable as an output that was cut
+    (`stop_type="limit"`): in both cases the text is not a whole answer to the whole question.
+    An unrecognised or absent `stop_type` is UNKNOWN, never COMPLETE — we never claim wholeness we
+    cannot see (INV-4).
+    """
+    if data.get("truncated") is True:
+        return StopReason.TRUNCATED
+    stop_type = data.get("stop_type")
+    if not isinstance(stop_type, str):
+        return StopReason.UNKNOWN
+    return _STOP_TYPES.get(stop_type, StopReason.UNKNOWN)
