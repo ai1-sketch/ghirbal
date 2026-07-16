@@ -1,6 +1,7 @@
 # 0022 — Let the model think: deliberation, three inputs, and human-authored criteria
 
-- Status: **Proposed (rev. 2 — post red-team)** — awaiting founder sign-off. No code written yet.
+- Status: **Proposed (rev. 3 — post red-team + founder's rulings)** — the four open questions are
+  settled (§7–§11); three of them by measurement, one of which **reversed** rev.2. No code written yet.
 - Date: 2026-07-16
 - Supersedes parts of: ADR‑0014 (single grammar-constrained call), ADR‑0015 (typed-lines rubric)
 
@@ -126,8 +127,8 @@ founder's exact bug.**
 - ~~"Coupling shrinks the worst case"~~ — **deleted; it was false.** `contradicted` is tied-longest
   *and* coupling requires it to cite. `worst_case_output` must instead take the max over the *legal
   shapes* the coupled grammar admits, and must change in lockstep with `build_grammar`.
-- `GHIRBAL_MODEL_CONTEXT_SIZE`: **8192 → 16384** (JD context + thinking; measured prompt 2 700 tok).
-  **Not** 131 072 — KV cache is real RAM on the target laptop.
+- `GHIRBAL_MODEL_CONTEXT_SIZE`: **8192 → 32768** + `--parallel 1` (see §9 — measured: +170 MB, not the
+  "real RAM cost" rev.2 guessed).
 
 ## Measured outcome (re-measured post red-team: 15 criteria, **cold** server, **3 CVs**, `-c 16384`)
 
@@ -220,11 +221,72 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   template). Phase 1 is a hand-rolled equivalent over raw `/completion`. **Measure the native channel
   in S2**; do not assume.
 
-## Open — needs the founder's call
+## Resolved by the founder (2026-07-16) — three of the four by measurement
 
-1. **Nice-to-have weighting**: should مُفضَّل influence the percentage, or only rank?
-2. **Suggest-button trust**: if the recruiter accepts a suggestion unedited, is that authorship?
-   (My reading: yes — they reviewed and submitted — but it is your invariant.)
-3. **16384 vs 32768**: 16 k fits today (prompt measured 2 700 tok); 32 k buys headroom for long CVs at
-   real RAM cost. Measure on the target machine.
-4. **The INV‑6 KV-cache/batch-order hazard** (§Invariants) — measure before S2 ships.
+### 7. مُفضَّل **does** count toward the percentage — «نعم يؤثر»
+**No core change needed.** `compute_coverage` already scores *every* requirement and fires
+`must_have_gap` only for `MUST_HAVE`; `RequirementResult.weight` already exists. The bug was never the
+maths — it was that `must_have_drafts` stamps **everything** `MUST_HAVE`, so مُفضَّل did not exist.
+Populate the category (§1) and the founder's rule is satisfied by code that has been there all along.
+Default weight stays **1.0** for both (today's behaviour, YAGNI); if a مُفضَّل should count for less,
+`weight` tunes it with **no code change**. Honest note: a candidate meeting 7 مُفضَّل and 0 إلزامي
+scores ~47 % — informational only; `must_have_gap` still routes them to review, and nobody is
+auto-rejected (INV‑5).
+
+### 8. Accepting a suggestion unedited **is** the user's decision — «تعتبر قرار المستخدم»
+> «الموديل يقترح، الموافقة من المستخدم… اقتراح الموديل هو فقط من باب تقليل المجهود.»
+
+INV‑8 is satisfied by the **approval**, not by the typing. The suggestion is a labour-saving draft.
+**Refinement (honest provenance, not a hedge):** record `RubricSource.JD_EXTRACTED` for text the model
+drafted **and** the human's approval. Both are true; neither weakens the other. The approval is what
+INV‑8 requires; the origin is what INV‑6 records. We never claim the human typed what the model drafted.
+
+### 9. Context = **32768** — measured, and it reverses rev.2's recommendation
+The founder refused to guess and set the criterion: *the average user's machine, not mine.* Measured
+llama-server footprint (CPU, this GGUF):
+
+| `-c` | working set | private | Δ private vs 8192 |
+|---|---|---|---|
+| 8 192 | 2 653 MB | 1 637 MB | — |
+| 16 384 | 2 701 MB | 1 693 MB | **+56 MB** |
+| **32 768** | **2 798 MB** | 1 807 MB | **+170 MB** |
+| 131 072 | 3 378 MB | 2 484 MB | +847 MB |
+
+rev.2 claimed 32 k costs "real RAM". **It costs 170 MB (+6 %).** Total ~2.8 GB — comfortable on an
+8 GB laptop. Take **32768**: 4× the headroom we need (measured prompt 2 700 tok) for a rounding error.
+Not 131 072 — it buys nothing (we need ~3–6 k) and costs 847 MB. Also set **`--parallel 1`**: this is a
+single-user local app; one slot removes any slot-contention/eviction variable.
+
+### 10. Batch order does **not** change the verdict — the red-team's INV‑6 hazard is **refuted**
+Measured on two cold servers, same target CV (gas manager, 8 إلزامي):
+
+| run | verdicts | reasoning SHA |
+|---|---|---|
+| target judged **first** | 8 × unsupported | `1c0ea55c0de8f0b4` |
+| target judged **after 2 other CVs** | 8 × unsupported | **`1c0ea55c0de8f0b4`** |
+
+Not merely the same verdicts — **byte-identical reasoning**. `temperature=0` + fixed seed hold across
+KV reuse in the sequential shape we use. The hazard was theoretical. *(Scope: one target, two decoys,
+`--parallel` default, `-c 16384`. Re-check if we ever go concurrent.)* The founder's requirement —
+«نفس المدخلات لازم نفس المخرجات» — **already holds**.
+
+### 11. Result cache (founder's design) — a feature, not a fix
+> «نتائج السيرة تُحفظ… وعندما يُعيد المستخدم إدخال البيانات ذاتها نُخرج له النتيجة السابقة.»
+
+Given §10, this is **not** needed to make output stable — it is a **performance + explicit-guarantee**
+feature, and a good one: re-running a batch becomes instant instead of 5.6 h.
+
+**The cache key must be exactly the provenance**, or the cache lies: `sha256(cv_bytes)` +
+`rubric_version` (already covers criteria **and** `jd_context`) + `model_sha256` + `PROMPT_VERSION` +
+`SCHEMA_VERSION`. Any change to model, prompt, criteria or JD ⇒ different key ⇒ recompute. A hit must
+also carry the **stored** provenance forward, never today's (INV‑6).
+
+**Not a separate file** (respectfully): scorecards already live in SQLite with migrations, corrupt-row
+fail-closed reads (INV‑9) and the serde. A second store would be a second source of truth — the exact
+drift the SSOT audit removed. Add a lookup + index to the existing `ScorecardRepository` port.
+A cache hit must be **visible** to the human ("نتيجة محفوظة سابقًا"), never silently passed off as a
+fresh judgment.
+
+## Still open
+
+- **S0 sequencing** — the port/truncation floor must land before S2; nothing else may start first.
