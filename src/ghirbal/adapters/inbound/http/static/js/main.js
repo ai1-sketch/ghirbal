@@ -4,11 +4,13 @@
 import { maxBatchCvs } from "./config.js";
 import { assertContract } from "./contract.js";
 import { prepare } from "./confirm.js";
-import { cvsEl, resultEl } from "./dom.js";
+import { cvsEl, resultEl, suggestEl } from "./dom.js";
+import { suggestCriteria } from "./suggest.js";
 import { batchCapMessage, overBatchCap } from "./upload.js";
 
 assertContract(); // fail loud at startup if the UI vocab drifted from the server enums (ADR-0018)
 document.getElementById("prepare").addEventListener("click", prepare);
+suggestEl.addEventListener("click", suggestCriteria);
 
 // Immediate feedback the moment a too-large selection is made — before prepare, before any read.
 cvsEl.addEventListener("change", () => {

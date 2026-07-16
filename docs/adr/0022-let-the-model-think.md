@@ -246,7 +246,17 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
   the must-have box still looks like a pasted JD. **Live-verified end-to-end:** the founder's JD as
   context + written criteria + the gas-manager CV → 0/2 must-haves, the "good communication" overlap
   correctly demoted to a non-gating nice-to-have → `must_have_gap` → review.
-- **S4** — the "اقترح معايير" assist.
+- **S4** — **DONE (2026-07-16).** `suggest_requirements(jd, backend)` drafts criteria from the JD
+  into the two boxes; `POST /rubric/suggest` returns text only and stores **nothing** — the human
+  edits and approves, so authorship (INV-8) stays theirs. **Free generation + lenient parse, not a
+  grammar:** nothing here is scored, so a stray line is dropped (fail-OPEN) — the opposite of the
+  scoring path — and the grammar stays pure for scoring. The JD is sanitised + fenced
+  (`flatten=False`, so its line structure survives for the model); `sanitize_untrusted` is now the
+  one shared neutraliser (3rd use → R-CODE-9 met). A backend failure returns empty boxes, never a 500.
+  UI: the button never overwrites boxes the human already filled; a truncated draft is flagged.
+  **Live-verified on the founder's JD:** the shipped `extract.v1.txt` drafted **10 must + 6 nice** in
+  21.6 s — every heading/title/duty dropped, "a plus" → nice, "ML and NLP" split into two, and the
+  soft skills correctly placed as nice-to-have. The 42-line garbage is now 16 clean, editable criteria.
 - **S5** — golden acceptance: **the founder's exact JD + the gas-manager CV**, asserting 0/8 must-haves
   and a review verdict — **through the box the user actually used**, plus the new path.
 

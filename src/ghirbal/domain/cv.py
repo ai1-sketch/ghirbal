@@ -40,6 +40,23 @@ def strip_invisible(text: str) -> str:
 # the two never disagree (batch red team FIX-5; C1-C7 red team HIGH-1/2).
 FENCE_RUN = re.compile(r"[<>]{3,}")
 
+
+def sanitize_untrusted(text: str, *, flatten: bool = True) -> str:
+    """Neutralise untrusted text before it enters a prompt (INV-7). One definition, three callers:
+    the CV blocks, requirement lines, and the JD-as-judging-context (all ``flatten=True``, one line
+    each), and the JD-as-extraction-input (``flatten=False`` — its line structure is the signal that
+    lets the model tell a heading from a requirement, ADR-0022).
+
+    Strips format/control chars (hiding places), then space-separates any 3+ run of ``<`` or ``>``,
+    so no data fence can be forged inside the data. Breaking runs of ANY length means no padding
+    (``<<<<``) reconstructs a live ``<<<`` marker.
+    """
+    out = strip_invisible(text)
+    if flatten:
+        out = out.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return FENCE_RUN.sub(lambda m: " ".join(m.group()), out)
+
+
 # Strong text-spoofing / instruction-smuggling code points (a subset of what we strip): bidi
 # controls, the Arabic letter mark, and the invisible Tags block. Plain zero-width spaces are benign
 # copy-paste artifacts and are NOT flagged, so review is not drowned in false positives.

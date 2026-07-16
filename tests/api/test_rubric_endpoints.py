@@ -13,10 +13,10 @@ from ghirbal.adapters.outbound.persistence.memory import (
 )
 
 
-def _client() -> TestClient:
+def _client(backend: FakeInferenceBackend | None = None) -> TestClient:
     app = create_app(
         TextDocumentParser(),
-        FakeInferenceBackend(),
+        backend or FakeInferenceBackend(),
         InMemoryScorecardRepository(),
         InMemoryRubricStore(),
     )
@@ -78,3 +78,34 @@ def test_empty_must_have_is_422() -> None:
 
 def test_approve_unknown_version_is_404() -> None:
     assert _client().post("/rubric/deadbeef/approve").status_code == 404
+
+
+def test_suggest_drafts_criteria_and_stores_nothing() -> None:
+    backend = FakeInferenceBackend(canned_text="MUST: إتقان Python\nNICE: معرفة Docker")
+    client = _client(backend)
+    resp = client.post("/rubric/suggest", json={"jd_text": "نبحث عن مطور ذكاء اصطناعي"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["must_have_text"] == "إتقان Python"
+    assert data["nice_to_have_text"] == "معرفة Docker"
+    assert data["truncated"] is False
+    # A suggestion creates NO rubric — its response has no version to approve (INV-8). The human
+    # still goes through /rubric to author one. (The DTO shape itself guarantees this.)
+    assert "version" not in data
+
+
+def test_suggest_requires_a_non_empty_jd() -> None:
+    assert _client().post("/rubric/suggest", json={"jd_text": ""}).status_code == 422
+
+
+def test_suggest_needs_origin_and_csrf() -> None:
+    # It runs the model, so it is a mutation guarded like every other POST — only the rendered UI
+    # (which holds the token) can trigger it.
+    app = create_app(
+        TextDocumentParser(),
+        FakeInferenceBackend(),
+        InMemoryScorecardRepository(),
+        InMemoryRubricStore(),
+    )
+    bare = TestClient(app, base_url="http://localhost")
+    assert bare.post("/rubric/suggest", json={"jd_text": "x"}).status_code == 403

@@ -89,6 +89,7 @@ _RESPONSE_DTOS = [
     schemas.ProvenanceOut,
     schemas.RubricOut,
     schemas.RequirementOut,
+    schemas.SuggestedCriteriaOut,
 ]
 
 

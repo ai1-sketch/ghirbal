@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from importlib.resources import files
 
-from ghirbal.domain.cv import FENCE_RUN, Block, strip_invisible
+from ghirbal.domain.cv import Block, sanitize_untrusted
 from ghirbal.domain.rubric import Rubric
 
 _JD_PLACEHOLDER = "{{JD_CONTEXT}}"
@@ -29,13 +29,7 @@ _TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v2.txt").read_tex
 
 
 def _sanitize(text: str) -> str:
-    """Flatten to one line, strip invisibles, and break any forged data fence (INV-7).
-
-    A run of 3+ "<" or ">" is space-separated ("<<<" -> "< < <", ">>>" -> "> > >"), so neither an
-    opening nor a closing fence marker can be forged inside injected data.
-    """
-    flat = strip_invisible(text).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return FENCE_RUN.sub(lambda m: " ".join(m.group()), flat)
+    return sanitize_untrusted(text)  # flatten=True: one line per block/requirement/JD-context
 
 
 def _around_notes(rubric: Rubric, blocks: tuple[Block, ...]) -> tuple[str, str]:

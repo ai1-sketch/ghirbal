@@ -45,6 +45,8 @@ from ghirbal.adapters.inbound.http.schemas import (
     CreateRubricRequest,
     RubricOut,
     ScorecardOut,
+    SuggestedCriteriaOut,
+    SuggestRequirementsRequest,
     batch_status_to_out,
     rubric_to_out,
     to_response,
@@ -59,6 +61,7 @@ from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
 from ghirbal.application.use_cases.batch_runner import BatchJobRunner
 from ghirbal.application.use_cases.batch_score import AnalysisPorts, Band, BatchCv
 from ghirbal.application.use_cases.create_rubric import create_rubric
+from ghirbal.application.use_cases.suggest_requirements import suggest_requirements
 from ghirbal.domain.errors import (
     CorruptRubric,
     CorruptScorecard,
@@ -196,12 +199,14 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    _register_rubric_routes(api, deps.rubric_store)
+    _register_rubric_routes(api, deps)
     _register_analysis_routes(api, deps)
     _register_batch_routes(api, deps)
 
 
-def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
+def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
+    store = deps.rubric_store
+
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
         try:
@@ -211,6 +216,22 @@ def _register_rubric_routes(api: FastAPI, store: RubricStore) -> None:
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
         return rubric_to_out(rubric)
+
+    @api.post("/rubric/suggest")
+    def suggest_route(body: SuggestRequirementsRequest) -> SuggestedCriteriaOut:
+        # Drafts criteria FROM the JD to save typing; it stores nothing and creates no rubric — the
+        # human edits the boxes and approves, so authorship (INV-8) stays with them. A model failure
+        # returns empty boxes (fail-open is fine: nothing is scored, the human just types) rather
+        # than a 500 that blocks the whole form.
+        try:
+            draft = suggest_requirements(body.jd_text, deps.backend)
+        except GhirbalError:
+            return SuggestedCriteriaOut(must_have_text="", nice_to_have_text="", truncated=True)
+        return SuggestedCriteriaOut(
+            must_have_text=draft.must_have_text,
+            nice_to_have_text=draft.nice_to_have_text,
+            truncated=draft.truncated,
+        )
 
     @api.post("/rubric/{version}/approve")
     def approve_rubric_route(version: str) -> RubricOut:

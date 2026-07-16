@@ -71,6 +71,17 @@ class CreateRubricRequest(BaseModel):
     jd_context: str = Field(default="", max_length=MAX_CONTENT_CHARS)
 
 
+class SuggestRequirementsRequest(BaseModel):
+    jd_text: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
+
+
+class SuggestedCriteriaOut(BaseModel):
+    # Draft text for the two boxes — the human edits and approves; no rubric is created here (0022).
+    must_have_text: str
+    nice_to_have_text: str
+    truncated: bool
+
+
 class RequirementOut(BaseModel):
     id: str
     text: str

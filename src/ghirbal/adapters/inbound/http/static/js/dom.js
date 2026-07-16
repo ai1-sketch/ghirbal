@@ -2,6 +2,8 @@
 // type="module" script — deferred by default) runs after the HTML is parsed.
 
 export const jdEl = document.getElementById("jd");
+export const suggestEl = document.getElementById("suggest");
+export const suggestNoteEl = document.getElementById("suggest-note");
 export const mustsEl = document.getElementById("musts");
 export const nicesEl = document.getElementById("nices");
 export const cvsEl = document.getElementById("cvs");
