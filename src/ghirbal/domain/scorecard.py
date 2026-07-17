@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ghirbal.domain.value_objects import BlockId, Coverage, ProvenanceTrust, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    Coverage,
+    GroundingRegime,
+    ProvenanceTrust,
+    Verdict,
+)
 
 
 @dataclass(frozen=True)
@@ -13,6 +19,9 @@ class Provenance:
 
     ``model_trust`` says whether ``model_sha256`` was VERIFIED against the served bytes or merely
     asserted — so an unverifiable hash can never masquerade as a proven one (structural, not a doc).
+    ``grounding`` says whether the ADR-0027 evidence check was RUNNING — so a scorecard the checker
+    never saw can never be mistaken for one it examined and passed. Both record a regime, not a
+    guarantee.
     """
 
     model_id: str
@@ -21,6 +30,7 @@ class Provenance:
     prompt_version: str
     schema_version: str
     model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
+    grounding: GroundingRegime = GroundingRegime.UNAVAILABLE
 
 
 @dataclass(frozen=True)

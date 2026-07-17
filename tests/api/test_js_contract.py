@@ -71,6 +71,11 @@ _JS_IGNORES = {
     "model_id",
     "model_sha256",
     "model_trust",
+    # Server-only like the rest of provenance: it is stamped for the durable record + audit
+    # (INV-6), not rendered. The UI's honest signal is needs_review, which grounding already
+    # feeds (ADR-0027) — surfacing "active" beside a verdict would invite reading it as a
+    # per-claim guarantee, which is exactly what the enum's docstring forbids.
+    "grounding",
     "rubric_version",
     "prompt_version",
     "schema_version",

@@ -14,6 +14,7 @@ from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import (
+    GroundingRegime,
     ProvenanceTrust,
     RequirementCategory,
     RubricSource,
@@ -154,6 +155,7 @@ class ProvenanceOut(BaseModel):
     prompt_version: str
     schema_version: str
     model_trust: ProvenanceTrust  # verified | asserted | unverified — never claim more than proven
+    grounding: GroundingRegime  # active | unavailable — whether the check RAN, not a guarantee
 
 
 class ScorecardOut(BaseModel):
@@ -183,6 +185,7 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
             prompt_version=card.provenance.prompt_version,
             schema_version=card.provenance.schema_version,
             model_trust=card.provenance.model_trust,
+            grounding=card.provenance.grounding,
         ),
         scored=[
             ScoredRequirementOut(

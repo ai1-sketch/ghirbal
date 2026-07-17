@@ -95,29 +95,38 @@ Remaining known weakness: "قدت فريقًا مكونًا من ستة مهند
 *neutral* (led a team ⇒ leadership experience needs an inferential step). It costs a needless review,
 never a missed attack — the failure direction we chose.
 
-## Considered and rejected: a `grounding_checked` field on the scorecard
+## The scorecard records the grounding REGIME — the founder's call, and why the naming is the fix
 
-Tempting, and argued for at length on the strength of the `model_trust` precedent (INV-6: an
-unverifiable hash must never masquerade as proven; a doc-only fix was rejected there). By analogy: a
-scorecard from an install with no checker is byte-identical to one where the check ran and agreed —
-so shouldn't the data say which? **No**, and the reasoning matters more than the conclusion:
+Two independent adversarial verifiers, each told to refute, reached **opposite** conclusions on
+whether a scorecard should record that the check ran. Both arguments were strong, so it went to the
+founder, who ruled: **record it — the regime, not the guarantee.** That framing is what resolves it.
 
-- **INV-6 is about what determines the verdict and the number.** Grounding determines *neither* — by
-  construction it only sets `needs_review`. A grounded and an ungrounded scorecard have identical
-  `scored` and identical `coverage`, which are precisely the things INV-6 tells you to compare. The
-  `model_trust` analogy fails: the model SHA *does* move verdicts.
-- **A boolean would over-claim — the very sin the precedent exists to prevent.** "Was this claim
-  checked" is per-requirement, not per-run: non-claiming verdicts are skipped, a quantity-bearing
-  hypothesis is always UNKNOWN (so "5+ years of Python", the commonest Gulf rubric line, is *never*
-  checked even with grounding fully on), and any fault returns UNKNOWN. `grounding_checked=True`
-  would truthfully mean only "an ONNX session was constructed at startup" while *reading* as "this
-  claim was verified". That is a lie in the data — worse than the silence it replaces.
-- **It would jump the queue.** Four things INV-6 explicitly names (quant, llama.cpp build, extractor
-  version, input hash) are still not stamped, and all four genuinely move verdicts. Adding a field it
-  does not name, ahead of four it does, is backwards.
+**For (confirmed):** a scorecard from an install that never had the checker is byte-identical to one
+the checker examined and passed — both `needs_review=false`. Rows are append-only and outlive the
+config (the planned `.exe` is a real path to an unconfigured install), so "was this grounded?" would
+be unanswerable for every stored row. CODING_STANDARDS' INV-6 says *compare only across matching
+provenance*, and grounding is a config input that changes `needs_review` yet went unrecorded.
 
-What the operator actually needed was to know the check is *live*, and that is a startup fact, not a
-per-scorecard one: the startup line now reports `grounding=<bool>`.
+**Against (also confirmed, and the reason for the naming):** grounding moves neither the verdict nor
+the number, so `scored` and `coverage` — the things INV-6 governs — are identical either way. And a
+field called `grounding_checked=True` would **over-claim**: the check is per-requirement, so a
+quantity-bearing line ("5+ years", "خمس سنوات" — the commonest Gulf rubric line) is *never* checked
+even with grounding fully on, and any fault answers UNKNOWN. It would truthfully mean only "a session
+existed" while *reading* as "this claim was verified" — the exact sin `ProvenanceTrust` exists to
+prevent, and worse than the silence it replaces.
+
+**Resolution:** `GroundingRegime` = `active | unavailable`, on `Provenance`, `SCHEMA_VERSION` → 3.
+`active` states only that the check **was running and claims were put to it** — never that any claim
+was proven; the enum's own docstring forbids that reading, and the UI does not surface it (the honest
+per-CV signal remains `needs_review`, which grounding already feeds). Sourced from the checker
+*object's* presence — an in-process fact, never a setting, so env cannot forge it, exactly as
+`verified` is. A row written before the field existed reads `unavailable`: truthful, since that
+install genuinely never ran the check. An unknown value is `CorruptScorecard`, never optimistically
+upgraded.
+
+The dissent's queue argument stands and is recorded here as real work: four things INV-6 explicitly
+names — quant, llama.cpp build, extractor version, input hash — are still unstamped, and all four
+genuinely move verdicts.
 
 ## Guards
 

@@ -11,7 +11,13 @@ from typing import Any, cast
 
 from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, Coverage, ProvenanceTrust, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    Coverage,
+    GroundingRegime,
+    ProvenanceTrust,
+    Verdict,
+)
 
 # Version of THIS payload shape (distinct from the DB migration version).
 SERDE_SCHEMA_VERSION = "1"
@@ -34,6 +40,7 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
             "prompt_version": card.provenance.prompt_version,
             "schema_version": card.provenance.schema_version,
             "model_trust": card.provenance.model_trust.value,
+            "grounding": card.provenance.grounding.value,
         },
         "scored": [
             {
@@ -74,6 +81,9 @@ def _parse(data: dict[str, Any]) -> Scorecard:
         # truthful, safe reading: we can't claim a hash was verified when the record never said so),
         # NOT CorruptScorecard. An invalid non-empty value still fails closed via the enum ctor.
         model_trust=ProvenanceTrust(str(prov.get("model_trust", ProvenanceTrust.UNVERIFIED.value))),
+        # Same reading for grounding: a row written before the field existed genuinely never had
+        # the check, so UNAVAILABLE is the truthful default, not a loss of information.
+        grounding=GroundingRegime(str(prov.get("grounding", GroundingRegime.UNAVAILABLE.value))),
     )
     return Scorecard(str(data["cv_id"]), scored, coverage, provenance, bool(data["needs_review"]))
 

@@ -37,13 +37,14 @@ from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import (
     BlockId,
+    GroundingRegime,
     RequirementResult,
     Verdict,
     compute_coverage,
     requires_evidence,
 )
 
-SCHEMA_VERSION = "2"  # bumped: provenance now carries model_trust (INV-6 comparability)
+SCHEMA_VERSION = "3"  # bumped: provenance now carries grounding too (INV-6 comparability)
 PROMPT_VERSION = "3"  # think-then-answer, verdict-coupled evidence (ADR-0022)
 
 # Reasoning budget. Measured on the real model: ~26 tokens per requirement for a one-line-per-
@@ -301,5 +302,11 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
         prompt_version=PROMPT_VERSION,
         schema_version=SCHEMA_VERSION,
         model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
+        # The checker OBJECT's presence, never a config value — an in-process fact env cannot
+        # forge, exactly as `verified` is (INV-6, red-team). Records that the check RAN, not
+        # that any given claim was proven: quantities are declined and faults answer UNKNOWN.
+        grounding=(
+            GroundingRegime.ACTIVE if entailment is not None else GroundingRegime.UNAVAILABLE
+        ),
     )
     return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)
