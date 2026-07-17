@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 
 from ghirbal.application.ports.document import DocumentParser
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest, analyze_cv
@@ -30,9 +31,11 @@ def analyze_and_store(
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
+    *,
+    entailment: EntailmentChecker | None = None,
 ) -> AnalysisResult:
     started = time.perf_counter()
-    scorecard = analyze_cv(request, parser, backend)
+    scorecard = analyze_cv(request, parser, backend, entailment=entailment)
     scorecard_id = repo.save(scorecard)
     # One INFO per scored CV — code-computed percent (INV-2), never a null coalesced to 0 (INV-4).
     logger.info(

@@ -39,6 +39,32 @@ MANIFEST = {
         "vulkan": "e2b63eba0fb124e51c93159540e11a861236f3701636d417b92504209a315210",
     },
 }
+
+# The entailment model that grounds each claim in its own evidence (ADR-0027). MIT-licensed, so
+# AGPL-compatible. Deliberately the fp32 export, not the 339 MB int8 one that sits next to it in
+# the same repo: int8 was MEASURED at 57.6% vs 89.8% on our Gulf-CV set -- it collapses to
+# "neutral" for everything, which reads as a perfect injection score while false-reviewing 71% of
+# real candidates. The 1.1 GB is the price of the check meaning anything. Both hashes are HF's own
+# LFS oids, checked against the downloaded bytes.
+NLI_MANIFEST = {
+    "model_id": "mdeberta-v3-base-xnli",
+    "license": "MIT",
+    "repo": "https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7",
+    "files": {
+        "mdeberta-v3-base-xnli.onnx": (
+            "onnx/model.onnx",
+            "e9238a33e07411eae1d1cef1d5f22e5f556717ce586c827581bb59598a45fe37",
+        ),
+        "mdeberta-v3-base-xnli.tokenizer.json": (
+            "tokenizer.json",
+            "e23095eb61ba944c7be3a5d3e8ec19e37ce7ced0daa03550bde03e83c21b3f8a",
+        ),
+    },
+}
+_NLI_URL = (
+    "https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7/"
+    "resolve/main/{path}?download=true"
+)
 _LLAMA_URL = (
     "https://github.com/ggml-org/llama.cpp/releases/download/{v}/llama-{v}-bin-win-{b}-x64.zip"
 )
@@ -65,19 +91,34 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _fetch_verified(url: str, dest: Path, expected: str, label: str) -> bool:
+    """Download (unless present) and hard-verify. A bad file is an error, never a warning."""
+    if not dest.exists():
+        _download(url, dest)
+    actual = _sha256(dest)
+    if actual != expected:
+        print(f"SHA-256 MISMATCH for {label} — expected {expected}, got {actual}", file=sys.stderr)
+        return False
+    print(f"  {label} verified: sha256={actual[:12]}...")
+    return True
+
+
 def main() -> int:
     root = _app_data_dir()
-    model_path = root / "models" / str(MANIFEST["filename"])
+    models = root / "models"
+    model_path = models / str(MANIFEST["filename"])
     llama_dir = root / "llama"
 
     print(f"target: {root}")
-    if not model_path.exists():
-        _download(str(MANIFEST["url"]), model_path)
-    actual = _sha256(model_path)
-    if actual != MANIFEST["sha256"]:
-        print(f"SHA-256 MISMATCH — expected {MANIFEST['sha256']}, got {actual}", file=sys.stderr)
+    if not _fetch_verified(str(MANIFEST["url"]), model_path, str(MANIFEST["sha256"]), "model"):
         return 1
-    print(f"  model verified: sha256={actual[:12]}...")
+
+    nli_files: dict[str, Path] = {}
+    for filename, (remote, sha) in NLI_MANIFEST["files"].items():  # type: ignore[attr-defined]
+        dest = models / filename
+        if not _fetch_verified(_NLI_URL.format(path=remote), dest, sha, f"nli/{remote}"):
+            return 1
+        nli_files[remote] = dest
 
     version = str(MANIFEST["llama_version"])
     for build, expected in MANIFEST["llama_builds"].items():
@@ -102,6 +143,8 @@ def main() -> int:
     print(f"  set GHIRBAL_MODEL_PATH={model_path}")
     print(f"  set GHIRBAL_LLAMA_DIR={llama_dir}")
     print(f"  set GHIRBAL_INFERENCE_MODEL_SHA256={MANIFEST['sha256']}")
+    print(f"  set GHIRBAL_ENTAILMENT_MODEL_PATH={nli_files['onnx/model.onnx']}")
+    print(f"  set GHIRBAL_ENTAILMENT_TOKENIZER_PATH={nli_files['tokenizer.json']}")
     print("  uv run python -m ghirbal")
     return 0
 

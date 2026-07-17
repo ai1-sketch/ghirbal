@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     # bytes is an in-process fact known only to the supervisor, passed to build_application as an
     # argument — never config, so env can't forge a VERIFIED provenance (red-team, INV-6).
 
+    # The entailment model that grounds each claim in its own evidence (ADR-0027). Both empty ->
+    # no checker, and the grounding check is a no-op: it can only ever ADD a review, so an
+    # unconfigured install scores exactly as it did before, never a silent pass.
+    entailment_model_path: str = ""  # the mDeBERTa-v3-xnli ONNX (fp32 — int8 was measured broken)
+    entailment_tokenizer_path: str = ""  # its tokenizer.json
+
     log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
     parse_timeout_seconds: float = 10.0  # hard wall for a binary parse in its subprocess (ADR-0019)
 

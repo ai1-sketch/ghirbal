@@ -1,0 +1,132 @@
+"""The real entailment checker: mDeBERTa-v3-xnli on CPU, via ONNX Runtime (ADR-0027).
+
+R-ARCH-1: ``onnxruntime`` and ``tokenizers`` appear ONLY in this file. Everything model-specific --
+the hypothesis template, the decision threshold, the refusal to judge quantities -- is knowledge
+about THIS model, so it lives here and not in the use-case. The port stays a plain question.
+
+Every number below was measured on a Gulf-CV set (Arabic + English + cross-lingual), not taken from
+a model card; see ADR-0027 for the table and `tests/contract/test_entailment_onnx.py` for the guard.
+"""
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false, reportMissingParameterType=false
+# ^ onnxruntime (a C++ binding) ships no type stubs; its use is confined to this adapter.
+
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+from typing import cast
+
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
+
+from ghirbal.application.ports.entailment import (
+    Entailment,
+    EntailmentRequest,
+    EntailmentResult,
+)
+
+logger = logging.getLogger(__name__)
+
+# The model's own label order (config.json id2label): 0=entailment, 1=neutral, 2=contradiction.
+_ENTAILMENT = 0
+_MAX_TOKENS = 512  # the checkpoint's max_position_embeddings — longer input is truncated, not split
+
+# Measured on the Gulf-CV set, fp32: gold-supported claims sit at median P(entailment) 0.97, while
+# ungrounded ones sit at median 0.006 with p90 0.054 — the two are decisively separated, so the
+# threshold sits in the empty middle. 0.10 catches 93% of ungrounded claims for an 8% false-review
+# rate; raising it buys ~4% more at double the false reviews. Below LOW we dare say "not entailed";
+# above HIGH we say "entailed"; the gap is UNKNOWN, which claims nothing either way (INV-4).
+_LOW = 0.10
+_HIGH = 0.50
+
+# NLI is documented-weak on quantities (EQUATE: no gain over a majority baseline), and we measured
+# it: "eight years" vs "5 years required" reads as CONTRADICTION. A rubric line asking for an
+# amount is therefore something this model cannot answer -- UNKNOWN, not a guess. The comparison
+# stays in code, where it is exact.
+#
+# `\d` alone is a trap we walked into: it is Unicode-aware (it does catch ٥ and ۵), but Arabic
+# spells the number as a WORD -- "خمس سنوات" -- so a digit-only guard sails past the single most
+# common Gulf rubric line and false-flags a qualified Arabic candidate. English does it too ("five
+# years"). What a CV rubric actually quantifies is nearly always DURATION, so we key on the unit
+# rather than chase number words in two languages: measured to catch every phrasing we could
+# construct at zero cost to the requirements we do check. Over-matching here is the safe direction
+# -- it forgoes a check, it never invents a review. Not gameable: the hypothesis is the HUMAN's
+# rubric text (only the premise is untrusted), so an applicant cannot dodge the check.
+_QUANTITY = re.compile(
+    r"\d"
+    r"|\b(?:years?|months?)\b"
+    r"|\b(?:سنة|سنوات|سنتين|سنتان|عام|عامين|أعوام|شهر|شهور|أشهر)\b",
+    re.IGNORECASE,
+)
+
+_ARABIC_LETTER = re.compile(r"[؀-ۿ]")
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - float(np.max(logits))
+    exponentiated = np.exp(shifted)
+    return exponentiated / float(np.sum(exponentiated))
+
+
+def _as_hypothesis(requirement: str) -> str:
+    """A requirement is a noun phrase ("AWS certification"); XNLI wants a claim about someone.
+
+    Measured: the bare phrase scores 88.1% and the templated claim 89.8%, but the real gain is
+    separation -- ungrounded claims drop from p90 0.32 to p90 0.05, which is what a threshold
+    needs. Arabic requirements get an Arabic frame; an English frame around Arabic text scores
+    worse and is the kind of thing that quietly penalises the applicants we exist to serve.
+    """
+    if _ARABIC_LETTER.search(requirement):
+        return f"المرشح لديه {requirement}."
+    return f"The candidate has {requirement}."
+
+
+class OnnxEntailmentChecker:
+    """Local NLI over ONNX Runtime. Loads the model once; `check` is a pure forward pass."""
+
+    def __init__(self, model_path: Path, tokenizer_path: Path, *, threads: int = 4) -> None:
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = threads
+        # INV-1: pin the CPU provider. onnxruntime advertises AzureExecutionProvider by default --
+        # a provider that would send text to a remote endpoint. Naming the list is what keeps a
+        # CV on this machine; never let it fall back to whatever happens to be installed.
+        self._session = ort.InferenceSession(
+            str(model_path), options, providers=["CPUExecutionProvider"]
+        )
+        self._input_names = {i.name for i in self._session.get_inputs()}
+        self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self._tokenizer.enable_truncation(max_length=_MAX_TOKENS)
+
+    def check(self, request: EntailmentRequest) -> EntailmentResult:
+        if _QUANTITY.search(request.hypothesis):
+            return EntailmentResult(Entailment.UNKNOWN)
+        try:
+            probabilities = self._probabilities(request)
+        except Exception as exc:  # noqa: BLE001 — a checker fault must not fail a scoring run
+            # The TYPE only, deliberately: `logger.exception` would attach the traceback, and a
+            # tokenizer that echoes its input in the message would put CV text in the log
+            # (R-PII-1). A supplementary check that fails leaves the claim unanswered, never a
+            # silent pass -- UNKNOWN adds no review, and the CV's own review triggers still stand.
+            logger.error("event=entailment_failed error=%s", type(exc).__name__)
+            return EntailmentResult(Entailment.UNKNOWN)
+        entailment = float(probabilities[_ENTAILMENT])
+        if entailment < _LOW:
+            return EntailmentResult(Entailment.NOT_ENTAILED, confidence=1.0 - entailment)
+        if entailment >= _HIGH:
+            return EntailmentResult(Entailment.ENTAILED, confidence=entailment)
+        return EntailmentResult(Entailment.UNKNOWN, confidence=entailment)
+
+    def _probabilities(self, request: EntailmentRequest) -> np.ndarray:
+        encoded = self._tokenizer.encode(request.premise, _as_hypothesis(request.hypothesis))
+        feed = {
+            "input_ids": np.array([encoded.ids], dtype=np.int64),
+            "attention_mask": np.array([encoded.attention_mask], dtype=np.int64),
+        }
+        if "token_type_ids" in self._input_names:
+            feed["token_type_ids"] = np.array([encoded.type_ids], dtype=np.int64)
+        # run() is typed as possibly returning SparseTensor; this graph's single output is a dense
+        # [1, 3] logit array (entailment/neutral/contradiction) — cast, as the PDF adapter does.
+        logits = cast(np.ndarray, self._session.run(None, feed)[0])
+        return _softmax(logits[0])

@@ -51,6 +51,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     to_response,
 )
 from ghirbal.application.ports.document import DocumentParser
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.ports.rubric_store import RubricStore
@@ -88,6 +89,7 @@ class _Deps:
     repo: ScorecardRepository
     rubric_store: RubricStore
     batch_runner: BatchJobRunner
+    entailment: EntailmentChecker | None = None
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
@@ -274,7 +276,9 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
                 filename=body.filename,
                 rubric=_approved_rubric(body.rubric_version, deps.rubric_store),
             )
-            result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
+            result = analyze_and_store(
+                request, deps.parser, deps.backend, deps.repo, entailment=deps.entailment
+            )
         except binascii.Error as exc:
             raise HTTPException(status_code=422, detail="invalid CV content") from exc
         except ResourceLimitExceeded as exc:
@@ -314,12 +318,13 @@ async def _safe_validation_error(_request: Request, exc: Exception) -> Response:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-config knobs
+def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-config knobs
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
     rubric_store: RubricStore,
     *,
+    entailment: EntailmentChecker | None = None,
     allowed_hosts: list[str] | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
 ) -> FastAPI:
@@ -337,6 +342,8 @@ def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-con
     # can't slip past the header fast-path (red-team D3). Added LAST -> outermost, above the
     # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.
     api.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
-    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo))
-    _register_routes(api, _Deps(parser, backend, repo, rubric_store, runner), csrf_token)
+    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo, entailment))
+    _register_routes(
+        api, _Deps(parser, backend, repo, rubric_store, runner, entailment), csrf_token
+    )
     return api

@@ -1,6 +1,6 @@
 # 0027 — Ground a claim in its own evidence, with a model that takes no instructions
 
-- Status: **Accepted — port + wiring SHIPPED (2026-07-17)**; the real NLI adapter is the next step.
+- Status: **Accepted — shipped and measured (2026-07-17).**
 - Date: 2026-07-17
 - Builds on: INV-2 (code computes the number), INV-3 (evidence = validated block ids), INV-4/5
   (fail closed to review; never auto-reject), ADR-0025 (injection detection), ADR-0026 (hidden text).
@@ -50,14 +50,60 @@ Rules, all deliberate:
 
 - The residual verdict-flip risk now gets an independent check that injection cannot talk to — the
   first defense in this codebase that is not either structural or a heuristic.
-- Cost is bounded: it runs only on claiming verdicts, and only adds review.
-- **Honest limits, to be measured before the real adapter is trusted:** the intended model
-  (`MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, **MIT**, ~0.3B, ONNX-able on CPU)
-  scores **XNLI Arabic 0.794 vs English 0.871** — and that number is on *machine-translated* XNLI, so
-  real Gulf-CV Arabic will differ. NLI is documented-weak on **numbers, dates and negation** (EQUATE:
-  NLI models show no gain over a majority baseline on quantitative reasoning), so a threshold like
-  "5+ years ≥ 3 required" must stay in code and never rest on this check. Cross-lingual pairs (Arabic
-  premise, English hypothesis) are unverified and load-bearing — test before trusting.
-- This ADR ships the **port, the grounding use-case, the wiring and the fakes** (gate-green, no new
-  runtime dependency, inert by default). The real adapter + its Arabic/English measurement is the next
-  step; until it is measured, the honest status is "architecture ready, effectiveness unproven".
+- **What it really buys, stated precisely:** it does not make lying impossible. It reduces injection
+  to *plain lying*. To pass the check an applicant must write text that genuinely entails the
+  requirement — i.e. claim the qualification outright, in their own words, where the recruiter reads
+  it as a quote next to the verdict. The attacker loses the ability to smuggle a verdict past a human
+  and is left with a claim the human is already there to judge (INV-5). That is the honest ceiling,
+  and it is the right one.
+- Cost: 1.1 GB RAM + ~40 ms per claiming verdict, on CPU, loaded once at startup. It runs only on
+  claiming verdicts and only adds review. Unconfigured ⇒ no-op, so nothing regresses without it.
+
+## Measured (not quoted from a model card)
+
+`MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` (**MIT**, 0.3B), on a 59-pair Gulf-CV
+set — real CV phrasing, Arabic + English + cross-lingual, plus our own injection corpus:
+
+| build | hypothesis | accuracy | verdict |
+|---|---|---|---|
+| fp32 | bare phrase | 88.1% | — |
+| **fp32** | **templated claim** | **89.8%** | **shipped** |
+| int8 (`model_quantized.onnx`) | templated claim | 57.6% | **rejected** |
+
+Three findings, each of which changed the code:
+
+1. **int8 is unusable** — and dangerously so. The obvious choice for an offline app (339 MB vs
+   1.1 GB, sitting in the same repo) collapses to "neutral" for everything: gold-supported claims
+   fall from median P(entailment) 0.97 to 0.24, overlapping the ungrounded ones entirely. It scores
+   a *perfect* 10/10 on injections — because it says "not entailed" to everything — while
+   false-reviewing **71%** of genuine candidates at any threshold that catches attacks. A security
+   number read without its precision twin would have shipped this.
+2. **The template earns its keep by separation, not accuracy.** +1.7pp looks like noise; the real
+   gain is ungrounded claims dropping from p90 0.32 → 0.05, which is what makes a threshold
+   possible. Hence `_LOW = 0.10`: **93% of ungrounded claims caught for an 8% false-review rate.**
+   Arabic requirements get an Arabic frame — an English frame around Arabic text scores worse.
+3. **A digit-only quantity guard is an Arabic-fairness bug.** `\d` is Unicode-aware (it catches ٥
+   and ۵) but Arabic spells the number as a word — **"خمس سنوات"** — the single most common Gulf
+   rubric line. A digit-only guard sails past it and, because this model reads "eight years" vs
+   "5 years" as *contradiction*, would have sent qualified Arabic applicants to review at a higher
+   rate than English ones: a fairness failure wearing a security badge. The guard keys on the
+   duration **unit** in both languages instead (measured: catches every phrasing we could construct,
+   at zero cost to the requirements we do check). Quantity comparison stays in code, where it is
+   exact. Not gameable — the hypothesis is the human's rubric text, never the applicant's.
+
+Remaining known weakness: "قدت فريقًا مكونًا من ستة مهندسين" → "خبرة في قيادة الفرق" reads as
+*neutral* (led a team ⇒ leadership experience needs an inferential step). It costs a needless review,
+never a missed attack — the failure direction we chose.
+
+## Guards
+
+- `tests/contract/test_entailment_onnx.py` (`pytest -m entailment`) pins all of the above against
+  the real model: injections in both languages, genuine matches, Arabic parity, the quantity
+  refusal, and that the session is CPU-only.
+- **INV-1 detail worth knowing:** `onnxruntime` advertises `AzureExecutionProvider` by default — a
+  provider that would send CV text to a remote endpoint. The adapter names `["CPUExecutionProvider"]`
+  explicitly and a test asserts it. Never inherit a provider default.
+- `tests/api/test_entailment_wiring.py` proves the port is actually reached through `/analyze`, with
+  a control that fails if the flag comes from anything else. Its CV is deliberately text ADR-0025
+  does *not* catch: a blatant payload would be flagged upstream and the test would pass with the
+  port unplugged.
