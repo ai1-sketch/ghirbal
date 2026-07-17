@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import FastAPI
 
 from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.outbound.entailment.onnx import OnnxEntailmentChecker
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
@@ -21,6 +23,7 @@ from ghirbal.adapters.outbound.parsing.subprocess_parser import SubprocessDocume
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.bootstrap.settings import Settings, load_settings
 from ghirbal.domain.value_objects import ZERO_SHA256, ProvenanceTrust
@@ -56,7 +59,7 @@ def build_application(
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     text_parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
-    # The native (pypdfium2 / lxml) parsers run in a hard-timeout subprocess so a crafted file that
+    # The native (PyMuPDF / lxml) parsers run in a hard-timeout subprocess so a crafted file that
     # hangs or segfaults their C code can't wedge/kill the server (ADR-0019). Text stays in-process.
     timeout = settings.parse_timeout_seconds
     pdf_parser = SubprocessDocumentParser(
@@ -77,6 +80,14 @@ def build_application(
         )
     else:
         backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake
+    # ADR-0027: the check an injection cannot talk to. Unconfigured -> None -> a no-op; the
+    # 1.1 GB session is built once here, never per request.
+    entailment: EntailmentChecker | None = None
+    if settings.entailment_model_path and settings.entailment_tokenizer_path:
+        entailment = OnnxEntailmentChecker(
+            Path(settings.entailment_model_path), Path(settings.entailment_tokenizer_path)
+        )
+
     repo = SqliteScorecardRepository(settings.db_path)
     rubric_store = SqliteRubricStore(settings.db_path)
 
@@ -89,5 +100,12 @@ def build_application(
         settings.host,
         settings.port,
     )
-    api = create_app(parser, backend, repo, rubric_store, allowed_hosts=settings.allowed_hosts)
+    api = create_app(
+        parser,
+        backend,
+        repo,
+        rubric_store,
+        entailment=entailment,
+        allowed_hosts=settings.allowed_hosts,
+    )
     return Application(settings=settings, api=api)

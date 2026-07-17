@@ -23,6 +23,10 @@ from ghirbal.domain.value_objects import (
 # CV text budget (R-SEC-2) — the SAME ceiling the parsers apply to extracted text (domain.limits).
 MAX_CONTENT_CHARS = MAX_CV_TEXT_CHARS
 MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
+# Above this many uploaded CVs, the wizard offers a "quick test" (score one CV, chosen
+# deterministically) before the whole batch, so the recruiter sees a real result first (ADR-0024).
+# Injected as a <meta> like MAX_BATCH_CVS so the client threshold can't drift from the server's.
+TEST_GATE_MIN_CVS = 5
 
 # Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES is single-sourced in domain.limits (the
 # parsers and Settings import the same value — no drift). MAX_CV_B64_CHARS bounds the base64 field
@@ -69,10 +73,28 @@ class CreateRubricRequest(BaseModel):
     # The human writes both boxes; the JD is judging context, not a source of requirements (0022).
     nice_to_have_text: str = Field(default="", max_length=MAX_CONTENT_CHARS)
     jd_context: str = Field(default="", max_length=MAX_CONTENT_CHARS)
+    # Override for the rare misread: the human insists the boxes ARE criteria (not a pasted
+    # document), so the server skips the document-check and assembles. Authorship stays sovereign
+    # (INV-8) — the assist may decline to manufacture criteria, but it never blocks a real list.
+    force_criteria: bool = False
+    # HONEST origin (ADR-0024, Codex): the wizard sets this True when the criteria are our own
+    # unedited suggestion (correct-by-construction — /suggest already classified the JD + extract
+    # emits only criteria lines), so the wrong-box classify is skipped. Distinct from force_criteria
+    # (a human OVERRIDE of a warning); this is a provenance fact, not an override.
+    criteria_suggested: bool = False
 
 
 class SuggestRequirementsRequest(BaseModel):
     jd_text: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
+
+    @model_validator(mode="after")
+    def _non_blank(self) -> SuggestRequirementsRequest:
+        # min_length=1 lets whitespace-only through, so /suggest returned a misleading
+        # not_a_job_description:false + empty draft while /rubric 422'd it (Codex GH-QA-001).
+        # A JD must carry real text; reject blank at the boundary, like the empty-input path.
+        if not self.jd_text.strip():
+            raise ValueError("jd_text must not be blank")
+        return self
 
 
 class SuggestedCriteriaOut(BaseModel):
@@ -94,12 +116,14 @@ class RubricOut(BaseModel):
     version: str
     approved: bool
     requirements: list[RequirementOut]
-    # The model judged the pasted criteria a whole document (a CV/JD), not a list — a wrong-box
-    # mistake the confirm screen warns about (ADR-0022). A warning only; nothing is blocked.
+    # True ONLY when the model judged the criteria box to hold a whole document (a CV/JD), not a
+    # list — so the server assembled NOTHING (version/requirements empty), symmetric with /suggest
+    # refusing a CV in the JD box (ADR-0022). The confirm screen shows the wrong-box warning and an
+    # override (force_criteria). A warning that manufactures no garbage — never a block (INV-8).
     criteria_look_like_document: bool = False
 
 
-def rubric_to_out(rubric: Rubric, criteria_look_like_document: bool = False) -> RubricOut:
+def rubric_to_out(rubric: Rubric) -> RubricOut:
     return RubricOut(
         version=rubric.version,
         approved=rubric.approved,
@@ -107,7 +131,6 @@ def rubric_to_out(rubric: Rubric, criteria_look_like_document: bool = False) -> 
             RequirementOut(id=r.id, text=r.text, category=r.category, source=r.source)
             for r in rubric.requirements
         ],
-        criteria_look_like_document=criteria_look_like_document,
     )
 
 

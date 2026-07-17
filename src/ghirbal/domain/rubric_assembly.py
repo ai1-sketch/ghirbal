@@ -65,5 +65,9 @@ def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") 
         version=rubric_version(requirements, jd_context),
         approved=False,
         jd_context=jd_context,
+        # STRUCTURAL check only on the JD (not the natural-language one): the JD is recruiter-made
+        # and its flag rides with the rubric to EVERY CV in the batch, so NL false positives here
+        # would flood the whole roster with review flags (red-team). A CV pasted into the JD box is
+        # already caught by the wrong-box classifier at /rubric/suggest (ADR-0022/0023).
         injection_suspected=has_injection_markers(jd_context) if jd_context else False,
     )

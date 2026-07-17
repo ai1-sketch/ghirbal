@@ -62,7 +62,10 @@ class LlamaCppBackend:
             "n_predict": request.max_tokens,
             "temperature": 0.0,  # greedy decoding for determinism (INV-6)
             "seed": request.seed,
-            "cache_prompt": True,
+            # Prefix-KV reuse across requests. On for scoring (default), OFF for the wrong-box
+            # classifiers (see InferenceRequest.cache_prompt) so a borderline verdict can't flip on
+            # reused-vs-fresh state — reproducible for the same input (INV-6).
+            "cache_prompt": request.cache_prompt,
         }
         if request.grammar is not None:
             payload["grammar"] = request.grammar

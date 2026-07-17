@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from ghirbal.application.ports.document import DocumentParser
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
@@ -28,6 +29,8 @@ class AnalysisPorts:
     parser: DocumentParser
     backend: InferenceBackend
     repo: ScorecardRepository
+    # Optional (ADR-0027): absent -> the grounding check is a no-op, never a silent pass.
+    entailment: EntailmentChecker | None = None
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,9 @@ def score_batch(
 def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts, cv_index: int) -> BatchItem:
     try:
         request = AnalyzeCvRequest(cv.cv_id, cv.data, cv.filename, rubric)
-        result = analyze_and_store(request, ports.parser, ports.backend, ports.repo)
+        result = analyze_and_store(
+            request, ports.parser, ports.backend, ports.repo, entailment=ports.entailment
+        )
         card = result.scorecard  # already in hand — carry the band scalars, no re-fetch (ADR-0016)
         summary = BandSummary(card.coverage.percent, card.needs_review, card.coverage.must_have_gap)
         return BatchItem(cv.cv_id, cv.filename, result.scorecard_id, None, summary)

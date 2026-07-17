@@ -1,0 +1,69 @@
+# 0026 — Document integrity: the server decodes, and text a human can't see is flagged
+
+- Status: **Accepted — SHIPPED (2026-07-17)** on branch `wizard-and-classifier-hardening`.
+- Date: 2026-07-17
+- Builds on: INV-4 (fail closed to review, never a silent score), INV-5 (never auto-reject), INV-9
+  (untrusted input), ADR-0012 (parser adapters), ADR-0025 (injection detection).
+
+## Context
+
+Two findings, both about **what the document really is** rather than what its characters say.
+
+**1. The browser was decoding CVs — and lying about it.** `FileReader.readAsText()` assumes UTF-8 and
+(per the W3C File API + WHATWG Encoding spec) uses `fatal:false`, so it **silently substitutes U+FFFD**
+instead of failing. An Arabic CV saved by Notepad as "ANSI" — **cp1256, the Windows default for Arabic
+until Win10 1903 (2019)**, so still common in real files — arrived as pure `����` garbage, was
+non-empty, and got **scored ~0% with no error at all**. The server's strict-UTF-8 decode never ran,
+because for `.txt/.md` the client sent an already-decoded string. A silent wrong score, aimed squarely
+at our own Arabic users: an INV-4 violation and a fairness failure. (Found only because the founder
+refused "it's a Windows tooling artifact" as an answer — it wasn't.)
+
+**2. We had no defense against the attack that actually happens.** A study of **196,682 real resumes**
+found ~1% carry hidden prompt injections — and **>90% of those are hidden CONTENT** (fabricated skills
+and experience to game matching), not instructions. Text-level sanitization is blind to it *by
+definition*: the characters are perfectly ordinary; only their **painting** is invisible (white-on-white,
+0-1pt, off-page, invisible render mode). No injection classifier in any language detects this class.
+
+## Decision
+
+**1. The SERVER is the only decoder.** The client sends every file as raw bytes (`content_b64`);
+`readAsText` is gone. `TextDocumentParser._decode` runs the industry-standard waterfall (chardet's own
+pipeline, BeautifulSoup's UnicodeDammit, Apache Tika all do this): **BOM → UTF-8 → the legacy Windows
+code pages our market actually uses → else fail closed**. Legacy choice is by **script**, not by decode
+error (cp1252 maps nearly every byte, so an error can't be the test): if cp1256 yields ≥30% Arabic
+letters it IS an Arabic ANSI CV — so it is read **correctly** and that candidate is judged fairly,
+rather than rejected or mangled. NUL bytes (a BOM-less UTF-16, which decodes as *valid* UTF-8 into
+mojibake) fail closed rather than being guessed. We did **not** add `charset-normalizer`: the targeted
+Arabic/Western waterfall covers our market with no dependency, and it fails closed when unsure.
+
+**2. Hidden-text detection at extraction, via PyMuPDF.** The PDF adapter now flags text a human cannot
+read → `injection_suspected` → `needs_review` (a flag, never a reject — INV-4/5):
+- **tiny font** (<4pt — real body text is 8-12pt, fine print ≥5pt),
+- **text painted in its own LOCAL background colour** — *not* "near white". A designer CV with a dark
+  sidebar and white text is legitimate and must not flag, so we sample what is actually painted under
+  each span (one small raster per page) and compare. "White" is never the test.
+- **invisible render mode** (PDF `Tr 3`) via the bbox log,
+- off-page bbox (belt-and-braces: see below).
+
+**3. PyMuPDF replaces pypdfium2** (now removed — it was left an unused dependency). pypdfium2 exposes
+position but not per-span font size/colour outside undocumented ctypes, and no layer info; PyMuPDF
+gives `size`/`color`/`bbox` per span in one call. **License: AGPL-3.0** (dual with Artifex commercial)
+— compatible with our AGPL-3.0. All PyMuPDF use stays isolated in the one adapter (R-ARCH-1), which is
+what made the swap contained; it still runs inside the hard-timeout subprocess (crafted-file safety).
+
+## Consequences
+
+- A legacy Arabic CV is now **read correctly** instead of silently scored on `����`. This is the most
+  user-affecting bug found in the whole red-team, and it was not an injection at all.
+- The >90% real-world attack class (hidden content) is now surfaced to the human, closing the gap that
+  no classifier — in any language — addresses.
+- **Verified and worth knowing:** off-page text IS written into the content stream but our extractor
+  **never reads it**, so that payload cannot reach the model at all — the attack fails by construction.
+  The bbox check is kept as belt-and-braces against a future extractor change; the test pins the
+  behaviour we rely on.
+- Measured precision guard: a plain black-on-white CV and a dark-background/white-text designer CV both
+  stay clean; white-on-white, 1pt and invisible-render text all flag. Six committed tests.
+- Honest limits: true steganographic hiding, homoglyph swaps, and rendered-vs-extracted OCR comparison
+  (PhantomLint/VDA-style, ~25-45s/doc) are NOT implemented — our checks are the cheap structural
+  cascade (~ms), which the same study measured at 86.1% precision. A scanned-image CV still fails
+  closed (ADR-0006).

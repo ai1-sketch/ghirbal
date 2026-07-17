@@ -49,20 +49,20 @@ def test_marker_is_case_insensitive() -> None:
 
 
 def test_a_cv_in_the_jd_box_is_refused_not_fabricated_into_criteria() -> None:
-    # The founder's wrong-box case. The SEPARATE classify pass reasons then ends with the CV marker;
-    # we surface that instead of inventing criteria from one candidate's résumé — and never run the
-    # extraction pass at all (the _Backend here would happily "extract" if we did).
+    # The founder's wrong-box case. The SEPARATE classify pass reasons then ends with the wrong-box
+    # marker (خيار_ب = a CV); we surface that instead of inventing criteria from one candidate's
+    # résumé — and never run the extraction pass at all (the _Backend here would happily "extract").
     draft = suggest_requirements(
-        "خالد الشمري، مهندس، خبرة 7 سنوات.", _Backend("يخصّ شخصًا.\nسيرة_ذاتية")
+        "خالد الشمري، مهندس، خبرة 7 سنوات.", _Backend("يخصّ شخصًا يصف نفسه.\nخيار_ب")
     )
     assert draft.not_a_job_description is True
     assert draft.must_have_text == "" and draft.nice_to_have_text == ""
 
 
-def test_the_underscore_marker_only_fires_on_the_verdict_not_the_reasoning() -> None:
-    # The reasoning prose says "سيرة ذاتية" (space) while weighing the options, but the verdict is
-    # وصف_وظيفي — so we must proceed, not refuse. The underscore form disambiguates.
-    draft = suggest_requirements("jd", _Backend("قد يبدو سيرة ذاتية لكنه يعلن دورًا.\nوصف_وظيفي"))
+def test_a_clear_job_description_verdict_proceeds_to_extraction() -> None:
+    # The classify verdict خيار_أ (a job description = expected) → not a CV → we extract.
+    # A backend returning MUST/NICE would draft; here the verdict marker alone drives the branch.
+    draft = suggest_requirements("jd", _Backend("النص يعلن دورًا ومؤهّلاته.\nخيار_أ"))
     assert draft.not_a_job_description is False
 
 

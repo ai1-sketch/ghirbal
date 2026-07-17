@@ -5,10 +5,19 @@
 // guessing a fallback that could silently drift from the server — same fail-loud stance as the
 // band/verdict contract (ADR-0018).
 export function maxBatchCvs() {
-  const el = document.querySelector('meta[name="ghirbal-max-batch"]');
+  return _intMeta("ghirbal-max-batch");
+}
+
+// Above this many uploaded CVs the wizard offers a quick single-CV test first (TEST_GATE_MIN_CVS).
+export function testGate() {
+  return _intMeta("ghirbal-test-gate");
+}
+
+function _intMeta(name) {
+  const el = document.querySelector(`meta[name="${name}"]`);
   const n = el && el.content ? parseInt(el.content, 10) : NaN;
   if (!Number.isInteger(n) || n <= 0) {
-    throw new Error("missing or invalid ghirbal-max-batch meta");
+    throw new Error(`missing or invalid ${name} meta`);
   }
   return n;
 }

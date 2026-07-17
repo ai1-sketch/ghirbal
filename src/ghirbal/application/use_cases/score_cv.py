@@ -14,12 +14,14 @@ import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import (
     InferenceBackend,
     InferenceRequest,
     InferenceResult,
     StopReason,
 )
+from ghirbal.application.use_cases.grounding import ungrounded_requirement_ids
 from ghirbal.application.use_cases.scoring_grammar import (
     KEY_REQUIREMENT_ID,
     KEY_REQUIREMENTS,
@@ -237,12 +239,14 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
     return _Outcome(_judgments(answer, rubric), answer, laundered_reasoning=laundered)
 
 
-def score_cv(
+def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts needs_review folds in
     cv_id: str,
     blocks: tuple[Block, ...],
     rubric: Rubric,
     backend: InferenceBackend,
+    *,
     injection_suspected: bool = False,
+    entailment: EntailmentChecker | None = None,
 ) -> Scorecard:
     if not rubric.approved:
         logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
@@ -266,8 +270,13 @@ def score_cv(
     injection_suspected = (
         injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
     )
+    # The one thing an injection can still steal is a flipped verdict, so ask a model with no
+    # instruction surface whether each claim's own cited text entails it (ADR-0027). It only ever
+    # ADDS a review: verdicts and the number are untouched (INV-2), and no checker => a no-op.
+    ungrounded = ungrounded_requirement_ids(scored, rubric, entailment)
     needs_review = (
-        injection_suspected  # a CV that attacked the prompt is never a silent strong fit (FIX-3)
+        injection_suspected  # a DETECTED prompt attack → review (best-effort; evadable, ADR-0025)
+        or bool(ungrounded)  # a claim its own evidence does not support (ADR-0027)
         or coverage.percent is None
         or coverage.must_have_gap
         or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
@@ -277,12 +286,13 @@ def score_cv(
         # (INV-4). Reasons as flags/counts; never the CV text or the offending injection payload.
         logger.warning(
             "event=needs_review rubric_version=%s injection=%s percent_none=%s "
-            "must_have_gap=%s unassessable=%s",
+            "must_have_gap=%s unassessable=%s ungrounded=%s",
             rubric.version,
             injection_suspected,
             coverage.percent is None,
             coverage.must_have_gap,
             coverage.unassessable,
+            len(ungrounded),  # a COUNT: never the requirement text or the CV's words (R-PII-1)
         )
     provenance = Provenance(
         model_id=result.model_id,

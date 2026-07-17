@@ -37,6 +37,13 @@ class InferenceRequest:
     # pass to stop AT the notes fence — a small model left unbounded rambles on and echoes the whole
     # template, hitting the token ceiling and reporting TRUNCATED even after reasoning correctly.
     stop: tuple[str, ...] = ()
+    # May the runtime reuse a cached KV prefix from a PRIOR request sharing this prefix? True
+    # (default) keeps the scoring path. The wrong-box classifiers set it False so the verdict is a
+    # function of the INPUT ALONE, not request history — INV-6 (same inputs = same outputs) held by
+    # construction. Measured (ADR-0023 F6): stable either way on this model (cf. ADR-0022 §10) — the
+    # honest reason is history-independence, not an observed flip; a one-shot classify gains nothing
+    # from prefix reuse, so False costs nothing. Not, alone, bitwise determinism across hardware.
+    cache_prompt: bool = True
 
 
 @dataclass(frozen=True)

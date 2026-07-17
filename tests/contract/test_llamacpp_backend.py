@@ -98,6 +98,21 @@ def test_stop_sequences_are_forwarded() -> None:
     assert result.stop_reason is StopReason.COMPLETE  # stopping there is a clean end, not a cut
 
 
+def test_cache_prompt_defaults_on_and_is_forwarded_off() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"content": "{}"})
+
+    # Default: on (scoring path keeps prefix reuse).
+    _backend(handler).infer(InferenceRequest(prompt="p"))
+    assert captured["cache_prompt"] is True
+    # The classifiers turn it off so a borderline verdict can't flip on reused state (INV-6).
+    _backend(handler).infer(InferenceRequest(prompt="p", cache_prompt=False))
+    assert captured["cache_prompt"] is False
+
+
 def test_non_200_is_invalid_response() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(503)

@@ -14,7 +14,7 @@ from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded
 
 
 class _HangingParser:
-    """Never returns within the timeout — stands in for a native pypdfium2/lxml hang."""
+    """Never returns within the timeout — stands in for a native PyMuPDF/lxml hang."""
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         time.sleep(30)

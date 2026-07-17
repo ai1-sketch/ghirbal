@@ -35,6 +35,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     MAX_CONTENT_CHARS,
     MAX_CV_B64_CHARS,
     MAX_CV_BYTES,
+    TEST_GATE_MIN_CVS,
     AnalyzeRequest,
     BatchCvIn,
     BatchRequest,
@@ -50,6 +51,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     to_response,
 )
 from ghirbal.application.ports.document import DocumentParser
+from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.ports.rubric_store import RubricStore
@@ -87,6 +89,7 @@ class _Deps:
     repo: ScorecardRepository
     rubric_store: RubricStore
     batch_runner: BatchJobRunner
+    entailment: EntailmentChecker | None = None
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
@@ -102,6 +105,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
         .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
         .replace("{{CATEGORIES}}", ",".join(c.value for c in RequirementCategory))
         .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
+        .replace("{{TEST_GATE}}", str(TEST_GATE_MIN_CVS))
     )
 
     @api.get("/", response_class=HTMLResponse)
@@ -122,20 +126,30 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
 
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
-        # Warn (never block, INV-8) if the human pasted a whole document into the criteria box. The
-        # model decides by TYPE, not length — a length rule can't (a long criterion is legit, a
-        # newline-pasted document is all-short-lines). Runs before assembly so the flag rides the
-        # confirm screen the human reviews.
-        looks_like_document = criteria_look_like_document(
-            body.must_have_text, body.nice_to_have_text, deps.backend
-        )
+        # Don't manufacture requirements from a pasted document (the ADR-0022 sin) — symmetric with
+        # /suggest refusing a CV in the JD box. The model decides by TYPE, not length (a long
+        # criterion is legit; a newline-pasted document is all-short-lines). Detect FIRST and, if it
+        # is a document, assemble and store NOTHING — return only the wrong-box flag. force_criteria
+        # is the human's override for the rare misread, so a real list is never blocked (INV-8).
+        # Skip the classify for our own unedited suggestion (criteria_suggested) — correct by
+        # construction — or when the human overrode a warning (force_criteria). Otherwise classify.
+        if (
+            not body.force_criteria
+            and not body.criteria_suggested
+            and criteria_look_like_document(
+                body.must_have_text, body.nice_to_have_text, deps.backend
+            )
+        ):
+            return RubricOut(
+                version="", approved=False, requirements=[], criteria_look_like_document=True
+            )
         try:
             rubric = create_rubric(
                 body.must_have_text, store, body.nice_to_have_text, body.jd_context
             )
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        return rubric_to_out(rubric, looks_like_document)
+        return rubric_to_out(rubric)
 
     @api.post("/rubric/suggest")
     def suggest_route(body: SuggestRequirementsRequest) -> SuggestedCriteriaOut:
@@ -262,7 +276,9 @@ def _register_analysis_routes(api: FastAPI, deps: _Deps) -> None:
                 filename=body.filename,
                 rubric=_approved_rubric(body.rubric_version, deps.rubric_store),
             )
-            result = analyze_and_store(request, deps.parser, deps.backend, deps.repo)
+            result = analyze_and_store(
+                request, deps.parser, deps.backend, deps.repo, entailment=deps.entailment
+            )
         except binascii.Error as exc:
             raise HTTPException(status_code=422, detail="invalid CV content") from exc
         except ResourceLimitExceeded as exc:
@@ -302,12 +318,13 @@ async def _safe_validation_error(_request: Request, exc: Exception) -> Response:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-config knobs
+def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-config knobs
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
     rubric_store: RubricStore,
     *,
+    entailment: EntailmentChecker | None = None,
     allowed_hosts: list[str] | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
 ) -> FastAPI:
@@ -325,6 +342,8 @@ def create_app(  # noqa: PLR0913 — composition root: four ports + two edge-con
     # can't slip past the header fast-path (red-team D3). Added LAST -> outermost, above the
     # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.
     api.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
-    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo))
-    _register_routes(api, _Deps(parser, backend, repo, rubric_store, runner), csrf_token)
+    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo, entailment))
+    _register_routes(
+        api, _Deps(parser, backend, repo, rubric_store, runner, entailment), csrf_token
+    )
     return api

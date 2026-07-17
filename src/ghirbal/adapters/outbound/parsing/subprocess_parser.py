@@ -1,6 +1,6 @@
 """Run a document parser in a one-shot child process with a hard timeout (ADR-0019).
 
-The native parsers (pypdfium2, lxml) can hang or segfault on a crafted file — uninterruptible from a
+The native parsers (PyMuPDF, lxml) can hang or segfault on a crafted file — uninterruptible from a
 batch worker thread (no SIGALRM on Windows), and a segfault would kill the whole server and drop the
 in-flight batch (INV-4/5). This decorator isolates each binary parse in a child process it can
 hard-``terminate``: text stays in-process (no spawn cost, wrap only the binary parsers). It carries

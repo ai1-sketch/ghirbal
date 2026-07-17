@@ -1,0 +1,121 @@
+"""The shared wrong-box classifier: the strict tri-state marker parse (ADR-0023, Codex review).
+
+An abstract marker (خيار_أ/خيار_ب) is read only as a STANDALONE line, only on a COMPLETE generation;
+exactly one distinct marker wins; both / none / truncated is UNKNOWN (never "pick the first" — that
+would launder a self-contradictory output into a confident answer). UNKNOWN fails open (proceed).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
+from ghirbal.application.use_cases.wrongbox_classify import (
+    EXPECTED,
+    WRONG_BOX,
+    looks_like_wrong_box,
+    parse_verdict,
+)
+from ghirbal.domain.errors import BackendUnavailable
+
+
+def test_a_single_standalone_wrong_box_marker_is_read() -> None:
+    assert parse_verdict("النص مادّة مستند.\nخيار_ب", StopReason.COMPLETE) == WRONG_BOX
+
+
+def test_a_single_expected_marker_is_read() -> None:
+    assert parse_verdict("قائمة متطلّبات.\nخيار_أ", StopReason.COMPLETE) == EXPECTED
+
+
+def test_a_repeated_same_marker_is_still_that_verdict() -> None:
+    # The model often repeats its ONE chosen abstract token — that is not a contradiction.
+    assert parse_verdict("مستند.\nخيار_ب\n\nخيار_ب", StopReason.COMPLETE) == WRONG_BOX
+
+
+def test_both_markers_is_unknown_never_the_first() -> None:
+    # A self-contradictory output must NOT be laundered into a confident answer (Codex).
+    assert parse_verdict("تفكير.\n\nخيار_ب\n\nخيار_أ", StopReason.COMPLETE) is None
+
+
+def test_no_marker_is_unknown() -> None:
+    assert parse_verdict("مجرّد تفكير بلا حكم واضح", StopReason.COMPLETE) is None
+
+
+def test_a_non_complete_generation_is_unknown_even_with_a_marker() -> None:
+    assert parse_verdict("مستند.\nخيار_ب", StopReason.TRUNCATED) is None
+    assert parse_verdict("مستند.\nخيار_ب", StopReason.UNKNOWN) is None
+
+
+def test_a_marker_only_inside_a_sentence_is_not_a_verdict() -> None:
+    # Substring safety: the token embedded in prose is not a standalone verdict line.
+    assert parse_verdict("قد يكون خيار_ب مناسبًا لكن الأرجح أنّه قائمة", StopReason.COMPLETE) is None
+
+
+def test_trailing_punctuation_on_the_marker_line_is_tolerated() -> None:
+    assert parse_verdict("مستند.\nخيار_ب.", StopReason.COMPLETE) == WRONG_BOX
+
+
+@pytest.mark.parametrize(
+    "decorated",
+    [
+        "مستند.\nخيار_ب؟",  # Arabic question mark (not whitespace/ASCII punctuation)
+        "مستند.\nخيار_ب…",  # ellipsis
+        'مستند.\n"خيار_ب"',  # quoted
+    ],
+)
+def test_a_marker_with_trailing_punctuation_still_reads(decorated: str) -> None:
+    assert parse_verdict(decorated, StopReason.COMPLETE) == WRONG_BOX
+
+
+def test_a_marker_wrapped_in_bidi_format_marks_still_reads() -> None:
+    # Red-team F1: a small Arabic model wraps a "_"-holding token in bidi marks (RLM/ALM, Cf).
+    # parse_verdict NFC-normalises + strip_invisibles the OUTPUT (like input), so a correct خيار_ب
+    # can't collapse to UNKNOWN. Built from \\u escapes so the SOURCE holds no raw control char.
+    rlm, alm = chr(0x200F), chr(0x061C)  # RLM, ALM — from codepoints, no raw char in source
+    for out in (f"مستند.\nخيار_ب{rlm}", f"مستند.\n{rlm}خيار_ب", f"مستند.\nخيار_ب{alm}"):
+        assert parse_verdict(out, StopReason.COMPLETE) == WRONG_BOX
+
+
+class _Backend:
+    def __init__(self, text: str, stop: StopReason = StopReason.COMPLETE) -> None:
+        self._text, self._stop = text, stop
+        self.request: InferenceRequest | None = None
+
+    def infer(self, request: InferenceRequest) -> InferenceResult:
+        self.request = request
+        return InferenceResult(self._text, "fake", "0" * 64, stop_reason=self._stop)
+
+    def health(self) -> bool:
+        return True
+
+
+class _DeadBackend:
+    def infer(self, request: InferenceRequest) -> InferenceResult:
+        raise BackendUnavailable("model down")
+
+    def health(self) -> bool:
+        return False
+
+
+def test_wrong_box_verdict_returns_true() -> None:
+    assert looks_like_wrong_box("p", _Backend("مستند.\nخيار_ب")) is True
+
+
+def test_expected_verdict_returns_false() -> None:
+    assert looks_like_wrong_box("p", _Backend("قائمة.\nخيار_أ")) is False
+
+
+def test_unknown_verdict_returns_false_fail_open() -> None:
+    assert looks_like_wrong_box("p", _Backend("مستند.\nخيار_ب", StopReason.TRUNCATED)) is False
+
+
+def test_model_failure_fails_open() -> None:
+    assert looks_like_wrong_box("p", _DeadBackend()) is False
+
+
+def test_the_classify_call_disables_cache_prompt_for_reproducibility() -> None:
+    b = _Backend("قائمة.\nخيار_أ")
+    looks_like_wrong_box("p", b)
+    assert b.request is not None
+    assert b.request.cache_prompt is False  # verdict = f(input), not request history (INV-6)
+    assert b.request.grammar is None  # free reasoning, no grammar (the marker is parsed in code)
