@@ -8,7 +8,6 @@ import { postJson } from "./api.js";
 import { reduce, initialContext, criteriaAreSuggested } from "./wizard.js";
 import { approveRubric, analyzeAll, analyzeOne } from "./batch.js";
 import { setRubric } from "./state.js";
-import { overBatchCap, batchCapMessage } from "./upload.js";
 import * as dom from "./dom.js";
 import * as view from "./wizard_view.js";
 
@@ -25,7 +24,7 @@ const GATE = testGate();
 
 function render() {
   view.showScreen(ctx);
-  if (ctx.screen === "upload") view.renderUpload(ctx);
+  if (ctx.screen === "upload") view.renderUpload(ctx, maxBatchCvs());
   else if (ctx.screen === "jd") view.renderJd(ctx);
   else if (ctx.screen === "criteriaEdit") view.renderCriteriaEdit(ctx);
   else if (ctx.screen === "criteriaReview") view.renderCriteriaReview(ctx);
@@ -61,9 +60,9 @@ async function doSuggest() {
   note(dom.jdNoteEl, "…يقرأ الوصف ويقترح المعايير", "hint");
   try {
     const resp = await postJson("/rubric/suggest", { jd_text: ctx.jdText.trim() });
-    if (started !== gen) return; // the user changed/left the JD while it ran — drop this result
+    if (started !== gen) return void (dom.jdNoteEl.hidden = true); // dropped — clear the "…reading" hint
     const d = resp.ok ? await resp.json() : { not_a_job_description: false };
-    if (started !== gen) return; // re-check after the body read — a same-screen JD edit races here too
+    if (started !== gen) return void (dom.jdNoteEl.hidden = true); // same-screen JD edit raced here too
     await dispatch({
       type: "suggestResult",
       notJd: !!d.not_a_job_description,
@@ -91,11 +90,11 @@ async function doAssemble() {
       criteria_suggested: !forceAssemble && criteriaAreSuggested(ctx),
       force_criteria: forceAssemble,
     });
-    if (started !== gen) return; // the user edited/navigated while it ran — drop this stale assemble
+    if (started !== gen) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
     if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");
     if (!resp.ok) return note(dom.criteriaNoteEl, "تعذّر تحضير المعايير.", "review");
     const d = await resp.json();
-    if (started !== gen) return;
+    if (started !== gen) return void (dom.criteriaNoteEl.hidden = true);
     if (d.criteria_look_like_document) {
       forceAssemble = true; // pressing "review" again now overrides the warning (INV-8)
       return note(
@@ -161,15 +160,9 @@ function onCriteriaInput() {
 // ---- wiring ---------------------------------------------------------------------------------------
 
 dom.cvsEl.addEventListener("change", () => {
-  const n = dom.cvsEl.files ? dom.cvsEl.files.length : 0;
-  if (overBatchCap(n, maxBatchCvs())) {
-    dom.uploadCountEl.textContent = batchCapMessage(n, maxBatchCvs());
-    dispatch({ type: "filesChanged", nCvs: 0 }); // over-cap can't advance
-  } else {
-    dispatch({ type: "filesChanged", nCvs: n });
-  }
+  dispatch({ type: "filesChanged", nCvs: dom.cvsEl.files ? dom.cvsEl.files.length : 0 });
 });
-dom.uploadNextEl.addEventListener("click", () => dispatch({ type: "toJd" }));
+dom.uploadNextEl.addEventListener("click", () => dispatch({ type: "toJd", max: maxBatchCvs() }));
 dom.jdEl.addEventListener("input", () => dispatch({ type: "jdChanged", text: dom.jdEl.value }));
 dom.jdBackEl.addEventListener("click", () => dispatch({ type: "back" }));
 dom.jdSkipEl.addEventListener("click", () => dispatch({ type: "skipJd" }));

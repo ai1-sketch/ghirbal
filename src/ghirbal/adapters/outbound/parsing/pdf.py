@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pypdfium2 as pdfium
 
-from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
+from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
@@ -45,7 +45,7 @@ class PdfDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted (scanned PDF not yet supported)")
-        return ParseResult(blocks, has_injection_markers(text))
+        return ParseResult(blocks, input_injection_suspected(text))
 
     def _extract_text(self, data: bytes) -> str:
         pdf = pdfium.PdfDocument(data)

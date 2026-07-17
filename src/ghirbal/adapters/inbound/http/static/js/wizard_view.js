@@ -4,6 +4,7 @@
 
 import * as dom from "./dom.js";
 import { hasAtLeastOneCriterion, criteriaAreSuggested, showTest, canStart } from "./wizard.js";
+import { batchCapMessage } from "./upload.js";
 import { CATEGORY_GROUPS, VERDICT_AR } from "./vocab.js";
 
 const STEPS = [
@@ -37,7 +38,14 @@ export function showScreen(ctx) {
   renderStepper(ctx);
 }
 
-export function renderUpload(ctx) {
+// Single writer for the upload count/message (Fable F2): over the batch cap, show WHY advance is
+// blocked (the cap message) instead of a misleading "no files selected".
+export function renderUpload(ctx, max) {
+  if (ctx.nCvs > max) {
+    dom.uploadCountEl.textContent = batchCapMessage(ctx.nCvs, max);
+    dom.uploadNextEl.disabled = true;
+    return;
+  }
   dom.uploadCountEl.textContent = ctx.nCvs ? `${ctx.nCvs} سيرة مختارة` : "لم تُختَر ملفات بعد.";
   dom.uploadNextEl.disabled = ctx.nCvs < 1;
 }

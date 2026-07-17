@@ -15,7 +15,7 @@ import zipfile
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 
-from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
+from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
@@ -56,7 +56,7 @@ class DocxDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return ParseResult(blocks, has_injection_markers(text))
+        return ParseResult(blocks, input_injection_suspected(text))
 
     def _guard_zip(self, data: bytes) -> None:
         # Bound decompression BEFORE python-docx inflates it. ZipInfo.file_size is attacker-

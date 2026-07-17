@@ -33,11 +33,34 @@ test("upload -> jd needs at least one CV", () => {
   assert.equal(c1.screen, "jd");
 });
 
-test("jdNext classifies only when there is text, and emits the suggest effect", () => {
+test("jdNext drafts ONLY when criteria are empty, else navigates and preserves edits (Fable F1)", () => {
   const c = { ...initialContext(), screen: "jd" };
   assert.equal(reduce(c, ev("jdNext")).effect, null); // empty JD: no call
   const withText = reduce(c, ev("jdChanged", { text: "we seek a dev" })).ctx;
-  assert.equal(reduce(withText, ev("jdNext")).effect, "suggest");
+  assert.equal(reduce(withText, ev("jdNext")).effect, "suggest"); // empty criteria => draft
+
+  // A suggestion was made, the human edited it, then went Back to the JD. Forward again must NOT
+  // re-suggest (that silently overwrote their edits) — navigate to criteria, preserving the edit.
+  const edited = { ...withText, suggested: { must: "AI draft", nice: "" }, must: "my own edit", nice: "" };
+  const r = reduce(edited, ev("jdNext"));
+  assert.equal(r.effect, null); // no re-suggest
+  assert.equal(r.ctx.screen, "criteriaEdit");
+  assert.equal(r.ctx.must, "my own edit"); // edit preserved
+});
+
+test("the >max upload cap blocks advance but KEEPS the real count (Fable F2)", () => {
+  const over = { ...initialContext(), nCvs: 501 };
+  assert.equal(reduce(over, ev("toJd", { max: 500 })).ctx.screen, "upload"); // blocked
+  assert.equal(reduce(over, ev("toJd", { max: 500 })).ctx.nCvs, 501); // count NOT zeroed — the message needs it
+  assert.equal(reduce({ ...initialContext(), nCvs: 500 }, ev("toJd", { max: 500 })).ctx.screen, "jd"); // at cap: ok
+  assert.equal(reduce({ ...initialContext(), nCvs: 0 }, ev("toJd", { max: 500 })).ctx.screen, "upload"); // none: no
+});
+
+test("criteriaChanged is a no-op off the edit screen (guard)", () => {
+  const onReview = { ...initialContext(), screen: "criteriaReview", rubricVersion: "v1", rubricApproved: true };
+  const r = reduce(onReview, ev("criteriaChanged", { must: "x", nice: "" })).ctx;
+  assert.equal(r.rubricVersion, "v1"); // not invalidated off-screen
+  assert.equal(r.must, ""); // and the change was ignored
 });
 
 test("a not-a-JD verdict stays on the JD screen with a warning flag (non-blocking)", () => {

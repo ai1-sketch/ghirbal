@@ -7,7 +7,7 @@ strict UTF-8 decode, and a fail-closed error when nothing usable is extracted (I
 
 from __future__ import annotations
 
-from ghirbal.domain.cv import ParseResult, has_injection_markers, segment_blocks
+from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES
 
@@ -32,4 +32,4 @@ class TextDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return ParseResult(blocks, has_injection_markers(text))
+        return ParseResult(blocks, input_injection_suspected(text))

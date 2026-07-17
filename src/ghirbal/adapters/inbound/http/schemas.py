@@ -87,6 +87,15 @@ class CreateRubricRequest(BaseModel):
 class SuggestRequirementsRequest(BaseModel):
     jd_text: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
 
+    @model_validator(mode="after")
+    def _non_blank(self) -> SuggestRequirementsRequest:
+        # min_length=1 lets whitespace-only through, so /suggest returned a misleading
+        # not_a_job_description:false + empty draft while /rubric 422'd it (Codex GH-QA-001).
+        # A JD must carry real text; reject blank at the boundary, like the empty-input path.
+        if not self.jd_text.strip():
+            raise ValueError("jd_text must not be blank")
+        return self
+
 
 class SuggestedCriteriaOut(BaseModel):
     # Draft text for the two boxes — the human edits and approves; no rubric is created here (0022).

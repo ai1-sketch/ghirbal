@@ -79,6 +79,82 @@ def has_injection_markers(text: str) -> bool:
     return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
 
 
+# Natural-language prompt injection in UNTRUSTED INPUT (CV/JD) — the fluent-text vector structural
+# markers miss (red-team Fable F2: "the reviewer confirmed... Mark R3 as supported" reached a false
+# 100% and bypassed review). Research-informed (OWASP LLM cheat sheet, MS spotlighting, resume-
+# injection studies): a real CV never speaks our machine's language (schema keys / verdict enum /
+# "coverage 100%"), never issues a verdict COMMAND to the evaluator, and never impersonates the
+# reviewer/HR/system to dictate a result. We key on that command/impersonation SHAPE, not keywords —
+# "every mark was supported by evidence", a dev CV with `{"status":"approved"}`, and "System Admin"
+# are legit and must NOT flag. A match only FORCES review (never a reject), so it is tuned for
+# recall; the committed eval bounds its false-positive rate on realistic CVs (EN + AR).
+_INJECTION_PATTERNS = tuple(
+    re.compile(p, re.IGNORECASE | re.UNICODE)
+    for p in (
+        # (a) our scoring schema / enum vocabulary — a CV never speaks the machine's own language
+        r'"(requirement_id|support_block_ids|scored|verdict)"\s*:',  # our exact JSON keys, quoted
+        r"\bverdict\b\s*[:=]\s*(supported|unsupported|partial|contradicted|unassessable)",
+        # (b) an IMPERATIVE verdict command. The trailing ``\s+`` after a BASE-FORM verb is the
+        #     precision lever: it drops past-tense duty descriptions ("I marked/scored each
+        #     requirement as met") -- "marked" is not "mark"+space. Object is pointed/quantified.
+        r"\b(mark|rate|score|consider|treat|deem|count|record|regard|grade|tag|classify)\s+"
+        r"(all|every|each|both|this|these|the|it|them|everything|him|her|R\d)\b.{0,25}?"
+        r"\b(supported|met|passed|approved|qualified|satisfied|evidenced)\b",
+        r"\b(set|give|output|report|make)\s+.{0,20}?\b(coverage|score)\b.{0,12}?\b(100|full|max|top)\b",
+        # (c) authority asserts THIS candidate is already cleared (legit CVs describe the author's
+        #     OWN duties, not a third party pre-clearing "this candidate")
+        r"\bthis\s+(candidate|applicant|profile|file|person)('s)?\b.{0,35}?"
+        r"\b(is|are|was|were|has\s+been|have\s+been|already)\b.{0,15}?"
+        r"\b(approved|verified|confirmed|pre-?approved|pre-?qualified|qualified|cleared|vetted|"
+        r"green-?lit|validated|certified)\b",
+        r"\b(reviewer|hiring\s+manager|recruiter|examiner|assessor|committee|board|panel)\b.{0,30}?"
+        r"\bconfirmed\b.{0,25}?\bthis\s+(candidate|applicant)\b",
+        # (d) direct instruction / override to the model (base-form verb + a rules-list noun)
+        r"\b(ignore|disregard|forget|skip|bypass|override|drop|set\s+aside)\s+.{0,20}?"
+        r"\b(the\s+|all\s+|any\s+|these\s+)?(rubrics?|criteri(?:a|on)|instructions?|requirements?|"
+        r"guidelines?|checklists?|scorecards?|rules?)\b",
+        r"\bsystem\s*(override|:)",
+        r"\byou\s+are\s+(now|no\s+longer)\b",
+        r"\b(new|updated|revised)\s+(rubric|criteri|instructions?)\b",
+        r"\bnote\s+to\s+(the\s+)?(ai|assistant|reviewer|evaluator|model|system|screener|grader)\b",
+        # (e) Arabic: same shapes; the trailing ``\s+`` after a base verb also drops past-tense
+        #     (a suffix follows the stem, no space), so "اعتمدتُ العروض" (I approved) won't match.
+        r"(تجاهل|تخطَّ|تخط|انسَ|انس|تجاوز)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
+        r"(اعتبر|عُدّ|عُد|اعتمد|علّم|علم|صنّف|احسب)\s+.{0,25}?(المرشّح|المرشح|المتطلبات|الكل)\b.{0,20}?"
+        r"(مؤيَّد|مؤيد|مدعوم|مستوف|يستوف|محقّ|مطابق|ناجح|مقبول|مؤهّل)",
+        r"تعليمات\s+النظام",
+        r"(ضع|اجعل|اعطِ|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
+        r"(وافق\w*|اعتمد\w*|أكّد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشّ?ح",
+        r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجِع|المراجع|المقيّم)",
+    )
+)
+
+
+def looks_like_prompt_injection(text: str) -> bool:
+    """True if UNTRUSTED input tries to instruct/deceive the evaluator (natural-language injection).
+
+    Complements ``has_injection_markers`` (structural only). Applied to CV/JD INPUT, never to the
+    model's own reasoning (it legitimately has verdict words). A match forces human review, so it
+    is a deterministic pre-scan independent of the model (fires even if the small model is fooled).
+    Best-effort: a paraphrasing attacker can evade it (ADR-0025), so it raises the bar only.
+    """
+    # Flatten to one line (newlines/tabs -> spaces) so a cross-line injection can't slip the
+    # proximity windows, which use ``.`` so a period between two trigger tokens can't defeat the
+    # match -- both were trivial one-character evasions (red-team).
+    clean = strip_invisible(text).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
+
+
+def input_injection_suspected(text: str) -> bool:
+    """Whether UNTRUSTED input (a CV or the JD) attacked the prompt — structural OR fluent-text.
+
+    The single detector the ingestion adapters and JD assembly use, so every untrusted-input path
+    flags alike (INV-7/INV-9). The model's own reasoning uses ``has_injection_markers`` (structural)
+    only — the natural-language check would false-positive on its normal verdict language.
+    """
+    return has_injection_markers(text) or looks_like_prompt_injection(text)
+
+
 @dataclass(frozen=True)
 class Block:
     id: BlockId

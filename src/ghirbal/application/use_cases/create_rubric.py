@@ -25,14 +25,19 @@ def create_rubric(
 ) -> Rubric:
     drafts = must_have_drafts(must_have_text) + nice_to_have_drafts(nice_to_have_text)
     rubric = assemble_rubric(drafts, jd_context)  # EmptyRubric if no requirements at all
-    store.save(rubric)  # stored PENDING — only the human approves (INV-8)
+    # Idempotent save: keeps an existing entry, which may ALREADY be approved (INV-8). Return the
+    # STORE's truth, not our fresh (always-pending) object: re-submitting criteria that hash to an
+    # approved version must report approved:true, not a stale false (Sonnet S1). save() persists a
+    # new version, so get() cannot miss; `or rubric` is belt-only.
+    store.save(rubric)
+    stored = store.get(rubric.version) or rubric
     # Audit line: version + counts + a bool — the criteria/JD prose (possibly PII) is never logged
     # (R-PII-1). injection_suspected on the JD is worth an operator seeing.
     logger.info(
         "event=rubric_created rubric_version=%s requirement_count=%s has_jd=%s injection=%s",
-        rubric.version,
-        len(rubric.requirements),
+        stored.version,
+        len(stored.requirements),
         bool(jd_context),
-        rubric.injection_suspected,
+        stored.injection_suspected,
     )
-    return rubric
+    return stored

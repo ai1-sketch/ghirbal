@@ -71,13 +71,25 @@ const HANDLERS = {
   // A JD change invalidates a prior suggestion (it no longer reflects this JD) and its stale criteria.
   jdChanged: (ctx, e) => ({ ctx: { ..._shedStaleSuggestion(ctx), jdText: e.text, jdIsNotJd: false } }),
 
-  toJd: (ctx) => (ctx.nCvs >= 1 ? { ctx: { ...ctx, screen: "jd" } } : { ctx }),
+  // The upload cap is enforced HERE, keeping the real count. The controller used to zero the count on
+  // over-cap, which then rendered a misleading "no files selected" message (Fable F2).
+  toJd: (ctx, e) => {
+    const max = e.max ?? Infinity;
+    return ctx.nCvs >= 1 && ctx.nCvs <= max ? { ctx: { ...ctx, screen: "jd" } } : { ctx };
+  },
 
   skipJd: (ctx) => ({ ctx: { ..._shedStaleSuggestion(ctx), screen: "criteriaEdit" } }),
 
-  // Leaving the JD screen forward runs the classify+draft (the classifier needs the text — so on Next,
-  // never on bare entry). Stays on JD until the result arrives.
-  jdNext: (ctx) => (ctx.jdText.trim() ? { ctx, effect: "suggest" } : { ctx }),
+  // Forward from the JD screen drafts criteria from the JD — but ONLY when the boxes are empty. If
+  // criteria already exist (a prior draft, edited or not, or hand-typed), navigate and PRESERVE them;
+  // re-suggesting would silently overwrite the human's authored criteria (Fable F1, "القرار لك"). A JD
+  // *change* sheds an unedited suggestion first, so a changed JD arrives here empty and re-drafts.
+  jdNext: (ctx) => {
+    if (!ctx.jdText.trim()) return { ctx }; // an empty JD can't advance here — Skip is the empty path
+    return hasAtLeastOneCriterion(ctx)
+      ? { ctx: { ...ctx, screen: "criteriaEdit" } }
+      : { ctx, effect: "suggest" };
+  },
 
   // Only applies on the JD screen — a stale result that lands after Back/Skip is ignored (red-team U2).
   suggestResult: (ctx, e) => {
@@ -98,7 +110,12 @@ const HANDLERS = {
   // "Continue anyway" after a not-a-JD warning: a JD "exists", but a stale suggestion is still shed.
   jdContinueAnyway: (ctx) => ({ ctx: { ..._shedStaleSuggestion(ctx), screen: "criteriaEdit" } }),
 
-  criteriaChanged: (ctx, e) => ({ ctx: _invalidateRubric({ ...ctx, must: e.must, nice: e.nice }) }),
+  // Guarded to the edit screen — the textareas are hidden elsewhere so it only fires there anyway;
+  // the guard keeps the reducer self-consistent if fed an off-screen change (defense in depth).
+  criteriaChanged: (ctx, e) =>
+    ctx.screen === "criteriaEdit"
+      ? { ctx: _invalidateRubric({ ...ctx, must: e.must, nice: e.nice }) }
+      : { ctx },
 
   criteriaNext: (ctx) => (hasAtLeastOneCriterion(ctx) ? { ctx, effect: "assemble" } : { ctx }),
 

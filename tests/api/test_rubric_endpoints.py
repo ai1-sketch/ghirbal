@@ -131,6 +131,18 @@ def test_criteria_suggested_skips_the_wrong_box_classify() -> None:
     assert [r["text"] for r in data["requirements"]] == ["خبرة في Python", "قيادة فريق"]
 
 
+def test_reassembling_an_approved_version_reports_it_approved() -> None:
+    # create_rubric returned its local (pending) object, so re-submitting criteria that hash to an
+    # already-approved version reported approved:false though the store had it approved (Sonnet S1).
+    client = _client()
+    body = {"must_have_text": "5 years Python", "force_criteria": True}
+    version = client.post("/rubric", json=body).json()["version"]
+    assert client.post(f"/rubric/{version}/approve").json()["approved"] is True
+    again = client.post("/rubric", json=body).json()
+    assert again["version"] == version
+    assert again["approved"] is True  # the STORE's truth, not a stale local False
+
+
 def test_suggest_drafts_criteria_and_stores_nothing() -> None:
     backend = FakeInferenceBackend(canned_text="MUST: إتقان Python\nNICE: معرفة Docker")
     client = _client(backend)
@@ -158,6 +170,12 @@ def test_suggest_refuses_a_cv_in_the_jd_box() -> None:
 
 def test_suggest_requires_a_non_empty_jd() -> None:
     assert _client().post("/rubric/suggest", json={"jd_text": ""}).status_code == 422
+
+
+def test_suggest_rejects_a_whitespace_only_jd() -> None:
+    # min_length=1 alone let " \n\t " through with a misleading not_a_job_description:false, then
+    # /rubric 422'd the same input (Codex GH-QA-001). A blank JD is now a clean 422 at the boundary.
+    assert _client().post("/rubric/suggest", json={"jd_text": "  \n\t  "}).status_code == 422
 
 
 def test_suggest_needs_origin_and_csrf() -> None:

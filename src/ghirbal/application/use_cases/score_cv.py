@@ -267,7 +267,7 @@ def score_cv(
         injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
     )
     needs_review = (
-        injection_suspected  # a CV that attacked the prompt is never a silent strong fit (FIX-3)
+        injection_suspected  # a DETECTED prompt attack → review (best-effort; evadable, ADR-0025)
         or coverage.percent is None
         or coverage.must_have_gap
         or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
