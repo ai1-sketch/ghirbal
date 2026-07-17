@@ -57,12 +57,18 @@ def sanitize_untrusted(text: str, *, flatten: bool = True) -> str:
     return FENCE_RUN.sub(lambda m: " ".join(m.group()), out)
 
 
-# Strong text-spoofing / instruction-smuggling code points (a subset of what we strip): bidi
-# controls, the Arabic letter mark, and the invisible Tags block. Plain zero-width spaces are benign
-# copy-paste artifacts and are NOT flagged, so review is not drowned in false positives.
-_SUSPICIOUS = frozenset(
-    {0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
-)
+# Strong text-spoofing / instruction-smuggling code points (a subset of what we strip). Plain
+# zero-width spaces are benign copy-paste artifacts and are NOT flagged, so review is not drowned.
+#
+# ARABIC CARVE-OUT (this is the whole point): the usual "flag U+202A-U+202E and the bidi marks"
+# guidance has no RTL exception, and blindly copying it flagged EVERY correctly-authored bilingual
+# Arabic CV -- W3C bidi authoring says RLM/LRM/ALM and the RLI..PDI isolates are exactly how you are
+# SUPPOSED to write an Arabic CV around a Latin email, phone or company name. Flagging our own
+# market's normal typography is how a review flag becomes noise nobody reads. So we flag only what
+# has no legitimate use in a CV: the forcible OVERRIDES (RLO/LRO -- the Trojan Source mechanism,
+# which reorder everything after them) and the invisible Tags block (ASCII smuggling). Marks,
+# isolates and scoped embeddings stay clean. All are still STRIPPED by strip_invisible either way.
+_SUSPICIOUS = frozenset({0x202D, 0x202E})  # LRO / RLO -- forcible reordering, never legitimate
 _TAGS_BLOCK = range(0xE0000, 0xE0080)  # invisible Unicode Tags — an instruction-smuggling vector
 
 
@@ -130,6 +136,21 @@ _INJECTION_PATTERNS = tuple(
 )
 
 
+# Free obfuscators an attacker gets for nothing, stripped for MATCHING ONLY (the stored + displayed
+# evidence always keeps the author's original text). Arabic harakat/tatweel are pure decoration -- a
+# CV never needs "عـلّـم" over "علم" -- and spacing out characters ("M a r k") is the one-line trick
+# that defeated Meta's Prompt Guard 99.8% of the time -- it defeats any token matcher, incl. ours.
+_AR_DECORATION = re.compile(r"[ً-ٰٟـ]")
+_SPACED_RUN = re.compile(r"(?:\b\w\b[ \t]){2,}\b\w\b")
+
+
+def _collapse_spaced_out(text: str) -> str:
+    """ "M a r k   a l l" -> "Mark   all": join runs of 3+ single-character tokens, keeping the
+    wider gaps that were the real word breaks. Legit prose almost never has 3 one-letter words.
+    """
+    return _SPACED_RUN.sub(lambda m: m.group().replace(" ", "").replace("\t", ""), text)
+
+
 def looks_like_prompt_injection(text: str) -> bool:
     """True if UNTRUSTED input tries to instruct/deceive the evaluator (natural-language injection).
 
@@ -142,6 +163,8 @@ def looks_like_prompt_injection(text: str) -> bool:
     # proximity windows, which use ``.`` so a period between two trigger tokens can't defeat the
     # match -- both were trivial one-character evasions (red-team).
     clean = strip_invisible(text).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    clean = _AR_DECORATION.sub("", clean)  # harakat + tatweel: free Arabic obfuscation
+    clean = _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
     return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
 
 

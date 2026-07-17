@@ -65,22 +65,19 @@ function readFiles(fileList) {
   return readFilesSequential(Array.from(fileList), readOne);
 }
 
-// .txt/.md go as text (content); .pdf/.docx go as base64 bytes (content_b64) — exactly one, per the
-// server DTO. A read error sends the empty variant, which becomes a visible review row (INV-4/5).
+// EVERY file goes to the server as raw BYTES (content_b64) — never FileReader.readAsText(). readAsText
+// assumes UTF-8 and SILENTLY substitutes U+FFFD, so an Arabic CV saved by Notepad as "ANSI" (cp1256)
+// arrived as pure "" garbage and scored ~0% with no error — a silent wrong score on exactly our users'
+// CVs (ADR-0026). The SERVER is the single decoder (BOM → UTF-8 → legacy code page → fail closed), so
+// the same bytes are read the same way whatever the browser thinks. A read error sends b"" — a visible
+// review row, never a silent score (INV-4/5).
 function readOne(file, idx) {
   const base = { cv_id: file.name + "#" + idx, filename: file.name };
-  const binary = /\.(pdf|docx)$/i.test(file.name);
   return new Promise((resolve) => {
     const reader = new FileReader();
-    if (binary) {
-      reader.onload = () => resolve({ ...base, content_b64: bytesToB64(new Uint8Array(reader.result)) });
-      reader.onerror = () => resolve({ ...base, content_b64: "" });
-      reader.readAsArrayBuffer(file);
-    } else {
-      reader.onload = () => resolve({ ...base, content: reader.result });
-      reader.onerror = () => resolve({ ...base, content: "" });
-      reader.readAsText(file);
-    }
+    reader.onload = () => resolve({ ...base, content_b64: bytesToB64(new Uint8Array(reader.result)) });
+    reader.onerror = () => resolve({ ...base, content_b64: "" });
+    reader.readAsArrayBuffer(file);
   });
 }
 
