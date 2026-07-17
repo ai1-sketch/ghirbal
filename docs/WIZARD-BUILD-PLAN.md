@@ -168,4 +168,27 @@ Built together (the reducer already modelled the whole flow, so artificial incre
     F2/F4 injection + fail-open documented honestly (docstring + ADR); F5 dropped the fake `.v2`
     suffix (prompts renamed, edit-in-place); F6 re-measured cache_prompt (stable either way → kept for
     the honest reason: history-independent INV-6 by construction, not "it flips"); F3/F7 noted.
+- 2026-07-17: **Wizard red-team fixes — all client-side async-ordering races (server invariants were
+  found SOLID: INV-8 server-enforced, no XSS, no PII).** Two-layer stale-response guard: a controller
+  generation stamp (`gen` in main.js — the only guard that catches the same-screen edit-while-assemble
+  race U1) + reducer screen-guards on `suggestResult`/`assembleResult`/`approveOk` (backstop, so a
+  stale approval can't flip INV-8 off-screen). U3: `_shedStaleSuggestion` drops a JD's stale suggested
+  criteria on jdChanged/skipJd/jdContinueAnyway (a human's own typed criteria survive). Approve + Start
+  disabled across their await (no double-fire). Dead code removed (SCREENS/jdSkipped/testScorecardId);
+  `renderTestCard` moved to the view; orphaned `.confirm-actions` CSS deleted. Coupling constraint
+  (`criteria_suggested` safe only while the classify is non-blocking) documented in ADR-0024. Gate
+  GREEN: ruff/format/pyright0/imports2-2/flen-score-cvlog0 · pytest 352 · JS 42 · classifier + golden
+  live. 5 new reducer regression tests pin the guards.
+  - **Re-red-teamed the FIXES (3 lenses) — caught a real incomplete-fix bug** (per redteam-the-fixes):
+    `doSuggest` re-checked `gen` after `fetch` but NOT after `resp.json()`, so a same-screen JD edit
+    during the body read could land a stale suggestion (screen stayed `jd` → screen-guard blind). Both
+    correctness + simplicity lenses flagged it independently → fixed (mirrors `doAssemble`; both now
+    re-check after both awaits). Security lens: no invariant break — INV-8 is server-enforced on the
+    exact content-hash version regardless of any client race; `renderTestCard` XSS-safe; no PII in
+    logs; `criteria_suggested` forgeable but inert (CSRF-gated, only suppresses a non-blocking nudge).
+    Also fixed: latent `runStartEl` permanently-disabled trap (renderRun now re-derives `.disabled`);
+    stale `state.js` comment (named deleted confirm.js). **Deferred (verified-correct as-is, optional):**
+    move `forceAssemble` from a controller module-global into the reducer `ctx` for node-testability —
+    all 3 lenses confirmed the current centralized reset is sound; a style/testability cleanup, not a
+    defect. Gate GREEN after the re-fixes: pytest 352 · JS 42 · pyright 0 · imports 2/2.
   - **STEP 0 DONE.** Whole gate green (pytest 350 + JS 20 + golden 2 + classifier eval live). Committing.

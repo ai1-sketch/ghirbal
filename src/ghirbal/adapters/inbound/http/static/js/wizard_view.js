@@ -4,7 +4,7 @@
 
 import * as dom from "./dom.js";
 import { hasAtLeastOneCriterion, criteriaAreSuggested, showTest, canStart } from "./wizard.js";
-import { CATEGORY_GROUPS } from "./vocab.js";
+import { CATEGORY_GROUPS, VERDICT_AR } from "./vocab.js";
 
 const STEPS = [
   { key: "upload", label: "السِّيَر" },
@@ -99,6 +99,43 @@ export function renderRun(ctx, gate) {
     : `جاهز لتحليل ${ctx.nCvs} سيرة.`;
   dom.runTestEl.hidden = !gated || ctx.tested;
   dom.runStartEl.hidden = !canStart(ctx, gate);
+  dom.runStartEl.disabled = false; // enabled whenever shown; re-derives doRun's in-flight disable here
+}
+
+// The deterministic quick-test preview: one CV's real scorecard, into #run-test-result. Numbers are
+// rendered from the server-computed coverage (INV-2 — the UI never computes a score); every quote is
+// textContent (XSS-safe, INV-7). Lives here, not the controller (rendering belongs to the view).
+export function renderTestCard(card, filename) {
+  const el = dom.runTestResultEl;
+  el.innerHTML = "";
+  const pct = card.coverage.percent == null ? "—" : Math.round(card.coverage.percent) + "%";
+  const flags =
+    (card.coverage.must_have_gap ? " · نقص إلزامي" : "") + (card.needs_review ? " · بحاجة مراجعة" : "");
+  const h = document.createElement("p");
+  h.className = "lbl";
+  h.textContent = `معاينة: ${filename} — التغطية ${pct}${flags}`;
+  el.appendChild(h);
+  const ul = document.createElement("ul");
+  ul.className = "criteria";
+  for (const s of card.scored) {
+    const li = document.createElement("li");
+    const v = document.createElement("span");
+    v.className = "chip v-" + s.verdict;
+    v.textContent = VERDICT_AR[s.verdict] || s.verdict;
+    li.appendChild(v);
+    for (const q of s.evidence) {
+      const bdi = document.createElement("bdi");
+      bdi.className = "quote";
+      bdi.textContent = q; // textContent — XSS-safe
+      li.appendChild(bdi);
+    }
+    ul.appendChild(li);
+  }
+  el.appendChild(ul);
+  const tip = document.createElement("p");
+  tip.className = "muted";
+  tip.textContent = "معاينة لسيرة واحدة — إن بدت خاطئة فارجع وعدّل المعايير، ثم ابدأ تحليل الكل.";
+  el.appendChild(tip);
 }
 
 // ---- internal helpers -----------------------------------------------------------------------------

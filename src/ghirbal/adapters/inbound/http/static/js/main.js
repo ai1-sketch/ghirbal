@@ -9,7 +9,6 @@ import { reduce, initialContext, criteriaAreSuggested } from "./wizard.js";
 import { approveRubric, analyzeAll, analyzeOne } from "./batch.js";
 import { setRubric } from "./state.js";
 import { overBatchCap, batchCapMessage } from "./upload.js";
-import { VERDICT_AR } from "./vocab.js";
 import * as dom from "./dom.js";
 import * as view from "./wizard_view.js";
 
@@ -17,6 +16,11 @@ assertContract(); // fail loud at startup if the UI vocab drifted from the serve
 
 let ctx = initialContext();
 let forceAssemble = false; // set after a wrong-box warning so the NEXT assemble uses the human override
+// A monotonically-rising generation stamp. Every dispatch bumps it; an in-flight effect captures the
+// value at launch and, after its await, drops its result if the world moved on since (the user typed,
+// navigated, or Skipped). This is the PRIMARY defense against stale-response races (red-team U1/U2/U3);
+// the reducer's screen-guards are the backstop.
+let gen = 0;
 const GATE = testGate();
 
 function render() {
@@ -29,8 +33,10 @@ function render() {
 }
 
 async function dispatch(event) {
+  gen += 1;
   const out = reduce(ctx, event);
   ctx = out.ctx;
+  if (ctx.screen !== "criteriaEdit") forceAssemble = false; // the override is scoped to the edit screen
   render();
   if (out.effect) await perform(out.effect);
 }
@@ -50,11 +56,14 @@ function note(el, text, cls) {
 }
 
 async function doSuggest() {
+  const started = gen;
   dom.jdNextEl.disabled = true;
   note(dom.jdNoteEl, "…يقرأ الوصف ويقترح المعايير", "hint");
   try {
     const resp = await postJson("/rubric/suggest", { jd_text: ctx.jdText.trim() });
+    if (started !== gen) return; // the user changed/left the JD while it ran — drop this result
     const d = resp.ok ? await resp.json() : { not_a_job_description: false };
+    if (started !== gen) return; // re-check after the body read — a same-screen JD edit races here too
     await dispatch({
       type: "suggestResult",
       notJd: !!d.not_a_job_description,
@@ -71,6 +80,7 @@ async function doSuggest() {
 }
 
 async function doAssemble() {
+  const started = gen;
   dom.criteriaNextEl.disabled = true;
   note(dom.criteriaNoteEl, "…جاري تحضير المعايير", "hint");
   try {
@@ -81,9 +91,11 @@ async function doAssemble() {
       criteria_suggested: !forceAssemble && criteriaAreSuggested(ctx),
       force_criteria: forceAssemble,
     });
+    if (started !== gen) return; // the user edited/navigated while it ran — drop this stale assemble
     if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");
     if (!resp.ok) return note(dom.criteriaNoteEl, "تعذّر تحضير المعايير.", "review");
     const d = await resp.json();
+    if (started !== gen) return;
     if (d.criteria_look_like_document) {
       forceAssemble = true; // pressing "review" again now overrides the warning (INV-8)
       return note(
@@ -102,11 +114,21 @@ async function doAssemble() {
 }
 
 async function doApprove() {
-  if (await approveRubric(ctx.rubricVersion)) await dispatch({ type: "approveOk" });
-  else note(dom.criteriaNoteEl, "تعذّر الاعتماد.", "review");
+  const started = gen;
+  const btn = document.getElementById("criteria-approve");
+  if (btn) btn.disabled = true; // guard the await window against a double-approve (red-team finding 4)
+  try {
+    const ok = await approveRubric(ctx.rubricVersion);
+    if (started !== gen) return; // the human went back to edit while it ran — drop the approval
+    if (ok) await dispatch({ type: "approveOk" });
+    else note(dom.criteriaNoteEl, "تعذّر الاعتماد.", "review");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function doTest() {
+  const started = gen;
   const files = dom.cvsEl.files || [];
   if (!files.length) return;
   const file = files[0]; // deterministic (first CV) — reproducible, unlike a random pick (Codex)
@@ -114,52 +136,21 @@ async function doTest() {
   dom.runTestResultEl.innerHTML = "<p class='muted'>…يحلّل سيرة واحدة</p>";
   try {
     const card = await analyzeOne(file, ctx.rubricVersion);
+    if (started !== gen) return; // the human navigated away while it ran — drop the preview
     if (!card) {
       dom.runTestResultEl.innerHTML = "<p class='review'>تعذّر الاختبار.</p>";
       return;
     }
-    renderTestCard(card, file.name);
-    await dispatch({ type: "testOk", scorecardId: card.scorecard_id });
+    view.renderTestCard(card, file.name);
+    await dispatch({ type: "testOk" });
   } finally {
     dom.runTestEl.disabled = false;
   }
 }
 
 function doRun() {
-  return analyzeAll(ctx.rubricVersion); // renders the roster into #result (screen already = results)
-}
-
-function renderTestCard(card, filename) {
-  const el = dom.runTestResultEl;
-  el.innerHTML = "";
-  const pct = card.coverage.percent == null ? "—" : Math.round(card.coverage.percent) + "%";
-  const flags =
-    (card.coverage.must_have_gap ? " · نقص إلزامي" : "") + (card.needs_review ? " · بحاجة مراجعة" : "");
-  const h = document.createElement("p");
-  h.className = "lbl";
-  h.textContent = `معاينة: ${filename} — التغطية ${pct}${flags}`;
-  el.appendChild(h);
-  const ul = document.createElement("ul");
-  ul.className = "criteria";
-  for (const s of card.scored) {
-    const li = document.createElement("li");
-    const v = document.createElement("span");
-    v.className = "chip v-" + s.verdict;
-    v.textContent = VERDICT_AR[s.verdict] || s.verdict;
-    li.appendChild(v);
-    for (const q of s.evidence) {
-      const bdi = document.createElement("bdi");
-      bdi.className = "quote";
-      bdi.textContent = q; // textContent — XSS-safe
-      li.appendChild(bdi);
-    }
-    ul.appendChild(li);
-  }
-  el.appendChild(ul);
-  const tip = document.createElement("p");
-  tip.className = "muted";
-  tip.textContent = "معاينة لسيرة واحدة — إن بدت خاطئة فارجع وعدّل المعايير، ثم ابدأ تحليل الكل.";
-  el.appendChild(tip);
+  dom.runStartEl.disabled = true; // terminal; the roster renders into #result (screen already = results)
+  return analyzeAll(ctx.rubricVersion);
 }
 
 function onCriteriaInput() {

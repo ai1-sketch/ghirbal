@@ -56,9 +56,48 @@ No new endpoint: the wizard changes only *when* the existing routes are called a
 - INV-8 approval stays a distinct server call on Approve; INV-5 shows every candidate; INV-1 stays
   build-free ES modules, no CDN; the Py↔JS contract check (ADR-0018) still passes.
 
+## Stale-response hardening (red-team, 2026-07-17)
+
+The reducer is pure and correct; every real defect the wizard red-team found was a client-side
+async-ordering race — an effect (suggest / assemble / approve / test) resolving *after* the human had
+typed, navigated, or Skipped. Two guards at different layers:
+
+1. **A generation stamp in the controller — the primary, load-bearing guard.** `main.js` bumps `gen` on
+   every dispatch; each effect captures `started = gen` before its `await` and drops its result if
+   `started !== gen` after. It is the *only* guard that catches the same-screen race (edit-while-
+   assemble, U1 — the screen never changed, so a screen check structurally cannot see it), and it
+   subsumes every cross-screen race too (any navigation also bumps `gen`).
+2. **Screen-guards in the reducer — a defense-in-depth backstop.** `suggestResult` acts only on the
+   `jd` screen, `assembleResult` only on `criteriaEdit`, `approveOk` only on `criteriaReview`;
+   off-screen they are no-ops. On the live paths the gen-guard already prevents a stale result from
+   ever being dispatched, so these never *fire* in practice — they exist so the reducer is provably
+   safe **in isolation** (it must not assume the controller is correct), and they are what the DOM-free
+   unit tests can pin without simulating async timing. A stale approval therefore cannot flip
+   `rubricApproved` from another screen even if the controller guard were removed (INV-8).
+
+Abandoning or changing a JD also **sheds its now-stale suggested criteria** (`_shedStaleSuggestion`):
+the boxes are cleared only when they still byte-match the suggestion; a human's own typed criteria
+always survive (U3). Approve + Start are disabled across their `await` (no double-fire, finding 4).
+
+**Every effect with two awaits re-checks `gen` after BOTH** (`fetch` *and* the body read): re-red-teaming
+the fixes found `doSuggest` initially checked only after `fetch`, leaving a same-screen JD edit during
+`resp.json()` able to land a suggestion drafted from the old JD (the screen stayed `jd`, so the
+screen-guard could not see it). Both `doSuggest` and `doAssemble` now mirror each other — drop the
+comment/line at your peril. (Controller effects are not node-tested — the zero-dep JS harness covers
+the pure reducer only, ADR-0018 §3 — so this asymmetry was invisible to the green gate and caught only
+by review; keep the two effects identical.)
+
+**Coupling constraint (must stay true):** `criteria_suggested` lets the server *skip* the wrong-box
+classify for our own unedited draft. That is safe **only because the classify is non-blocking** — a
+warning the human overrides, never a hard gate. If a future change ever makes the wrong-box verdict
+*block* assembly, this skip becomes a bypass and must be removed; the server's INV-8 approval, not this
+flag, remains the real authorship gate. (`force_criteria` stays a distinct human *override* of a
+warning; `criteria_suggested` is an honest *origin* signal — never conflate them.)
+
 ## Verified
 
 Live in the browser, real model: upload → JD (real JD → classified as JD, criteria extracted) →
 criteria (suggested-note; a CV pasted + typed → wrong-box warning; override → assemble) → review →
 approve → run (6 CVs → test gate; quick test scored one CV; Start revealed) → roster. Back navigation
-preserves data. Whole gate green (pytest 352 + JS 37 + golden 2).
+preserves data. Whole gate green (pytest 352 + JS 42 + classifier + golden 2 live). The stale-response
+hardening above is pinned by 5 added reducer regression tests + the controller gen-guard.

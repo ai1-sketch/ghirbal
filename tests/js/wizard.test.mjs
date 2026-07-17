@@ -72,7 +72,6 @@ test("hand-typed criteria with no suggestion are 'typed'", () => {
 test("skipping the JD makes criteria mandatory by construction (empty can't advance)", () => {
   const c = run(initialContext(), [ev("filesChanged", { nCvs: 2 }), ev("toJd"), ev("skipJd")]);
   assert.equal(c.screen, "criteriaEdit");
-  assert.equal(c.jdSkipped, true);
   assert.equal(hasAtLeastOneCriterion(c), false); // nothing prefilled
   assert.equal(reduce(c, ev("criteriaNext")).effect, null); // guard blocks advance until authored
   const typed = reduce(c, ev("criteriaChanged", { must: "خبرة", nice: "" })).ctx;
@@ -102,13 +101,11 @@ test("editing after approval invalidates version, approval, and any test", () =>
     rubricVersion: "v1",
     rubricApproved: true,
     tested: true,
-    testScorecardId: "sc1",
   };
   const edited = reduce(c, ev("criteriaChanged", { must: "new", nice: "" })).ctx;
   assert.equal(edited.rubricVersion, null);
   assert.equal(edited.rubricApproved, false);
   assert.equal(edited.tested, false);
-  assert.equal(edited.testScorecardId, null);
 });
 
 test("showTest flips at exactly > gate; canStart needs approval + (<=gate or tested)", () => {
@@ -124,14 +121,13 @@ test("showTest flips at exactly > gate; canStart needs approval + (<=gate or tes
   assert.equal(canStart({ ...initialContext(), nCvs: 2 }, GATE), false);
 });
 
-test("test emits analyzeOne only above the gate and after approval; testOk records the scorecard", () => {
+test("test emits analyzeOne only above the gate and after approval; testOk marks it done", () => {
   const below = { ...initialContext(), screen: "run", rubricApproved: true, nCvs: 3 };
   assert.equal(reduce(below, ev("test", { testGate: GATE })).effect, null);
   const above = { ...below, nCvs: 9 };
   assert.equal(reduce(above, ev("test", { testGate: GATE })).effect, "analyzeOne");
-  const done = reduce(above, ev("testOk", { scorecardId: "sc9" })).ctx;
+  const done = reduce(above, ev("testOk")).ctx;
   assert.equal(done.tested, true);
-  assert.equal(done.testScorecardId, "sc9");
 });
 
 test("start emits analyzeAll and goes to results only when canStart", () => {
@@ -156,6 +152,54 @@ test("back is pure navigation and never loses data", () => {
   assert.equal(b.must, "keep me"); // data preserved
   assert.equal(reduce({ ...initialContext(), screen: "run" }, ev("back")).ctx.screen, "criteriaReview");
   assert.equal(reduce({ ...initialContext(), screen: "upload" }, ev("back")).ctx.screen, "upload"); // no-op
+});
+
+// ---- red-team: stale async results must not act off their screen (U1/U2 backstop) ----------------
+
+test("a suggestResult that lands after the user left the JD screen is ignored", () => {
+  // The human hit Skip/Back while /suggest was in flight; the late result must not yank them forward.
+  const onCriteria = { ...initialContext(), screen: "criteriaEdit", must: "typed" };
+  const r = reduce(onCriteria, ev("suggestResult", { notJd: false, must: "X", nice: "Y" }));
+  assert.equal(r.ctx.screen, "criteriaEdit");
+  assert.equal(r.ctx.must, "typed"); // not overwritten by the stale draft
+  assert.equal(r.ctx.suggested, null);
+});
+
+test("an assembleResult that lands after the user left the edit screen is ignored", () => {
+  const onReview = { ...initialContext(), screen: "criteriaReview", rubricVersion: "v-old" };
+  const r = reduce(onReview, ev("assembleResult", { isDocument: false, version: "v-stale" }));
+  assert.equal(r.ctx.screen, "criteriaReview");
+  assert.equal(r.ctx.rubricVersion, "v-old"); // the stale assemble did not overwrite it
+});
+
+test("an approveOk that lands after the human went back to edit is ignored (no silent approval)", () => {
+  const onEdit = { ...initialContext(), screen: "criteriaEdit", rubricVersion: "v1" };
+  const r = reduce(onEdit, ev("approveOk"));
+  assert.equal(r.ctx.screen, "criteriaEdit");
+  assert.equal(r.ctx.rubricApproved, false); // INV-8: approval never happens off the review screen
+});
+
+// ---- red-team U3: abandoning/changing the JD sheds its now-stale suggested criteria ----------------
+
+test("changing the JD sheds an untouched suggestion but keeps the human's own typed criteria", () => {
+  const suggested = { must: "من الوصف", nice: "" };
+  const fromJd = { ...initialContext(), screen: "criteriaEdit", suggested, must: "من الوصف", nice: "" };
+  const changed = reduce(fromJd, ev("jdChanged", { text: "وصف مختلف" })).ctx;
+  assert.equal(changed.must, ""); // the stale suggestion is dropped
+  assert.equal(changed.suggested, null);
+
+  const typed = { ...initialContext(), screen: "criteriaEdit", suggested: null, must: "كتبتُها بنفسي" };
+  const kept = reduce(typed, ev("jdChanged", { text: "وصف" })).ctx;
+  assert.equal(kept.must, "كتبتُها بنفسي"); // a human's own criteria survive a JD change
+});
+
+test("continuing past a not-a-JD warning sheds a prior JD's stale suggested criteria", () => {
+  const suggested = { must: "قديمة", nice: "" };
+  const c = { ...initialContext(), screen: "jd", jdIsNotJd: true, suggested, must: "قديمة", nice: "" };
+  const r = reduce(c, ev("jdContinueAnyway")).ctx;
+  assert.equal(r.screen, "criteriaEdit");
+  assert.equal(r.must, ""); // the earlier suggestion no longer reflects this box
+  assert.equal(r.suggested, null);
 });
 
 test("restart returns a fresh context", () => {
