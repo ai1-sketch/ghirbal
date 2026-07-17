@@ -56,7 +56,7 @@ def build_application(
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     text_parser = TextDocumentParser(max_bytes=settings.max_cv_bytes)
-    # The native (pypdfium2 / lxml) parsers run in a hard-timeout subprocess so a crafted file that
+    # The native (PyMuPDF / lxml) parsers run in a hard-timeout subprocess so a crafted file that
     # hangs or segfaults their C code can't wedge/kill the server (ADR-0019). Text stays in-process.
     timeout = settings.parse_timeout_seconds
     pdf_parser = SubprocessDocumentParser(

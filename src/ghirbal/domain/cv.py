@@ -13,8 +13,8 @@ from dataclasses import dataclass
 
 from ghirbal.domain.value_objects import BlockId
 
-# Split on ANY run of line breaks, not only blank lines. Real CVs — especially PDFs (pdfium emits
-# one visual line per single "\n") — rarely put a blank line between logical lines, so a blank-only
+# Split on ANY run of line breaks, not only blank lines. Real CVs — especially PDFs (the extractor
+# emits one visual line per "\n") — rarely put a blank line between logical lines, so a blank-only
 # split collapsed a whole page/CV into ONE block and every requirement anchored to the same giant
 # block, defeating evidence granularity (INV-3; core review MEDIUM). Blank-line-separated inputs are
 # unaffected ("a\n\nb" still yields two blocks).
