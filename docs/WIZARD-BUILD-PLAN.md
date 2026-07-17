@@ -119,22 +119,19 @@ analyzeOne/analyzeAll; **edit invalidates version+approval+test (Codex)**. `test
 = 17 tests (JS total 37). Not wired to the DOM yet — Step 3.
 _Commit: Steps 1+2 = "wizard foundation"._
 
-## STEP 3 — Frontend: wizard shell (Increment A, engine untouched)  [status: TODO]
-index.html → 5 sections + stepper; DELETE demo default criteria; stepper.js, screen_upload.js,
-screen_jd.js; reuse confirm.js render fns + full approveAndAnalyze. No quick-test yet. Live E2E = same
-roster as today; Back preserves data.
-
-## STEP 4 — Frontend: Quick Test (Increment B, THE RISKY ONE)  [status: TODO]
-Split batch.js → approveRubric / analyzeAll / analyzeOne; screen_run.js; deterministic sample; reuse
-scorecard in roster (result cache — needs a server lookup on /batch or client carry). Characterization
-test BEFORE the split. Prove server gate still refuses PENDING.
-
-## STEP 5 — Frontend: conditional-classify (Increment C)  [status: TODO]
-Snapshot origin compare in screen_criteria.js; send an honest origin field (NOT force_criteria) so the
-server skips the criteria classify only for an untouched suggestion. Extract fetchSuggestion(jd).
-
-## STEP 6 — CSS attention pass (Increment D)  [status: TODO]
-Stepper, one CTA/screen, guarded reveal, drop-zone, amber `.hint` vs red `.review`, reduced-motion.
+## STEPS 3-6 — the full wizard  [status: DONE 2026-07-17, live-verified] (ADR-0024)
+Built together (the reducer already modelled the whole flow, so artificial increments were dropped):
+- index.html → stepper + 5 screens; **demo default criteria deleted**; `dom.js` rewritten; `main.js`
+  is the controller; `wizard_view.js` renders; `confirm.js`/`suggest.js` deleted (folded in).
+- `batch.js` split → `approveRubric` / `analyzeOne` / `analyzeAll`. Quick test scores the **first** CV
+  (deterministic, Codex), gated to `>TEST_GATE`. (Result-cache reuse = deferred; determinism makes the
+  re-score identical, so it's wasteful-not-wrong — noted in ADR-0024.)
+- Snapshot origin (`criteriaAreSuggested`) → honest `criteria_suggested` field on POST /rubric (server
+  skips the classify only for our own unedited suggestion). Edit invalidates version+approval+test.
+- CSS: stepper, drop-zone, `.hint` (amber) vs `.review` (red), one-CTA-per-screen, reduced-motion.
+- **Live-verified in the browser, real model:** upload→JD(→extracted criteria)→criteria(wrong-box
+  warning on a pasted CV + override)→review→approve→run(6 CVs→test gate→quick test→start)→roster; Back
+  preserves data. Whole gate green: pytest 352 + JS 37 + golden 2.
 
 ---
 

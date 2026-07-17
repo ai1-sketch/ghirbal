@@ -77,6 +77,11 @@ class CreateRubricRequest(BaseModel):
     # document), so the server skips the document-check and assembles. Authorship stays sovereign
     # (INV-8) — the assist may decline to manufacture criteria, but it never blocks a real list.
     force_criteria: bool = False
+    # HONEST origin (ADR-0024, Codex): the wizard sets this True when the criteria are our own
+    # unedited suggestion (correct-by-construction — /suggest already classified the JD + extract
+    # emits only criteria lines), so the wrong-box classify is skipped. Distinct from force_criteria
+    # (a human OVERRIDE of a warning); this is a provenance fact, not an override.
+    criteria_suggested: bool = False
 
 
 class SuggestRequirementsRequest(BaseModel):

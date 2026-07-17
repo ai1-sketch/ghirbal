@@ -19,6 +19,7 @@ export function initialContext() {
     must: "",
     nice: "",
     rubricVersion: null, // the PENDING version once assembled
+    requirements: [], // the assembled criteria, shown on the review screen
     rubricApproved: false, // the ONE INV-8 gate; only an approve response sets this
     tested: false,
     testScorecardId: null, // reused in the roster so the tested CV is not re-scored (ADR-0024)
@@ -50,7 +51,14 @@ export function canStart(ctx, testGate) {
 // Editing criteria invalidates everything downstream (Codex): a stale approved version must never be
 // scored, and a stale test must never be shown for a rubric the human just changed.
 function _invalidateRubric(ctx) {
-  return { ...ctx, rubricVersion: null, rubricApproved: false, tested: false, testScorecardId: null };
+  return {
+    ...ctx,
+    rubricVersion: null,
+    requirements: [],
+    rubricApproved: false,
+    tested: false,
+    testScorecardId: null,
+  };
 }
 
 // ---- transitions: one small handler per event -----------------------------------------------------
@@ -99,7 +107,14 @@ const HANDLERS = {
   assembleResult: (ctx, e) =>
     e.isDocument
       ? { ctx } // stay; the screen shows the wrong-box warning + an override
-      : { ctx: { ...ctx, screen: "criteriaReview", rubricVersion: e.version } },
+      : {
+          ctx: {
+            ...ctx,
+            screen: "criteriaReview",
+            rubricVersion: e.version,
+            requirements: e.requirements ?? [],
+          },
+        },
 
   editFromReview: (ctx) => ({ ctx: { ...ctx, screen: "criteriaEdit" } }),
 

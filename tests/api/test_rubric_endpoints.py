@@ -116,6 +116,21 @@ def test_force_criteria_assembles_even_when_it_looks_like_a_document() -> None:
     assert [r["text"] for r in data["requirements"]] == ["خبرة في Python", "قيادة فريق"]
 
 
+def test_criteria_suggested_skips_the_wrong_box_classify() -> None:
+    # The wizard's HONEST origin field (ADR-0024): our own unedited suggestion is correct by
+    # construction, so the wrong-box classify is skipped and we assemble even though the canned
+    # verdict would flag a document. Distinct from force_criteria (a human override of a warning).
+    backend = FakeInferenceBackend(canned_text="النص سيرة.\nخيار_ب")
+    resp = _client(backend).post(
+        "/rubric",
+        json={"must_have_text": "خبرة في Python\nقيادة فريق", "criteria_suggested": True},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["criteria_look_like_document"] is False
+    assert [r["text"] for r in data["requirements"]] == ["خبرة في Python", "قيادة فريق"]
+
+
 def test_suggest_drafts_criteria_and_stores_nothing() -> None:
     backend = FakeInferenceBackend(canned_text="MUST: إتقان Python\nNICE: معرفة Docker")
     client = _client(backend)

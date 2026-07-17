@@ -1,5 +1,6 @@
-// Step 2: after the human approves (INV-8), the whole batch is scored unattended and polled. The
-// poller fails closed — a gone/failed job stops it, never a silent forever-spin (INV-4).
+// The scoring side of the wizard, split so the flow can approve, quick-test one CV, then run the whole
+// batch as separate steps (ADR-0024). The poller fails closed — a gone/failed job stops it, never a
+// silent forever-spin (INV-4).
 
 import { postJson } from "./api.js";
 import { bytesToB64 } from "./b64.js";
@@ -8,11 +9,26 @@ import { cvsEl, resultEl } from "./dom.js";
 import { renderResults } from "./results.js";
 import { batchCapMessage, overBatchCap, readFilesSequential } from "./upload.js";
 
-export async function approveAndAnalyze(version) {
+// The ONE INV-8 approval call — the only way a stored rubric becomes scorable (ADR-0016). Returns ok.
+export async function approveRubric(version) {
+  const resp = await postJson("/rubric/" + version + "/approve");
+  return resp.ok;
+}
+
+// Score a SINGLE uploaded CV (the quick-test preview, ADR-0024). Returns the scorecard object or null.
+// Reuses the same one-file read + exactly-one-source payload as the batch; determinism means this
+// result equals the one the CV gets in the full run.
+export async function analyzeOne(file, version) {
+  const cv = await readOne(file, 0);
+  const resp = await postJson("/analyze", { ...cv, rubric_version: version });
+  return resp.ok ? await resp.json() : null;
+}
+
+// Score the WHOLE selection against an ALREADY-approved rubric, then render the roster. Approval
+// happened earlier in the wizard (criteria review), so this path only reads + batches + polls.
+export async function analyzeAll(version) {
   resultEl.hidden = false;
   const files = cvsEl.files || [];
-  // Defensive re-check of the cap BEFORE reading a single byte (prepare() already gated it, but this
-  // path must never read an over-cap selection into memory nor send it — red-team F/upload).
   const max = maxBatchCvs();
   if (overBatchCap(files.length, max)) {
     resultEl.innerHTML = "<p class='review'>" + batchCapMessage(files.length, max) + "</p>";
@@ -23,17 +39,12 @@ export async function approveAndAnalyze(version) {
     resultEl.innerHTML = "<p class='review'>اختر ملف سيرة واحدًا على الأقل.</p>";
     return;
   }
-  resultEl.innerHTML = "<p class='muted'>يعتمد المعايير…</p>";
+  resultEl.innerHTML = "<p class='muted'>يبدأ التحليل…</p>";
   try {
-    const approved = await postJson("/rubric/" + version + "/approve");
-    if (!approved.ok) {
-      resultEl.innerHTML = "<p class='review'>تعذّر الاعتماد.</p>";
-      return;
-    }
     const start = await postJson("/batch", { rubric_version: version, cvs: cvs });
     if (!start.ok) {
-      // A 413 means the batch's total bytes exceeded the server body budget even though the file
-      // COUNT was within the cap (many large scans) — name the real cause instead of a generic error.
+      // A 413 means the batch's total bytes exceeded the server body budget even though the file COUNT
+      // was within the cap (many large scans) — name the real cause, not a generic error.
       const msg =
         start.status === 413
           ? "حجم الملفات مجتمعةً كبير جدًا — قلّل عدد الملفات أو اختر ملفات أصغر."
@@ -48,8 +59,8 @@ export async function approveAndAnalyze(version) {
   }
 }
 
-// Read the selection ONE FILE AT A TIME (upload.js), so we never hold every file's bytes in memory
-// at once — the memory-safety the naive Promise.all(map(read)) lacked (founder-flagged).
+// Read the selection ONE FILE AT A TIME (upload.js), so we never hold every file's bytes in memory at
+// once — the memory-safety the naive Promise.all(map(read)) lacked (founder-flagged).
 function readFiles(fileList) {
   return readFilesSequential(Array.from(fileList), readOne);
 }
@@ -77,8 +88,7 @@ async function pollBatch(jobId) {
   for (;;) {
     const resp = await fetch("/batch/" + jobId);
     if (!resp.ok) {
-      // the job is gone (e.g. server restarted) — never spin forever (INV-4)
-      resultEl.innerHTML = "<p class='review'>تعذّرت متابعة الفرز.</p>";
+      resultEl.innerHTML = "<p class='review'>تعذّرت متابعة الفرز.</p>"; // job gone — never spin (INV-4)
       return null;
     }
     const st = await resp.json();

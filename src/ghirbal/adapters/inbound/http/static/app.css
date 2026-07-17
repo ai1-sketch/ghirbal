@@ -137,3 +137,42 @@ button.primary {
 .review { color: var(--gap); font-weight: 700; }
 
 .foot { text-align: center; color: var(--muted); font-size: 0.82rem; padding: 0.5rem 1rem 2rem; }
+
+/* ---- the wizard: one screen at a time keeps focus on exactly one task (ADR-0024) ---- */
+.stepper { display: flex; gap: 0.4rem; margin: 0 0 1rem; }
+.step {
+  flex: 1; text-align: center; font-size: 0.82rem; font-weight: 700; color: var(--muted);
+  padding: 0.35rem 0.3rem 0.5rem; border-top: 3px solid var(--line);
+}
+.step.current { color: var(--accent); border-top-color: var(--accent); }
+.step.done { color: var(--go); border-top-color: var(--go); }
+
+.screen-h { margin: 0 0 0.8rem; font-weight: 800; font-size: 1.1rem; }
+
+/* one bright call-to-action per screen; the rest muted — the eye has one target */
+.wizard-nav { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; margin-top: 1.1rem; }
+.nav-mid { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+button.primary:disabled { background: var(--line); color: var(--muted); cursor: not-allowed; }
+
+/* elegant, build-free drop-zone over the native file input */
+.drop {
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem; text-align: center;
+  border: 2px dashed var(--line); border-radius: 14px; padding: 1.8rem 1rem; cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.drop:hover { border-color: var(--accent); background: var(--bg); }
+.drop-icon { font-size: 2rem; }
+.drop-text { color: var(--muted); font-weight: 600; }
+.drop input[type="file"] { display: none; }
+
+/* two-tier warnings: amber .hint = a non-blocking heads-up (continue is offered); red .review = a hard stop */
+.hint {
+  color: var(--amber); background: var(--amber-bg); border: 1px solid #ecd9b8;
+  border-radius: 10px; padding: 0.5rem 0.8rem; margin: 0.5rem 0; font-weight: 600;
+}
+
+/* the arriving screen draws the eye (honoured only when motion is welcome) */
+@media (prefers-reduced-motion: no-preference) {
+  .screen:not([hidden]) { animation: screen-in 0.18s ease-out; }
+  @keyframes screen-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+}

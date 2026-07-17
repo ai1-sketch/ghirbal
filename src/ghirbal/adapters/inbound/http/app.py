@@ -129,8 +129,14 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
         # criterion is legit; a newline-pasted document is all-short-lines). Detect FIRST and, if it
         # is a document, assemble and store NOTHING — return only the wrong-box flag. force_criteria
         # is the human's override for the rare misread, so a real list is never blocked (INV-8).
-        if not body.force_criteria and criteria_look_like_document(
-            body.must_have_text, body.nice_to_have_text, deps.backend
+        # Skip the classify for our own unedited suggestion (criteria_suggested) — correct by
+        # construction — or when the human overrode a warning (force_criteria). Otherwise classify.
+        if (
+            not body.force_criteria
+            and not body.criteria_suggested
+            and criteria_look_like_document(
+                body.must_have_text, body.nice_to_have_text, deps.backend
+            )
         ):
             return RubricOut(
                 version="", approved=False, requirements=[], criteria_look_like_document=True
