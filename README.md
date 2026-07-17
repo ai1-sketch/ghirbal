@@ -4,7 +4,7 @@
 
 Ghirbal reads every CV against a job description **on your own machine** — nothing leaves the device — judges each requirement **with evidence anchored to the CV text**, and shows a transparent **requirement-coverage %**. It is **decision-support**: a human always makes the final call. Free, open-source (AGPL-3.0), offline, Arabic + English.
 
-> **Status: Foundations phase.** The concept, identity, and engineering rules are locked; the code is not built yet. See [`docs/STATE.md`](docs/STATE.md) for exactly where we are and what's next.
+> **Status: Built and running, pre-release.** The full pipeline works end-to-end on a real local model — ingest (text/PDF/DOCX) → evidence-anchored judgment → code-computed coverage % → an RTL review UI. Not yet packaged for non-technical users, and the quality gates still want labeled Gulf CVs. See [`docs/STATE.md`](docs/STATE.md) for exactly where we are and what's next, and [`docs/RUNBOOK.md`](docs/RUNBOOK.md) to run it.
 
 ## What it does
 - Analyze each CV against a job description → evidence-backed coverage %, or a qualitative profile when there's no JD.

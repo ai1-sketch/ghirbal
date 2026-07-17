@@ -33,9 +33,11 @@ uv run python scripts/check_no_score_prompts.py  # INV-2 — no numeric prompt t
 uv run python scripts/check_no_cv_in_logs.py     # R-PII-1 — no CV/rubric/model content in logs (ADR-0020)
 uv run pytest                    # unit + integration
 node --test "tests/js/**/*.test.mjs"  # front-end unit tests (zero deps, ADR-0018)
-uv run pytest -m golden          # golden-set eval gate
+uv run pytest -m golden          # golden-set eval gate (needs GHIRBAL_INFERENCE_URL)
+uv run pytest -m classifier      # wrong-box classifier eval (needs GHIRBAL_INFERENCE_URL)
+uv run pytest -m entailment      # evidence-grounding eval (needs the NLI model, ADR-0027)
 ```
-Run the **whole** gate above — lint + types + import-linter + **file-length** + no-score-prompt + Python **and** JS tests — and it must pass, **before proposing any change**. (These are exactly the CI steps; running a subset is how a ≤400 violation slipped in once.)
+Run the **whole** gate above — lint + types + import-linter + **file-length** + no-score-prompt + no-CV-in-logs + Python **and** JS tests — and it must pass, **before proposing any change**. (These are exactly the CI steps; running a subset is how a ≤400 violation slipped in once.) The three `-m` evals need a model provisioned ([`docs/RUNBOOK.md`](docs/RUNBOOK.md)) and are opt-in, but they are **the only thing that measures whether the product still works** — run them when you touch a model, a prompt, a threshold, or a rubric.
 
 ## Agent behavior
 - Do **not** add a dependency without asking (H-8). Do **not** create an abstraction before the 3rd repetition (R-CODE-9).

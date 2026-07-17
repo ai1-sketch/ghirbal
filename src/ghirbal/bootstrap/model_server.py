@@ -98,7 +98,10 @@ class LlamaServerSupervisor:
         gpu_policy: str = "auto",
         gpu_device: str = "",
         min_gpu_free_mib: int = 4096,
-        context_size: int = 8192,
+        # No default, deliberately: 8192 used to live here as a second copy of a value ADR-0022
+        # MEASURED (32768). `Settings.model_context_size` is the single source — a caller that
+        # forgets it now fails to construct, instead of silently reverting the measurement.
+        context_size: int,
         health_timeout: float = 180.0,
         expected_sha256: str = "",
     ) -> None:

@@ -95,6 +95,30 @@ Remaining known weakness: "قدت فريقًا مكونًا من ستة مهند
 *neutral* (led a team ⇒ leadership experience needs an inferential step). It costs a needless review,
 never a missed attack — the failure direction we chose.
 
+## Considered and rejected: a `grounding_checked` field on the scorecard
+
+Tempting, and argued for at length on the strength of the `model_trust` precedent (INV-6: an
+unverifiable hash must never masquerade as proven; a doc-only fix was rejected there). By analogy: a
+scorecard from an install with no checker is byte-identical to one where the check ran and agreed —
+so shouldn't the data say which? **No**, and the reasoning matters more than the conclusion:
+
+- **INV-6 is about what determines the verdict and the number.** Grounding determines *neither* — by
+  construction it only sets `needs_review`. A grounded and an ungrounded scorecard have identical
+  `scored` and identical `coverage`, which are precisely the things INV-6 tells you to compare. The
+  `model_trust` analogy fails: the model SHA *does* move verdicts.
+- **A boolean would over-claim — the very sin the precedent exists to prevent.** "Was this claim
+  checked" is per-requirement, not per-run: non-claiming verdicts are skipped, a quantity-bearing
+  hypothesis is always UNKNOWN (so "5+ years of Python", the commonest Gulf rubric line, is *never*
+  checked even with grounding fully on), and any fault returns UNKNOWN. `grounding_checked=True`
+  would truthfully mean only "an ONNX session was constructed at startup" while *reading* as "this
+  claim was verified". That is a lie in the data — worse than the silence it replaces.
+- **It would jump the queue.** Four things INV-6 explicitly names (quant, llama.cpp build, extractor
+  version, input hash) are still not stamped, and all four genuinely move verdicts. Adding a field it
+  does not name, ahead of four it does, is backwards.
+
+What the operator actually needed was to know the check is *live*, and that is a startup fact, not a
+per-scorecard one: the startup line now reports `grounding=<bool>`.
+
 ## Guards
 
 - `tests/contract/test_entailment_onnx.py` (`pytest -m entailment`) pins all of the above against

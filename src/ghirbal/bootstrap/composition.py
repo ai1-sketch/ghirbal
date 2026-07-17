@@ -93,9 +93,13 @@ def build_application(
 
     # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid diagnosis.
     logger.info(
-        "event=startup backend=%s model_id=%s log_level=%s host=%s port=%s",
+        "event=startup backend=%s model_id=%s grounding=%s log_level=%s host=%s port=%s",
         type(backend).__name__,
         settings.inference_model_id,
+        # Whether the ADR-0027 check is live is exactly the kind of thing an operator must be able
+        # to read back, not infer from their own env. A defense you cannot confirm is running is a
+        # defense you should not claim.
+        entailment is not None,
         settings.log_level,
         settings.host,
         settings.port,

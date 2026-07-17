@@ -1,8 +1,14 @@
 """Typed, layered settings loaded at the edge (R-CFG-1).
 
-Precedence: built-in defaults < GHIRBAL_* environment. Unknown keys are rejected;
-``host`` is constrained to loopback (INV-1, R-SEC-1); user data lives under the OS
-application-data directory, never beside the executable (R-CFG-1).
+Precedence: built-in defaults < GHIRBAL_* environment. ``host`` is constrained to loopback
+(INV-1, R-SEC-1); user data lives under the OS application-data directory, never beside the
+executable (R-CFG-1).
+
+``extra="forbid"`` rejects an unknown **kwarg**, but NOT an unknown env var: pydantic-settings'
+env source only looks up fields we declare, so a mistyped ``GHIRBAL_*`` is silently ignored --
+the operator's only real path. This docstring used to claim "unknown keys are rejected" flatly,
+which was false exactly where it mattered. A setting whose absence must not pass unnoticed
+therefore needs its own validator; see ``_entailment_both_or_neither``.
 """
 
 from __future__ import annotations
@@ -11,7 +17,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
@@ -98,6 +104,23 @@ class Settings(BaseSettings):
         if value and urlparse(value).hostname not in _LOOPBACK:
             raise ValueError(f"inference_url must be loopback (INV-1); got {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def _entailment_both_or_neither(self) -> Settings:
+        """Half-configuring the grounding check is an error, never a silent no-op (ADR-0027).
+
+        Both empty is a legitimate choice: no checker, and the check is a pure no-op. But setting
+        ONE of the two states an intent to enable it, and honouring that with silence is the exact
+        failure INV-4 exists to forbid: a typo in one variable name would leave the app running,
+        looking healthy, scoring CVs, with the defense quietly off and nothing anywhere saying so.
+        Fail at startup, where a human is watching.
+        """
+        if bool(self.entailment_model_path) != bool(self.entailment_tokenizer_path):
+            raise ValueError(
+                "entailment_model_path and entailment_tokenizer_path must be set together "
+                "(ADR-0027); set both to enable the grounding check, or neither to disable it"
+            )
+        return self
 
     @property
     def db_path(self) -> Path:
