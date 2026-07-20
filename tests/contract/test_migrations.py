@@ -10,6 +10,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from ghirbal.adapters.outbound.persistence import migrations as M
 from ghirbal.adapters.outbound.persistence.connection import open_connection
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
@@ -62,3 +64,65 @@ def test_a_fresh_database_has_the_v3_columns(tmp_path: Path) -> None:
     rubric = assemble_rubric(must_have_drafts("python"), "a job description")
     fetched = store.get(store.save(rubric))
     assert fetched is not None and fetched.jd_context == "a job description"
+
+
+def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The data-loss bug this closes. The old apply used executescript, which COMMITs each migration
+    # before the version bump — so a crash between the two (a dead process, a full disk) left the v3
+    # columns durably added while schema_meta still said v2. The next open re-ran v3, hit a
+    # non-idempotent ADD COLUMN -> "duplicate column" forever, and permanently BRICKED a database
+    # holding real scorecards. The fix runs the whole upgrade + the bump in ONE transaction.
+    db = tmp_path / "ghirbal.db"
+    _freeze_at_v2(db)  # a shipped v2 install, with one approved rubric row = real data
+
+    # Simulate the crash: a v3 that adds the real columns and then hits a failing statement.
+    broken_v3 = M._MIGRATIONS[2] + "\nALTER TABLE rubrics ADD COLUMN jd_context TEXT;"
+    monkeypatch.setattr(M, "_MIGRATIONS", (M._MIGRATIONS[0], M._MIGRATIONS[1], broken_v3))
+    conn = sqlite3.connect(db)
+    with pytest.raises(sqlite3.OperationalError):
+        M.apply_migrations(conn)
+    conn.close()
+    monkeypatch.undo()
+
+    # The promise: the half-applied v3 was rolled back, so the DB is still a clean v2 with its row
+    # intact — and a normal open now applies v3 cleanly instead of bricking on "duplicate column".
+    conn = open_connection(db)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(rubrics)")}
+    assert {"jd_context", "injection_suspected"} <= columns
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM rubrics WHERE version = 'oldver'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_every_migration_splits_into_runnable_statements() -> None:
+    # Enforces the _statements requirement (FIX from red-team): a future migration with a trigger
+    # body or a ';' inside a literal would shred into fragments that raise at a user's open. This
+    # fails in CI instead, with a precise message, on the exact statement.
+    conn = sqlite3.connect(":memory:")
+    for migration in M._MIGRATIONS:
+        for statement in M._statements(migration):
+            conn.execute(statement)
+    conn.close()
+
+
+def test_a_versioned_db_missing_its_checksums_is_refused_not_upgraded_blindly(
+    tmp_path: Path,
+) -> None:
+    # Tamper/corruption guard (R-DATA-1): a row claiming a version but with empty checksums used to
+    # SKIP verification entirely (range(min(current, 0)) is empty) and upgrade an unknown schema. It
+    # must refuse — an unverifiable base schema is exactly "a DB built by another version".
+    db = tmp_path / "forged.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(M._MIGRATIONS[0])  # a scorecards table of unknown provenance
+    conn.execute(
+        "CREATE TABLE schema_meta ("
+        "  id INTEGER PRIMARY KEY CHECK (id = 0), version INTEGER NOT NULL,"
+        "  checksums TEXT NOT NULL DEFAULT '')"
+    )
+    conn.execute("INSERT INTO schema_meta (id, version, checksums) VALUES (0, 3, '')")  # forged
+    conn.commit()
+    conn.close()
+    with pytest.raises(RuntimeError, match="checksums are missing"):
+        open_connection(db)

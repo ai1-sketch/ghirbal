@@ -55,6 +55,17 @@ def _checksum(sql: str) -> str:
     return hashlib.sha256(sql.encode("utf-8")).hexdigest()
 
 
+def _statements(script: str) -> list[str]:
+    """Split a migration into individual statements for the atomic apply below.
+
+    ``executescript`` can't be used — it auto-COMMITs before the version bump could join the same
+    transaction. AUTHORING REQUIREMENT: no ``;`` inside a string literal, SQL comment, or trigger
+    body, or this naive split shreds the statement. Enforced on every fresh-DB open (the migration
+    tests execute exactly this path); the split leaves each migration's CHECKSUM unchanged.
+    """
+    return [statement.strip() for statement in script.split(";") if statement.strip()]
+
+
 def apply_migrations(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS schema_meta ("
@@ -72,19 +83,51 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
             f"database schema v{current} is newer than this build "
             f"(v{SCHEMA_VERSION}); refusing to open"
         )
-    for index in range(min(current, len(applied))):
+    if current > len(applied):
+        # A versioned DB whose checksums are missing/short cannot have its base schema verified.
+        # Refuse rather than silently skip the tamper guard and upgrade an unknown shape (R-DATA-1).
+        # Actionable: a refuse-to-open must not be a dead end for the operator's own data.
+        raise RuntimeError(
+            f"database claims schema v{current} but its migration checksums are missing; it cannot "
+            f"be verified. Restore from a backup, or move the database file aside to start fresh."
+        )
+    for index in range(current):
         if applied[index] != _checksum(_MIGRATIONS[index]):
             raise RuntimeError(
-                f"migration v{index + 1} checksum mismatch — DB built by another version"
+                f"migration v{index + 1} checksum mismatch — this database was built by another "
+                f"version. Restore from a backup, or move the database file aside to start fresh."
             )
-
-    for index in range(current, SCHEMA_VERSION):
-        conn.executescript(_MIGRATIONS[index])
+    if current == SCHEMA_VERSION:
+        return  # up to date, every prior migration checksum-verified — nothing to apply
 
     checksums = "\n".join(_checksum(migration) for migration in _MIGRATIONS)
-    conn.execute(
-        "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET version = excluded.version, checksums = excluded.checksums",
-        (SCHEMA_VERSION, checksums),
-    )
-    conn.commit()
+    pending = [
+        statement
+        for index in range(current, SCHEMA_VERSION)
+        for statement in _statements(_MIGRATIONS[index])
+    ]
+    # ATOMIC (R-DATA-1): the pending DDL and the version bump commit together or not at all. A
+    # half-applied, non-idempotent ADD COLUMN would raise "duplicate column" forever and brick a DB
+    # with real scorecards. isolation_level=None so the BEGIN/COMMIT boundary is ours, not the
+    # driver's implicit one (which auto-commits before DDL, defeating atomicity).
+    prior_isolation = conn.isolation_level
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN")
+        for statement in pending:
+            conn.execute(statement)
+        conn.execute(
+            "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET version = excluded.version, "
+            "checksums = excluded.checksums",
+            (SCHEMA_VERSION, checksums),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        # A full-disk / IO error makes SQLite auto-roll-back, so guard the explicit ROLLBACK or it
+        # raises "no transaction is active" and masks the real cause (R-CODE-3, INV-4).
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.isolation_level = prior_isolation
