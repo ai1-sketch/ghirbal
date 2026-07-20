@@ -15,7 +15,7 @@ _Last updated: 2026-07-15_
 
 ## Done (scaffold)
 - Repo initialized (git, branch `main`), hexagonal layout under `src/ghirbal/` (domain/application/adapters/bootstrap), `uv` project + deps installed.
-- Tooling green: `ruff` (lint+format), `import-linter` (both contracts **KEPT**: pure domain + hexagonal layers), the 400-line and no-score-prompt guard scripts, a `.github/workflows/ci.yml`, pre-commit config.
+- Tooling green: `ruff` (lint+format), `import-linter` (**layer direction**, incl. domain→adapters) + `check_core_purity.py` (**the core dependency-set allowlist**: only stdlib + ghirbal — the axis import-linter's name-blocklist misses; INV-1's no-network is a *separate* socket guard, and it's static-only), the 400-line / no-score-prompt / no-CV-in-logs guard scripts, a `.github/workflows/ci.yml`, pre-commit config.
 - First real domain logic + tests: `compute_coverage` (in-code scoring, unassessable≠0, fail-closed, must-have flag) + the autouse offline network guard + the `InferenceBackend` port with a `FakeInferenceBackend` adapter and a contract-test suite (the reference seam pattern).
 - **Red-team gate passed:** 3 lenses (correctness/security/simplicity) attacked the scaffold; **all 8 findings fixed** — offline guard now covers connect/connect_ex/UDP-sendto/DNS; coverage is crash-proof fail-closed (rejects negative weights); host is loopback-validated; the FastAPI app has TrustedHost + CSP/nosniff; pyright (strict on src) is wired.
 - **Scaffold committed:** `8859ddd` (root commit on `main`, 68 files) + `.gitattributes` (LF) + local git identity.
