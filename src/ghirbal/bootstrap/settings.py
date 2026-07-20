@@ -23,14 +23,22 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
 from ghirbal.domain.value_objects import ZERO_SHA256
 
-# The browser allow-list is the shared loopback set; bind-host validation additionally accepts ::1.
+# The bind host and the browser trusted-host allow-list are the SAME loopback set. ``::1`` used to
+# be accepted for binding but is absent here, so binding to it made TrustedHostMiddleware reject
+# every `[::1]` request (400) and produced malformed `http://::1:PORT` URLs — accepted-then-bricked.
+# 127.0.0.1 + localhost cover loopback fully, so ::1 is simply not a supported host (rejected).
 _BROWSER_HOSTS = list(LOOPBACK_HOSTS)
-_LOOPBACK = frozenset(LOOPBACK_HOSTS) | {"::1"}
+_LOOPBACK = frozenset(LOOPBACK_HOSTS)
 
 
 def _default_data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or "."
-    return Path(base) / "Ghirbal"
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
+    if base:
+        return Path(base) / "Ghirbal"
+    # No platform data-dir env (macOS, a stock Linux shell): a stable ABSOLUTE per-user path, never
+    # a CWD-relative "." — the scorecard DB must not follow wherever the app happens to be launched
+    # from (R-CFG-1: user data lives under the app-data dir, never beside the executable/CWD).
+    return Path.home() / ".local" / "share" / "Ghirbal"
 
 
 class Settings(BaseSettings):
