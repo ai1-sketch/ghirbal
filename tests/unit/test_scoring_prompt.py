@@ -61,6 +61,59 @@ def test_prompt_asset_asks_for_no_number() -> None:
     assert guard.main() == 0  # scans the prompts dir; fails on any score/percent/rating word
 
 
+def test_guard_catches_inflected_score_requests() -> None:
+    # The guard was only proven to PASS on clean prompts; nothing proved it DETECTS a score-request.
+    # The old \b-anchored singulars missed every plural/-ed/-ing form; pin detection now (INV-2).
+    guard = _load_guard()
+    offenders = (
+        "give each candidate a score",
+        "scores for every requirement",
+        "scoring the CV from 1 to 10",
+        "rate the applicant",
+        "your rating out of ten",
+        "assign ratings",
+        "rank the candidates",
+        "a ranking of applicants",
+        "ranked list",
+        "grade the candidate",
+        "grading each CV",
+        "a percentage match",
+        "two percentages",
+        "the candidate's percentile",
+        "80 percent",
+        "out of 100",
+        "on a scale of 1 to 10",
+        "أعطِ نسبة مئوية",
+        "قيّم المرشح",
+        "التقييم النهائي",
+        "رتّب المرشحين",
+        "ضع درجة",
+        "درجات المرشحين",  # plural — the old `درجة` missed it
+    )
+    for offender in offenders:
+        assert guard.PATTERN.search(offender), f"guard missed a score-request: {offender!r}"
+
+
+def test_guard_does_not_flag_innocent_lookalikes() -> None:
+    # Precision: the broadened stems must not fire on ordinary words that merely resemble a score
+    # term — a noisy guard gets ignored, and a false CI failure blocks a legit prompt (ADR-0025).
+    guard = _load_guard()
+    innocent = (
+        "core competencies",  # not "score"
+        "the scorecard output type",  # \bscor(e..) excludes "scorecard" (our own domain type)
+        "give your rationale",  # \brat(e..) excludes "rationale" (a judging-prompt word)
+        "operating experience",  # "rat" is mid-word, not "rate"
+        "generated the report",  # "rate" is mid-word, not "rate"
+        "a frank discussion",  # "rank" is mid-word (f-rank), \b guards it
+        "upgrade the toolchain",  # \bgrad(e..) excludes "upgrade"/"graduate"
+        "the relevant skills for the role",
+        "المؤهلات المناسبة للدور",  # not "نسبة" — an alef separates ن and س
+        "افتح الدرج السفلي",  # "درج" (drawer), not درجة/درجات
+    )
+    for text in innocent:
+        assert not guard.PATTERN.search(text), f"guard false-flagged an innocent line: {text!r}"
+
+
 def test_asset_has_each_placeholder_exactly_once() -> None:
     text = _ASSET.read_text("utf-8")
     assert text.count("{{JD_CONTEXT}}") == 1
