@@ -68,3 +68,66 @@ def test_empty_and_invisible_only_still_fail_closed() -> None:
     for data in (b"", invisible_only):
         with pytest.raises(ExtractionError):
             _text(data)
+
+
+def test_bilingual_cv_mostly_english_with_a_small_arabic_section_reads_the_arabic() -> None:
+    # The core fairness case: a Gulf CV that is MOSTLY English with only an Arabic name/section,
+    # saved as cp1256. Its Arabic name is a WORD (a 3+ run), so the run-gate reads it as cp1256
+    # instead of mangling it to cp1252 mojibake — while the English body is unaffected.
+    cv = (
+        "Fatima Hassan\n"
+        "Data Analyst with 5 years in Power BI and SQL across retail banking.\n"
+        "الاسم: فاطمة حسن — محللة بيانات"
+    )
+    out = _text(cv.encode("cp1256"))
+    assert "فاطمة حسن" in out  # the Arabic is read, not mangled
+    assert "�" not in out
+    assert "Fatima Hassan" in out  # and the English body survives
+
+
+def test_accented_latin_body_with_an_arabic_name_still_reads_the_arabic() -> None:
+    # The Maghreb case a red-team caught: a French-dominant CV (many accented-Latin letters) with an
+    # Arabic name, saved as cp1256. A fractional ratio would let the accents dilute the Arabic below
+    # any threshold and mangle the name; the run-gate keys on the Arabic WORD instead, so the name
+    # is read correctly. This is why the ratio gate was removed, not kept as a "second gate".
+    cv = (
+        "Ingénieur logiciel expérimenté en systèmes répartis et modélisation.\n"
+        "Diplômé, spécialisé, référencé; créé, géré, déployé, éprouvé, réputé.\n"
+        "الاسم: محمد الإدريسي"
+    )
+    out = _text(cv.encode("cp1256"))
+    assert "محمد الإدريسي" in out
+    assert "�" not in out
+
+
+def test_a_lone_two_letter_arabic_token_in_a_latin_cv_is_a_known_residual() -> None:
+    # Pinned KNOWN behaviour, not a silent surprise (red-team Finding 2). An isolated <=2-letter
+    # Arabic token forms no 3-run, and its 2 bytes are indistinguishable from a Latin accent pair,
+    # so it decodes as cp1252 (garbled). This is inherent to byte-level guessing — NOT fixable by
+    # the threshold (lowering it reintroduces the worse European-name mangle). The ASCII body, which
+    # carries the scoreable content, is unaffected. If this ever changes, revisit the trade-off.
+    cv = "John Smith\nSenior Engineer, 10 years Python.\nRef: جو"
+    out = _text(cv.encode("cp1256"))
+    assert "John Smith" in out  # the scoreable English content is intact
+    assert "جو" not in out  # documented loss: the lone 2-letter Arabic token is not preserved
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "JOSÉ RODRÍGUEZ",  # accented capitals — cp1256 maps 0xC0-0xDF into the Arabic block
+        "Håkon Ørsted",  # Nordic
+        "María García Menéndez",  # Spanish
+        "JÖRG MÜLLER",  # German capitals + umlauts
+        "Hans Weiß",  # eszett (0xDF -> Arabic ك)
+        "Þór Sigríðsson",  # Icelandic
+    ],
+)
+def test_western_names_with_accented_capitals_are_not_mangled_into_arabic(name: str) -> None:
+    # The fairness REGRESSION the run-gate closes. A mostly-English CV with a European name, saved
+    # as cp1252 "ANSI", must decode as cp1252 — its accented letters are isolated, so no Arabic
+    # WORD run forms. A bare non-ASCII ratio scored these 1.0 and mangled the name into Arabic junk.
+    cv = f"{name}\nSoftware Engineer with 10 years of experience in backend systems.\n"
+    out = _text(cv.encode("cp1252"))
+    assert name in out  # the name is intact, not Arabic garbage
+    assert not any("؀" <= c <= "ۿ" for c in out)  # no Arabic block chars leaked in

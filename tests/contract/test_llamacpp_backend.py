@@ -154,3 +154,35 @@ def test_health_reflects_server_status() -> None:
 
     assert _backend(up).health() is True
     assert _backend(down).health() is False
+
+
+def test_default_client_ignores_an_ambient_proxy_so_the_prompt_stays_on_box(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # INV-1. httpx reads HTTP(S)_PROXY from the environment by default (trust_env), so the DEFAULT
+    # client — the one real deployments use — would send this loopback POST, i.e. the whole CV
+    # prompt, to a corporate/system proxy off the device. trust_env=False must keep it direct.
+    #
+    # No injected client here: the fix lives in the default construction path, so the test must
+    # exercise it. The autouse block_network guard is the oracle — a connect to the NON-loopback
+    # proxy raises its RuntimeError (this test would then error); a direct loopback connect is
+    # simply refused, which health() catches and reports as False.
+    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:9999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://192.0.2.1:9999")
+    backend = LlamaCppBackend("http://127.0.0.1:9", "gemma-test", "a" * 64)
+    assert backend.health() is False
+
+
+def test_default_client_never_proxies_the_cv_prompt_on_infer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The health test above proves the /health GET goes direct; this asserts the same on the path
+    # that actually carries CV text — POST /completion via infer(). They share one client today, so
+    # this also guards against a future refactor giving infer() its own (proxy-honoring) client.
+    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:9999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://192.0.2.1:9999")
+    backend = LlamaCppBackend("http://127.0.0.1:9", "gemma-test", "a" * 64)
+    # Direct loopback refused -> BackendUnavailable. If it dialed the proxy, block_network's
+    # RuntimeError would propagate (not a GhirbalError) and fail this test instead.
+    with pytest.raises(BackendUnavailable):
+        backend.infer(InferenceRequest(prompt="confidential CV text"))

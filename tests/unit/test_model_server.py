@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from ghirbal.bootstrap.model_server import GpuDevice, parse_devices, select_plan, sha256_file
+from ghirbal.bootstrap.model_server import (
+    GpuDevice,
+    parse_devices,
+    select_plan,
+    sha256_file,
+)
 
 _LIST_DEVICES = """Available devices:
   Vulkan0: NVIDIA GeForce RTX 4050 Laptop GPU (5920 MiB, 5152 MiB free)
@@ -72,3 +80,30 @@ def test_sha256_file_matches_hashlib(tmp_path: Path) -> None:
     f = tmp_path / "model.gguf"
     f.write_bytes(blob)
     assert sha256_file(f) == hashlib.sha256(blob).hexdigest()
+
+
+def test_loopback_opener_is_immune_to_an_import_time_proxy() -> None:
+    # INV-1, tested faithfully. The real threat is an operator running `python -m ghirbal` in a
+    # shell that already exports HTTP_PROXY — the model server's health probes (and the traffic they
+    # gate) must still go direct to the loopback llama-server, never through that proxy. urllib
+    # builds a proxy map at opener-CONSTRUCTION time, so this can only be tested by importing the
+    # module with the proxy already set — a subprocess, since in-process the module imports first.
+    # A default opener would capture the proxy here; the explicit empty ProxyHandler must not.
+    # An empty ProxyHandler registers no proxy at all (it isn't even retained in .handlers), so the
+    # faithful assertion is "no handler carries a proxy" — which fails loudly if the opener is ever
+    # reverted to the default one, whose ProxyHandler captures the ambient HTTP_PROXY.
+    probe = (
+        "import urllib.request;"
+        "from ghirbal.bootstrap.model_server import _LOOPBACK_OPENER as o;"
+        "bad=[h for h in o.handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies];"
+        "assert not bad, bad"
+    )
+    env = {
+        **os.environ,
+        "HTTP_PROXY": "http://192.0.2.1:9999",
+        "HTTPS_PROXY": "http://192.0.2.1:9999",
+    }
+    result = subprocess.run(  # noqa: S603 — our own interpreter, a fixed literal probe
+        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr

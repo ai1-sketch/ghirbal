@@ -27,18 +27,20 @@ _BOMS = (
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
 
-_ARABIC_LETTER = re.compile(r"[؀-ۿݐ-ݿ]")
-# A genuinely Arabic cp1256 file is MOSTLY Arabic letters; a Western cp1252 file misread as cp1256
-# yields only a few scattered ones (its high bytes map into the Arabic block). 0.3 separates them
-# with room to spare, and a wrong guess still falls through to a fail-closed review.
-_ARABIC_MIN_RATIO = 0.3
-
-
-def _arabic_ratio(text: str) -> float:
-    letters = [c for c in text if c.isalpha()]
-    if not letters:
-        return 0.0
-    return sum(1 for c in letters if _ARABIC_LETTER.match(c)) / len(letters)
+# Is a legacy single-byte file cp1256-Arabic or cp1252-Western? A genuine Arabic file contains
+# Arabic WORDS — runs of 3+ consecutive Arabic letters. A Western file misread as cp1256 shows only
+# ISOLATED Arabic letters: cp1256 maps ~53 accented Latin bytes (the uppercase 0xC0-0xDF, á ä å ñ ß
+# …) into the Arabic block, but scattered between ASCII, so real orthographies top out at a 2-run.
+# So the presence of a 3+ run IS the discriminator. A fractional ratio is NOT: measured, it wrongly
+# rejects a genuine Arabic name inside an accented-Latin (e.g. Maghreb French) CV — the accents
+# dilute the Arabic below any threshold and mangle it, the mirror of the bug this file exists to
+# fix; and it does not help the Western case (an accented CV scores ratio 1.0 anyway). THRESHOLD 3
+# is measured, not tuned: raising it to 4 mangles the common Gulf names علي/عمر/نور; lowering it
+# reintroduces the European mangle. Known residual (pinned by tests, inherent to byte-level guesses,
+# NOT threshold-fixable): an isolated <=2-letter Arabic token in an otherwise-Latin CV, and a rare
+# 3-consecutive-uppercase-accent cluster, mis-decode — the ASCII body still scores. Validated on a
+# European + Gulf corpus in the red-team; re-check on real labelled CVs before ship (ADR-0026).
+_ARABIC_WORD = re.compile(r"[؀-ۿݐ-ݿ]{3,}")
 
 
 def _decode(data: bytes, filename: str) -> str:
@@ -73,7 +75,7 @@ def _decode(data: bytes, filename: str) -> str:
         arabic = data.decode("cp1256")
     except UnicodeDecodeError:
         arabic = ""
-    if arabic and _arabic_ratio(arabic) >= _ARABIC_MIN_RATIO:
+    if arabic and _ARABIC_WORD.search(arabic):
         return arabic
     try:
         return data.decode("cp1252")  # Western legacy (accented names)

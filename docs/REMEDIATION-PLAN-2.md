@@ -62,7 +62,14 @@ The gate must be trustworthy before any fix, or every later signal is misread (b
   tests) AND that a marker-based exemption was location-blind — both resolved by the location-based
   design, which closes the hazard structurally and deletes the machinery. *Status: DONE, merged.*
 
-### Wave 1 — The three verified HIGH root causes *(3 parallel streams, isolated worktrees)*
+### Wave 1 — The three verified HIGH root causes — **DONE, merged** *(each 3-red-teamed, then re-red-teamed after the founder's protocol)*
+The process paid for itself: the red-team **KILLED** the first cut of 1B (a non-ASCII ratio that
+would have mangled European names into Arabic — the mirror of the bug), and my own first
+measurement was biased. Reworked and re-red-teamed to a run-of-3-Arabic-letters gate. 1C's core
+atomicity was sound; the re-red-team added three hardenings (refuse an unverifiable DB, guard the
+rollback so a full-disk error isn't masked, a statement-split guard test). 1A was sound on every
+path; hardened with an infer()-path proxy test. 15 red-team agents across the wave.
+*(Original plan for the three streams, for the record:)*
 Personally verified by reading/running the code.
 - **1A · INV-1 proxy leak.** `inference/llamacpp.py` builds `httpx.Client` with `trust_env=True`
   (default); proven empirically that with `HTTP_PROXY` set, the loopback POST — the whole CV prompt —
@@ -123,3 +130,18 @@ gate, and a live smoke test of the whole product. Only after this: "the project 
 |---|---|---|
 | Filename logging leaks PII (rated HIGH) | `batch_score.py:126` | Logs only `Path(name).suffix` (the last extension, e.g. `pdf`) with an explicit `# PII-safe` comment; a real leak needs a pathological filename. **LOW**, not HIGH. |
 | *(appended as the waves proceed)* | | |
+
+## Backlog surfaced by Wave 1's red-teams (route to later waves — not silently dropped)
+
+- **Wave 3 (bootstrap):** `LlamaServerSupervisor.base_url` builds `http://{host}:{port}`; with
+  `host="::1"` (which `settings.py` admits) this yields the malformed `http://::1:PORT` — IPv6 needs
+  brackets `http://[::1]:PORT`. Pre-existing; the audit also flagged it as S02/S25.
+- **Wave 4 (persistence operability):** a migration *refuse* aborts the whole server boot with no
+  recovery flow — make it a loud, actionable operator path (restore / reset), not a dead end. And the
+  oldest pre-`checksums` `schema_meta` shape crashes with `no such column` *before* the guard runs —
+  probe `PRAGMA table_info` and raise the same actionable message. Both pre-release, LOW.
+- **Wave 3/4 (parsing):** `TextDocumentParser` never applies `MAX_CV_TEXT_CHARS` (200k) the way the
+  PDF/DOCX parsers do — bounded by the byte budget, but worth matching the siblings.
+- **Encoding residual (documented, not a bug):** the run-gate loses an isolated ≤2-letter Arabic
+  token in an otherwise-Latin CV, and a rare 3-consecutive-uppercase-accent cluster — inherent to
+  byte-level guessing, pinned by tests. Revisit only with a real labelled corpus.
