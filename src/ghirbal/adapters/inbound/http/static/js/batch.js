@@ -6,7 +6,7 @@ import { postJson } from "./api.js";
 import { bytesToB64 } from "./b64.js";
 import { maxBatchCvs } from "./config.js";
 import { cvsEl, resultEl } from "./dom.js";
-import { renderResults } from "./results.js";
+import { renderFailure, renderResults } from "./results.js";
 import { batchCapMessage, overBatchCap, readFilesSequential } from "./upload.js";
 
 // The ONE INV-8 approval call — the only way a stored rubric becomes scorable (ADR-0016). Returns ok.
@@ -26,36 +26,47 @@ export async function analyzeOne(file, version) {
 
 // Score the WHOLE selection against an ALREADY-approved rubric, then render the roster. Approval
 // happened earlier in the wizard (criteria review), so this path only reads + batches + polls.
-export async function analyzeAll(version) {
+//
+// `isCurrent()` is the controller's generation guard (main.js `gen`) and is REQUIRED — no default, so
+// a future caller can't silently lose the drop-stale protection (a default of () => true would fail
+// OPEN). Since retry/restart made this path re-entrant, an ABANDONED run's late poll must NOT paint
+// over the current roster: every write after an await is dropped once a newer action (restart / a
+// fresh run) superseded us. The "starting" clear is the FIRST line — before any await — so a prior
+// failure's buttons can't be re-clicked while the file read is in flight.
+export async function analyzeAll(version, isCurrent) {
   resultEl.hidden = false;
+  resultEl.innerHTML = "<p class='muted'>يبدأ التحليل…</p>";
   const files = cvsEl.files || [];
   const max = maxBatchCvs();
   if (overBatchCap(files.length, max)) {
-    resultEl.innerHTML = "<p class='review'>" + batchCapMessage(files.length, max) + "</p>";
+    // Deterministic: re-running the same over-cap selection just re-fails — no retry, only start-over.
+    renderFailure(batchCapMessage(files.length, max), { retryable: false });
     return;
   }
   const cvs = await readFiles(files);
+  if (!isCurrent()) return; // superseded during the file read — drop, paint nothing
   if (!cvs.length) {
-    resultEl.innerHTML = "<p class='review'>اختر ملف سيرة واحدًا على الأقل.</p>";
+    renderFailure("اختر ملف سيرة واحدًا على الأقل.", { retryable: false });
     return;
   }
-  resultEl.innerHTML = "<p class='muted'>يبدأ التحليل…</p>";
   try {
     const start = await postJson("/batch", { rubric_version: version, cvs: cvs });
+    if (!isCurrent()) return;
     if (!start.ok) {
       // A 413 means the batch's total bytes exceeded the server body budget even though the file COUNT
-      // was within the cap (many large scans) — name the real cause, not a generic error.
+      // was within the cap (many large scans) — name the real cause, not a generic error. A 413 is
+      // deterministic for this selection, so no retry; any other start error may be transient.
       const msg =
         start.status === 413
           ? "حجم الملفات مجتمعةً كبير جدًا — قلّل عدد الملفات أو اختر ملفات أصغر."
           : "تعذّر بدء الفرز.";
-      resultEl.innerHTML = "<p class='review'>" + msg + "</p>";
+      renderFailure(msg, { retryable: start.status !== 413 });
       return;
     }
-    const items = await pollBatch((await start.json()).job_id);
-    if (items) renderResults(items); // null → poll ended on an error, message already shown
+    const items = await pollBatch((await start.json()).job_id, isCurrent);
+    if (items && isCurrent()) renderResults(items); // null → poll ended on an error/superseded
   } catch {
-    resultEl.innerHTML = "<p class='review'>خطأ في الاتصال المحلي.</p>";
+    if (isCurrent()) renderFailure("خطأ في الاتصال المحلي.");
   }
 }
 
@@ -81,18 +92,21 @@ function readOne(file, idx) {
   });
 }
 
-async function pollBatch(jobId) {
+async function pollBatch(jobId, isCurrent) {
   for (;;) {
+    if (!isCurrent()) return null; // an abandoned run's poll stops writing the moment it's superseded
     const resp = await fetch("/batch/" + jobId);
+    if (!isCurrent()) return null;
     if (!resp.ok) {
-      resultEl.innerHTML = "<p class='review'>تعذّرت متابعة الفرز.</p>"; // job gone — never spin (INV-4)
+      renderFailure("تعذّرت متابعة الفرز."); // job gone — never spin, never dead-end (INV-4/5)
       return null;
     }
     const st = await resp.json();
+    if (!isCurrent()) return null; // superseded during resp.json() — don't paint a stale frame
     if (st.status === "done") return st.items;
     if (st.status !== "running") {
       // any terminal-but-not-done state ("failed") stops the poll — no silent hang (INV-4)
-      resultEl.innerHTML = "<p class='review'>تعذّر إكمال الفرز.</p>";
+      renderFailure("تعذّر إكمال الفرز.");
       return null;
     }
     resultEl.innerHTML = "<p class='muted'>يقرأ السِّيَر… " + st.done + " من " + st.total + "</p>";

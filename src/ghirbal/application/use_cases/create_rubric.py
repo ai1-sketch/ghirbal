@@ -10,7 +10,11 @@ from __future__ import annotations
 import logging
 
 from ghirbal.application.ports.rubric_store import RubricStore
-from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
+from ghirbal.application.use_cases.rubric_inputs import (
+    must_have_drafts,
+    nice_to_have_drafts,
+    suggested_lines,
+)
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import assemble_rubric
 
@@ -22,8 +26,15 @@ def create_rubric(
     store: RubricStore,
     nice_to_have_text: str = "",
     jd_context: str = "",
+    suggested_text: str = "",
 ) -> Rubric:
-    drafts = must_have_drafts(must_have_text) + nice_to_have_drafts(nice_to_have_text)
+    # Provenance baseline: the model's own JD draft (both boxes joined by the caller — provenance is
+    # matched against their UNION), so a line kept verbatim is badged JD_EXTRACTED at the approval
+    # gate (ADR-0015). Absent it, every line is TYPED — the pre-ADR-0015 behaviour, unchanged.
+    suggested = suggested_lines(suggested_text)
+    drafts = must_have_drafts(must_have_text, suggested) + nice_to_have_drafts(
+        nice_to_have_text, suggested
+    )
     rubric = assemble_rubric(drafts, jd_context)  # EmptyRubric if no requirements at all
     # Idempotent save: keeps an existing entry, which may ALREADY be approved (INV-8). Return the
     # STORE's truth, not our fresh (always-pending) object: re-submitting criteria that hash to an

@@ -83,6 +83,12 @@ class CreateRubricRequest(BaseModel):
     # emits only criteria lines), so the wrong-box classify is skipped. Distinct from force_criteria
     # (a human OVERRIDE of a warning); this is a provenance fact, not an override.
     criteria_suggested: bool = False
+    # The model's own JD draft (the wizard's suggestion snapshot), so the server can badge each kept
+    # line JD_EXTRACTED at the approval gate (ADR-0015). PER-LINE, so a human who keeps 7 drafted
+    # lines and edits 1 is honest about all 8 — unlike criteria_suggested, which is whole-box and
+    # only gates the wrong-box classify. Empty when the human typed from scratch -> all TYPED.
+    suggested_must_have: str = Field(default="", max_length=MAX_CONTENT_CHARS)
+    suggested_nice_to_have: str = Field(default="", max_length=MAX_CONTENT_CHARS)
 
 
 class SuggestRequirementsRequest(BaseModel):

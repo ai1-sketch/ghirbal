@@ -66,7 +66,9 @@ function _shedStaleSuggestion(ctx) {
 // ---- transitions: one small handler per event -----------------------------------------------------
 
 const HANDLERS = {
-  filesChanged: (ctx, e) => ({ ctx: { ...ctx, nCvs: e.nCvs } }),
+  // Changing the CV selection invalidates a prior quick-test (it scored the OLD first file), so the
+  // stale preview is cleared (renderRun keys on `tested`) and the test-gate re-arms for the new set.
+  filesChanged: (ctx, e) => ({ ctx: { ...ctx, nCvs: e.nCvs, tested: false } }),
 
   // A JD change invalidates a prior suggestion (it no longer reflects this JD) and its stale criteria.
   jdChanged: (ctx, e) => ({ ctx: { ..._shedStaleSuggestion(ctx), jdText: e.text, jdIsNotJd: false } }),

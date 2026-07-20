@@ -117,6 +117,14 @@ test("approval is the one INV-8 gate and moves to run", () => {
   assert.equal(approved.rubricApproved, true);
 });
 
+test("changing the CV selection invalidates a prior quick-test (stale preview + re-arm the gate)", () => {
+  // A quick-test scored the OLD first CV; swapping the selection makes that preview stale and must
+  // re-arm the test gate, or a preview of a CV no longer in the batch lingers (red-team RESIDUAL).
+  const tested = { ...initialContext(), nCvs: 6, tested: true };
+  const swapped = reduce(tested, ev("filesChanged", { nCvs: 6 })).ctx;
+  assert.equal(swapped.tested, false);
+});
+
 test("editing after approval invalidates version, approval, and any test", () => {
   const c = {
     ...initialContext(),

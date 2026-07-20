@@ -4,6 +4,33 @@ The model must never emit a number; scores are computed in code. This guard scan
 the prompts directory for score/percentage/ranking language (English + Arabic).
 The directory is resolved relative to this file (never the CWD), and undecodable
 prompt files fail the check rather than being silently skipped.
+
+This is a LEXICAL BACKSTOP, not the primary INV-2 defense. The invariant is held STRUCTURALLY by the
+scoring grammar (``build_grammar`` emits only verdict + block-id literals, no numeric terminal, so a
+number is underivable by the model) and by ``compute_coverage`` computing the % in code. A lexical
+miss here cannot by itself produce a numeric score; it only fails to warn a developer who writes a
+score-requesting prompt. Recall matters (catch it early) but a gap is defence-in-depth slack.
+
+SCOPE ASSUMPTION (unenforced): only ``resources/prompts/`` is scanned, so the guard is sound only
+while EVERY model-facing instruction string lives there. An inline prompt f-string built in code, or
+an asset outside this dir, is scanned zero times and stays green. Verified complete today (all four
+model prompts load from here; code adds only structural fences); a prompt built elsewhere needs its
+own check.
+
+English terms match the STEM with its inflections (plurals, -ed, -ing), not one exact form, so a
+``\\b``-anchored singular can't let "scores"/"scoring"/"percentages" slip past. Arabic terms are
+substrings (no ``\\w`` word break), so a prefixed form (النسبة، بنسبة) is already covered.
+
+KNOWN gaps — a pattern broad enough to reach them would false-flag an innocent word, and a noisy
+guard gets ignored, so they are documented not guessed (ADR-0025 precision-first; the grammar
+backstops them all):
+- unvocalised "قيم" (evaluate) collides with "قيم" = values; plural "نسب" with "نَسَب" (lineage);
+  "ترتيب" (ranking) with "ترتيب" (arrangement); "علامة" (mark) with "إعلامات" (media).
+- the Arabic "out of N" idiom "من ١٠" has NO clean pattern — "من" is a general preposition ("من ١٠
+  سنوات" = of 10 years), unlike the specific English "out of 10" that IS caught. English
+  "evaluate"/"assess"/"points"/"weight" are also left out: judging words, not number-asks.
+Conversely the bare Arabic substrings over-match harmlessly (our own files only): "رتب" hits inside
+"مرتب" (salary), "درج(?:ة|ات)" inside "مدرجات" (tiers) — a false CI trip a dev reworks.
 """
 
 from __future__ import annotations
@@ -15,19 +42,25 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROMPTS_DIR = REPO_ROOT / "src" / "ghirbal" / "resources" / "prompts"
 PATTERNS = [
-    r"\bscore\b",
-    r"\brat(?:e|ing)\b",
-    r"\bpercentage\b",
-    r"\bpercent\b",
-    r"\brank\b",
+    # English — stem + inflections (the \b-anchored singulars missed every plural/-ed/-ing form).
+    # Explicit suffix lists beat a bare \w*: \bscor\w* would flag "scorecard" (our type), \brat\w*
+    # "rationale" (a judging word). Precision-first — a false CI trip blocks a legit prompt.
+    r"\bscor(?:e|es|ed|ing)\b",  # score, scores, scored, scoring
+    r"\brat(?:e|es|ed|ing|ings)\b",  # rate, rates, rated, rating, ratings
+    r"\brank(?:s|ed|ing)?\b",  # rank, ranks, ranked, ranking
+    r"\bgrad(?:e|es|ed|ing)\b",  # grade, grades, graded, grading (not upgrade/graduate)
+    r"\bpercent\w*",  # percent, percentage(s), percentile — nothing innocent starts with "percent"
+    r"\bon a scale\b",  # "on a scale of 1 to 10" — the rating idiom (specific, not bare "scale")
     r"%",
     r"\bout of (?:100|ten|10)\b",
-    r"نسبة",
-    r"قيّم",
-    r"تقييم",
-    r"رتّب",
-    r"رتب",
-    r"درجة",
+    # Arabic — substrings (a prefixed form like النسبة/بنسبة is covered). See the docstring's KNOWN
+    # GAPS for the homograph-blocked forms deliberately left uncaught.
+    r"نسبة",  # percentage/ratio
+    r"قيّم",  # evaluate (imperative, with shadda)
+    r"تقييم",  # evaluation (also التقييم، تقييمات)
+    r"رتّب",  # rank/order (imperative, with shadda)
+    r"رتب",  # rank/order (bare; also رتبة)
+    r"درج(?:ة|ات)",  # grade/score — singular AND plural (درجة، درجات); not bare درج (drawer)
 ]
 PATTERN = re.compile("|".join(PATTERNS), re.IGNORECASE)
 

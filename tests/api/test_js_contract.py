@@ -80,7 +80,6 @@ _JS_IGNORES = {
     "prompt_version",
     "schema_version",
     "approved",
-    "source",
 }
 
 _RESPONSE_DTOS = [

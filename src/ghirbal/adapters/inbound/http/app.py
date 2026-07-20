@@ -71,7 +71,7 @@ from ghirbal.domain.errors import (
 )
 from ghirbal.domain.limits import LOOPBACK_HOSTS
 from ghirbal.domain.rubric import Rubric
-from ghirbal.domain.value_objects import RequirementCategory, Verdict
+from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
 _DEFAULT_HOSTS = list(LOOPBACK_HOSTS)  # single-sourced from domain.limits (SSOT audit)
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -101,6 +101,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
         .replace("{{BANDS}}", ",".join(b.value for b in Band))
         .replace("{{VERDICTS}}", ",".join(v.value for v in Verdict))
         .replace("{{CATEGORIES}}", ",".join(c.value for c in RequirementCategory))
+        .replace("{{SOURCES}}", ",".join(s.value for s in RubricSource))
         .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
         .replace("{{TEST_GATE}}", str(TEST_GATE_MIN_CVS))
     )
@@ -142,7 +143,13 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
             )
         try:
             rubric = create_rubric(
-                body.must_have_text, store, body.nice_to_have_text, body.jd_context
+                body.must_have_text,
+                store,
+                body.nice_to_have_text,
+                body.jd_context,
+                # Both suggestion boxes joined — provenance is matched against their union, so a
+                # line the model drafted and the human kept verbatim is badged (ADR-0015).
+                suggested_text=f"{body.suggested_must_have}\n{body.suggested_nice_to_have}",
             )
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc

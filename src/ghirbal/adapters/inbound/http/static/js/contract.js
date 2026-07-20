@@ -3,7 +3,7 @@
 // the server added or renamed but the UI forgot to mirror throws HERE, loudly — never a silent drift
 // where a candidate lands in the wrong section or shows a raw enum string.
 
-import { BAND_AR, CATEGORY_GROUPS, SECTIONS, VERDICT_AR } from "./vocab.js";
+import { BAND_AR, CATEGORY_GROUPS, SECTIONS, SOURCE_AR, VERDICT_AR } from "./vocab.js";
 
 function injected(name) {
   const el = document.querySelector('meta[name="' + name + '"]');
@@ -28,6 +28,13 @@ export function assertContract() {
   for (const c of injected("ghirbal-categories")) {
     if (!categoryKeys.includes(c)) {
       throw new Error("contract drift: category '" + c + "' has no group in vocab.js");
+    }
+  }
+  // `in`, not truthiness: the "typed" badge is deliberately the empty string (no badge), so it must
+  // still be a KEY here — else a real source value could silently render as a raw enum string.
+  for (const s of injected("ghirbal-sources")) {
+    if (!(s in SOURCE_AR)) {
+      throw new Error("contract drift: source '" + s + "' has no badge in vocab.js");
     }
   }
 }

@@ -89,6 +89,12 @@ async function doAssemble() {
       jd_context: ctx.jdText,
       criteria_suggested: !forceAssemble && criteriaAreSuggested(ctx),
       force_criteria: forceAssemble,
+      // The suggestion snapshot, so the server badges each kept-verbatim line "from the JD" at the
+      // approval gate (ADR-0015). null before any suggest — or after a shed (wizard.js
+      // _shedStaleSuggestion) once the human edited a box — => "" => those lines read as typed. That
+      // best-effort limit (safe direction: under-claims AI origin) is documented in ADR-0015.
+      suggested_must_have: ctx.suggested?.must ?? "",
+      suggested_nice_to_have: ctx.suggested?.nice ?? "",
     });
     if (started !== gen) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
     if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");
@@ -148,8 +154,11 @@ async function doTest() {
 }
 
 function doRun() {
+  // Capture the generation so an abandoned run (a later restart / fresh start bumps `gen`) drops its
+  // late poll instead of painting over the current roster — retry made this path re-entrant.
+  const started = gen;
   dom.runStartEl.disabled = true; // terminal; the roster renders into #result (screen already = results)
-  return analyzeAll(ctx.rubricVersion);
+  return analyzeAll(ctx.rubricVersion, () => started === gen);
 }
 
 function onCriteriaInput() {
@@ -180,5 +189,17 @@ dom.criteriaReviewEl.addEventListener("click", (e) => {
 dom.runBackEl.addEventListener("click", () => dispatch({ type: "back" }));
 dom.runTestEl.addEventListener("click", () => dispatch({ type: "test", testGate: GATE }));
 dom.runStartEl.addEventListener("click", () => dispatch({ type: "start", testGate: GATE }));
+// Recovery from a batch failure (batch.js renderFailure), delegated like the review actions so the
+// dynamically-rendered buttons need no per-render wiring. Retry re-runs the batch (rubric still
+// approved); start-over resets to upload and clears the stale file selection so the count matches.
+dom.resultEl.addEventListener("click", (e) => {
+  // No double-submit guard needed here: analyzeAll's first line synchronously replaces #result
+  // (removing this button) before its first await, so a second click can't land (see batch.js).
+  if (e.target.id === "result-retry") doRun();
+  else if (e.target.id === "result-restart") {
+    dom.cvsEl.value = "";
+    dispatch({ type: "restart" });
+  }
+});
 
 render(); // paint the first screen

@@ -26,6 +26,15 @@ export const CATEGORY_GROUPS = [
   { key: "nice_to_have", title: "مفضّل", must: false },
 ];
 
+// Requirement provenance badges at the approval gate. The `key`s mirror the server's RubricSource
+// enum and are validated against the injected values at load (contract.js). A criterion the MODEL
+// drafted from the JD is badged so the recruiter scrutinises machine-authored text (ADR-0015); a
+// human-authored ("typed") one carries NO badge — an empty label renders nothing.
+export const SOURCE_AR = {
+  typed: "",
+  jd_extracted: "من الوصف",
+};
+
 // Three sections in human-priority order: a mandatory-requirement gap first, then anything needing a
 // look (unreadable CVs live here under a distinct chip), then the clean fits. Every candidate lands
 // in exactly one section — nobody is hidden (INV-5).
@@ -36,3 +45,12 @@ export const SECTIONS = [
 ];
 
 export const CSV_HEADERS = ["الملف", "المعرّف", "الفئة", "التغطية", "بحاجة مراجعة", "نقص إلزامي", "ملاحظة"];
+
+// The ONE place a coverage percentage becomes display text: the server value verbatim (already
+// rounded to 1 decimal in compute_coverage — the UI never rounds or recomputes a score, INV-2). A
+// null/undefined percent is the caller's sentinel (the roster shows "—", the CSV a blank cell), never
+// coalesced to 0 (INV-4). Single-sourced so the roster, the quick-test card, and the export can never
+// disagree — they did: the card Math.round'd to "46%" while the roster showed the true "45.5%".
+export function percentText(percent, nullText) {
+  return percent === null || percent === undefined ? nullText : percent + "%";
+}

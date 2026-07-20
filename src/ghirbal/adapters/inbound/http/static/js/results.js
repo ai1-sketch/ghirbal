@@ -1,8 +1,8 @@
 // The 3-band roster. Bands come from the server (BatchItemOut.band, ADR-0017); the client only buckets
 // by the string into visible sections and renders from the poll payload — no per-candidate fetch.
 
-import { chip, resultEl } from "./dom.js";
-import { SECTIONS } from "./vocab.js";
+import { button, chip, resultEl } from "./dom.js";
+import { SECTIONS, percentText } from "./vocab.js";
 import { rowsForSection } from "./bands.js";
 import { attachEvidence } from "./evidence.js";
 import { exportCsv } from "./export.js";
@@ -23,16 +23,32 @@ export function renderResults(items) {
 function exportBar(items) {
   const bar = document.createElement("div");
   bar.className = "export-bar";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "export-btn";
-  btn.textContent = "تصدير القائمة كاملة (CSV)";
+  const btn = button("تصدير القائمة كاملة (CSV)", "export-btn");
   const status = document.createElement("span");
   status.className = "export-status muted";
   btn.addEventListener("click", () => exportCsv(items, status));
   bar.appendChild(btn);
   bar.appendChild(status);
   return bar;
+}
+
+// A batch failure must never dead-end the wizard (INV-5): show the reason PLUS a way forward. The
+// controller wires the two ids by delegation on #result. "أعد المحاولة" re-runs the batch (rubric
+// still approved, files still selected) — offered ONLY when a retry could succeed; a deterministic
+// failure (over the count/size cap) omits it, since re-running the same selection just re-fails.
+// "ابدأ من جديد" always resets to the upload screen to change the selection. Message via textContent,
+// never innerHTML, so it can carry no markup (XSS-safe like the rest of the UI).
+export function renderFailure(msg, { retryable = true } = {}) {
+  resultEl.hidden = false;
+  resultEl.innerHTML = "";
+  const p = document.createElement("p");
+  p.className = "review";
+  p.textContent = msg;
+  const nav = document.createElement("div");
+  nav.className = "wizard-nav";
+  nav.appendChild(button("ابدأ من جديد", "secondary", "result-restart"));
+  if (retryable) nav.appendChild(button("أعد المحاولة", "primary", "result-retry"));
+  resultEl.append(p, nav);
 }
 
 function renderBand(section, rows) {
@@ -79,9 +95,8 @@ function candidateRow(item) {
 
   const pct = document.createElement("span");
   pct.className = "cv-pct";
-  const p = item.summary ? item.summary.percent : null;
   // "—" only for a null percent (fail-closed); a real 0% stays "0%" — never coalesce either way (INV-4).
-  pct.textContent = p === null || p === undefined ? "—" : p + "%";
+  pct.textContent = percentText(item.summary ? item.summary.percent : null, "—");
   row.appendChild(pct);
 
   attachEvidence(item, wrap, row); // evidence-first: the row expands to verdicts + the CV's own quotes

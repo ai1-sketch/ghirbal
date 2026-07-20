@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
+from ghirbal.application.use_cases.rubric_inputs import (
+    must_have_drafts,
+    nice_to_have_drafts,
+    suggested_lines,
+)
 from ghirbal.domain.errors import EmptyRubric
 from ghirbal.domain.rubric_assembly import RequirementDraft, assemble_rubric
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
@@ -71,3 +75,54 @@ def test_blank_and_invisible_only_lines_are_dropped_before_assembly() -> None:
     raw = chr(10).join(["real", "", "   ", chr(0x200B) * 2, "also real"])
     drafts = must_have_drafts(raw)
     assert [d.text for d in drafts] == ["real", "also real"]  # no phantom empty requirement
+
+
+# ---- provenance: model-drafted lines carry JD_EXTRACTED, edited/typed lines carry TYPED (ADR-0015)
+
+
+def test_no_suggestion_means_every_line_is_typed() -> None:
+    # The pre-ADR-0015 behaviour, unchanged: a human typing from scratch authors every line.
+    drafts = must_have_drafts("Python\nArabic", suggested_lines(""))
+    assert all(d.source is RubricSource.TYPED for d in drafts)
+
+
+def test_a_verbatim_suggested_line_is_jd_extracted() -> None:
+    suggested = suggested_lines("Python\nArabic")
+    drafts = must_have_drafts("Python\nArabic", suggested)
+    assert all(d.source is RubricSource.JD_EXTRACTED for d in drafts)
+
+
+def test_an_edited_suggested_line_flips_to_typed() -> None:
+    # One byte of human edit makes it the human's words — TYPED (claims LESS AI origin, never more).
+    suggested = suggested_lines("5 years Python")
+    drafts = must_have_drafts("5 years Python\n6 years Python", suggested)
+    assert [d.source for d in drafts] == [RubricSource.JD_EXTRACTED, RubricSource.TYPED]
+
+
+def test_a_hand_typed_line_absent_from_the_suggestion_is_typed() -> None:
+    suggested = suggested_lines("Python")
+    drafts = must_have_drafts("Python\nUAE driving license", suggested)
+    assert [d.source for d in drafts] == [RubricSource.JD_EXTRACTED, RubricSource.TYPED]
+
+
+def test_a_suggested_line_promoted_across_boxes_stays_jd_extracted() -> None:
+    # Provenance is about TEXT origin, matched against the UNION of both suggested boxes (the caller
+    # joins them): a line the model drafted into NICE that the human moved to MUST is still
+    # machine-authored (ADR-0015). The "\n" prefix is the empty must-box; "Docker" the nice-box.
+    suggested = suggested_lines("\nDocker")  # model suggested "Docker" as nice-to-have
+    drafts = must_have_drafts("Docker", suggested)  # human promoted it to must-have, verbatim
+    assert drafts[0].source is RubricSource.JD_EXTRACTED
+
+
+def test_suggested_baseline_strips_invisibles_so_a_verbatim_line_still_matches() -> None:
+    # The box line and the snapshot line pass through the SAME strip, so a zero-width character in
+    # the model's draft never breaks the match into a false TYPED.
+    suggested = suggested_lines("Python" + chr(0x200B))
+    drafts = must_have_drafts("Python", suggested)
+    assert drafts[0].source is RubricSource.JD_EXTRACTED
+
+
+def test_nice_box_lines_are_tagged_against_the_same_baseline() -> None:
+    suggested = suggested_lines("Docker\nKubernetes")
+    drafts = nice_to_have_drafts("Docker\nhand-typed extra", suggested)
+    assert [d.source for d in drafts] == [RubricSource.JD_EXTRACTED, RubricSource.TYPED]

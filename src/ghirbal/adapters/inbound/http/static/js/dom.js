@@ -58,3 +58,14 @@ export function chip(cls, text) {
   span.textContent = text;
   return span;
 }
+
+// One builder for a wizard <button> (the 3rd repetition — was hand-rolled in wizard_view, batch, and
+// the export bar). `id` is optional: a delegated handler keys on it, an inline listener doesn't.
+export function button(text, cls, id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = cls;
+  if (id) b.id = id;
+  b.textContent = text;
+  return b;
+}
