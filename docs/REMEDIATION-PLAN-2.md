@@ -227,6 +227,7 @@ gate, and a live smoke test of the whole product. Only after this: "the project 
 | Finding | Where | Why it is not a defect (evidence) |
 |---|---|---|
 | Filename logging leaks PII (rated HIGH) | `batch_score.py:126` | Logs only `Path(name).suffix` (the last extension, e.g. `pdf`) with an explicit `# PII-safe` comment; a real leak needs a pathological filename. **LOW**, not HIGH. |
+| CSV formula guard is "first-char-only" | `export.js:8` `csvCell` | First-char IS the correct model — Excel/LibreOffice/Sheets auto-evaluate only when `= + - @ \t \r` is the LITERAL first cell char. The set is the complete OWASP CSV-injection set; the guard runs BEFORE RFC-4180 quoting (so the `'` prefix survives), and every structural char (`" , \r \n`) forces quoting (no cell/row breakout). Security red-team tried leading whitespace/NBSP/BOM/zero-width, guard-then-quote order, and formula+separator combos in all three apps and could NOT bypass it. **Not a defect** (verified Wave-3-continuation). |
 | *(appended as the waves proceed)* | | |
 
 ## Backlog surfaced by Wave 1's red-teams (route to later waves — not silently dropped)

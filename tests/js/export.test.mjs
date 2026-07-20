@@ -6,6 +6,7 @@ import {
   csvCell,
   toCsv,
 } from "../../src/ghirbal/adapters/inbound/http/static/js/export.js";
+import { percentText } from "../../src/ghirbal/adapters/inbound/http/static/js/vocab.js";
 
 const scored = (over) => ({
   filename: "cv.txt",
@@ -60,6 +61,13 @@ test("toCsv: null coverage is blank, a real 0% is kept (INV-4)", () => {
 test("toCsv: hostile filename is neutralized in its cell", () => {
   const row = toCsv([scored({ filename: "=cmd|calc!A1" })]).split("\r\n")[1];
   assert.ok(row.startsWith("'="));
+});
+
+test("percentText: one formatter for the roster, the card, and the export (no drift)", () => {
+  assert.equal(percentText(45.5, "—"), "45.5%"); // verbatim server value — NOT rounded to "46%"
+  assert.equal(percentText(0, "—"), "0%"); // a real 0% is kept, never coalesced (INV-4)
+  assert.equal(percentText(null, "—"), "—"); // roster sentinel for a null/unreadable coverage
+  assert.equal(percentText(undefined, ""), ""); // export sentinel — a blank CSV cell
 });
 
 test("toCsv: band maps to its Arabic label, error goes to the note column", () => {

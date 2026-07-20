@@ -1,7 +1,7 @@
 // Full-roster CSV export (client-side, offline — INV-1). csvCell/toCsv are pure (no DOM) so they are
 // unit-tested under node --test (Fix C); only exportCsv touches the DOM to trigger the download.
 
-import { BAND_AR, CSV_HEADERS } from "./vocab.js";
+import { BAND_AR, CSV_HEADERS, percentText } from "./vocab.js";
 
 // One cell: neutralize a spreadsheet formula/DDE first (a filename is attacker-influenced, INV-7),
 // THEN apply RFC-4180 quoting. Order matters — guarding after quoting would hide the leading char.
@@ -16,7 +16,7 @@ export function toCsv(items) {
   const lines = [CSV_HEADERS.map(csvCell).join(",")];
   for (const it of items) {
     const s = it.summary;
-    const pct = s && s.percent !== null && s.percent !== undefined ? s.percent + "%" : "";
+    const pct = percentText(s ? s.percent : null, ""); // blank for a null/unreadable coverage (INV-4)
     lines.push(
       [
         it.filename,

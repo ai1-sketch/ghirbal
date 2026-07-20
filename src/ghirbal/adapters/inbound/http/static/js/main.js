@@ -154,8 +154,11 @@ async function doTest() {
 }
 
 function doRun() {
+  // Capture the generation so an abandoned run (a later restart / fresh start bumps `gen`) drops its
+  // late poll instead of painting over the current roster — retry made this path re-entrant.
+  const started = gen;
   dom.runStartEl.disabled = true; // terminal; the roster renders into #result (screen already = results)
-  return analyzeAll(ctx.rubricVersion);
+  return analyzeAll(ctx.rubricVersion, () => started === gen);
 }
 
 function onCriteriaInput() {
@@ -186,5 +189,17 @@ dom.criteriaReviewEl.addEventListener("click", (e) => {
 dom.runBackEl.addEventListener("click", () => dispatch({ type: "back" }));
 dom.runTestEl.addEventListener("click", () => dispatch({ type: "test", testGate: GATE }));
 dom.runStartEl.addEventListener("click", () => dispatch({ type: "start", testGate: GATE }));
+// Recovery from a batch failure (batch.js renderFailure), delegated like the review actions so the
+// dynamically-rendered buttons need no per-render wiring. Retry re-runs the batch (rubric still
+// approved); start-over resets to upload and clears the stale file selection so the count matches.
+dom.resultEl.addEventListener("click", (e) => {
+  // No double-submit guard needed here: analyzeAll's first line synchronously replaces #result
+  // (removing this button) before its first await, so a second click can't land (see batch.js).
+  if (e.target.id === "result-retry") doRun();
+  else if (e.target.id === "result-restart") {
+    dom.cvsEl.value = "";
+    dispatch({ type: "restart" });
+  }
+});
 
 render(); // paint the first screen

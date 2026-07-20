@@ -5,7 +5,7 @@
 import * as dom from "./dom.js";
 import { hasAtLeastOneCriterion, criteriaAreSuggested, showTest, canStart } from "./wizard.js";
 import { batchCapMessage } from "./upload.js";
-import { CATEGORY_GROUPS, SOURCE_AR, VERDICT_AR } from "./vocab.js";
+import { CATEGORY_GROUPS, SOURCE_AR, VERDICT_AR, percentText } from "./vocab.js";
 
 const STEPS = [
   { key: "upload", label: "السِّيَر" },
@@ -53,6 +53,10 @@ export function renderUpload(ctx, max) {
 // The JD screen shows a non-blocking "this may not be a JD" warning; the primary then means
 // "continue anyway" (INV-8 — the human decides). Absent the warning it means "suggest + go".
 export function renderJd(ctx) {
+  // Sync the JD box from context so render() fully reflects ctx (like renderCriteriaEdit). Guarded to
+  // not disturb the caret mid-type (value already equals ctx); the load-bearing case is a reset —
+  // "ابدأ من جديد" sets jdText="" and this clears the stale textarea instead of leaving old prose.
+  if (dom.jdEl.value !== ctx.jdText) dom.jdEl.value = ctx.jdText;
   if (ctx.jdIsNotJd) {
     _note(dom.jdNoteEl, "اكتشف الذكاء الاصطناعي أنّ النصّ لا يبدو وصفًا وظيفيًّا (قد يكون سيرة). قد تكون النتائج غير دقيقة. أتريد المتابعة؟", "review");
     dom.jdNextEl.textContent = "متابعة رغم ذلك ←";
@@ -101,6 +105,10 @@ export function renderCriteriaReview(ctx) {
 }
 
 export function renderRun(ctx, gate) {
+  // Reconcile the quick-test card from ctx: a preview only belongs to a CURRENT test. After a restart
+  // (tested=false) or a criteria edit that invalidated the rubric, clear the stale card so a previous
+  // CV's coverage %, verdicts, and verbatim quotes don't linger for a candidate not in this run.
+  if (!ctx.tested) dom.runTestResultEl.innerHTML = "";
   const gated = showTest(ctx, gate);
   dom.runIntroEl.textContent = gated
     ? `لديك ${ctx.nCvs} سيرة. جرّب سيرةً واحدة أوّلًا لترى نتيجةً حقيقيّة قبل تحليل الكل.`
@@ -116,21 +124,25 @@ export function renderRun(ctx, gate) {
 export function renderTestCard(card, filename) {
   const el = dom.runTestResultEl;
   el.innerHTML = "";
-  const pct = card.coverage.percent == null ? "—" : Math.round(card.coverage.percent) + "%";
+  // Verbatim server value, single-sourced with the roster + export (was Math.round'd here alone).
+  const pct = percentText(card.coverage.percent, "—");
   const flags =
     (card.coverage.must_have_gap ? " · نقص إلزامي" : "") + (card.needs_review ? " · بحاجة مراجعة" : "");
   const h = document.createElement("p");
   h.className = "lbl";
-  h.textContent = `معاينة: ${filename} — التغطية ${pct}${flags}`;
+  // Build with bidi-ISOLATED nodes, not one RTL template string: a filename (LTR/mixed) and the "45%"
+  // both sat unisolated inside Arabic copy, so an RTL filename visually transposed the coverage %.
+  const fn = document.createElement("bdi");
+  fn.textContent = filename;
+  const pctBdi = document.createElement("bdi");
+  pctBdi.textContent = pct;
+  h.append("معاينة: ", fn, " — التغطية ", pctBdi, flags);
   el.appendChild(h);
   const ul = document.createElement("ul");
   ul.className = "criteria";
   for (const s of card.scored) {
     const li = document.createElement("li");
-    const v = document.createElement("span");
-    v.className = "chip v-" + s.verdict;
-    v.textContent = VERDICT_AR[s.verdict] || s.verdict;
-    li.appendChild(v);
+    li.appendChild(dom.chip("v-" + s.verdict, VERDICT_AR[s.verdict] || s.verdict)); // shared chip()
     for (const q of s.evidence) {
       const bdi = document.createElement("bdi");
       bdi.className = "quote";
@@ -157,23 +169,14 @@ function _note(el, text, cls) {
 function _reviewActions() {
   const actions = document.createElement("div");
   actions.className = "wizard-nav";
-  const back = _btn("→ عدّل المعايير", "secondary", "criteria-review-back");
-  const approve = _btn("اعتمد المعايير ←", "primary", "criteria-approve");
+  const back = dom.button("→ عدّل المعايير", "secondary", "criteria-review-back");
+  const approve = dom.button("اعتمد المعايير ←", "primary", "criteria-approve");
   const mid = document.createElement("span");
   mid.className = "nav-mid";
   mid.appendChild(approve);
   actions.appendChild(back);
   actions.appendChild(mid);
   return actions;
-}
-
-function _btn(text, cls, id) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = cls;
-  b.id = id;
-  b.textContent = text;
-  return b;
 }
 
 function _group(group, reqs) {
