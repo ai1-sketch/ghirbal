@@ -190,6 +190,15 @@ the ADR + test are effectively a published exploit recipe, so it must not calcif
   a normal line to the reviewer -- they only catch it by opening the PDF. That is exactly what the
   evidence-crop item fixes, and why it is the highest-value entry on this ticket.
 
+- **bootstrap/model_server.py + _winjob.py + check_no_cv_in_logs.py** (S-model 3/23/46/47 + #7,
+  6739a6e) — llama-server stdout/stderr went to DEVNULL (every startup failure invisible); now a
+  bounded UTF-8 ring, surfaced on failure. Red-team KILL: text=True inherited cp1252/strict on
+  Windows -> the Arabic kasra killed the drain thread -> the child deadlocked on a full pipe (180s
+  hang) on our own data; fixed by pinning utf-8/replace. GPU-probe non-zero exit is now a logged CPU
+  fallback. _winjob no longer returns a truthy handle when the Win32 bind failed. The log-guard now
+  refuses a bare exc / str(exc) as a %-arg (the sink strips only exc_info=) and denylists the ring.
+  Three red-team rounds; integration test proves no deadlock.
+
 **Remaining CONFIRMED (in `wave3_confirmed.json`, by value):** parsing/pdf.py (OCR'd PDF flagged as
 injection; hidden-text `except` catches nothing; **page-AREA DoS** — an ~850-byte PDF → a 622 MB
 pixmap); `scripts/check_no_cv_in_logs.py` (a raw exception object can carry CV text past the gate —
