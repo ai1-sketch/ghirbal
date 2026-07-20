@@ -42,7 +42,9 @@ read → `injection_suspected` → `needs_review` (a flag, never a reject — IN
 - **text painted in its own LOCAL background colour** — *not* "near white". A designer CV with a dark
   sidebar and white text is legitimate and must not flag, so we sample what is actually painted under
   each span (one small raster per page) and compare. "White" is never the test.
-- **invisible render mode** (PDF `Tr 3`) via the bbox log,
+- **invisible or faint paint** -- a span's EFFECTIVE contrast (colour distance x opacity) below the
+  visibility floor: covers render modes 3/7, a transparent/near-transparent fill, and
+  same-as-background colour in one measure,
 - off-page bbox (belt-and-braces: see below).
 
 **3. PyMuPDF replaces pypdfium2** (now removed — it was left an unused dependency). pypdfium2 exposes
@@ -67,3 +69,17 @@ what made the swap contained; it still runs inside the hard-timeout subprocess (
   (PhantomLint/VDA-style, ~25-45s/doc) are NOT implemented — our checks are the cheap structural
   cascade (~ms), which the same study measured at 86.1% precision. A scanned-image CV still fails
   closed (ADR-0006).
+
+- **Wave 3 hardening + the occlusion ceiling.** The hidden-text checks were rewritten to a single
+  EFFECTIVE-contrast test per span (colour distance x opacity), closing a render-mode-7 (clip)
+  evasion and the sub-threshold-alpha class the old `Tr 3`-only bbox check missed; the bbox-log scan
+  was dropped (it was an op-count DoS on a vector-fill page), and an oversized MediaBox / any
+  detector fault now fails CLOSED to review. The one documented CEILING is **occlusion**: text drawn
+  then covered by a later OPAQUE object (a white box/image) reads the cover as its background and
+  looks "visible". A render-diff detector would close it but false-flags sparse legit glyphs
+  (bullets/punctuation), so it is recorded as a known limitation (pinned in
+  `test_KNOWN_LIMIT_text_occluded_by_an_opaque_cover_is_not_caught`), not silently claimed closed;
+  INV-2/INV-3 + human review (INV-5) bound the blast radius to a plainly-stuffed CV reaching the
+  model unflagged. Cost of the fix: an OCR'd/searchable scanned CV (a full invisible text layer
+  under an image) now always routes to review -- unverifiable text, the safe direction, until
+  vision/OCR-match support lands.
