@@ -27,7 +27,8 @@ A free, open-source (**AGPL-3.0**), fully **local & offline** tool that helps re
 uv sync --frozen                 # install (frozen lockfile)
 ruff check . && ruff format .    # lint + format
 pyright                          # strict type check
-lint-imports                     # architecture (import-linter) contracts
+lint-imports                     # architecture (import-linter) — layer direction
+uv run python scripts/check_core_purity.py       # R-ARCH-1 — core imports only stdlib + ghirbal
 uv run python scripts/check_file_length.py       # CON-SIZE — ≤400 lines/file (incl. .js)
 uv run python scripts/check_no_score_prompts.py  # INV-2 — no numeric prompt to the model
 uv run python scripts/check_no_cv_in_logs.py     # R-PII-1 — no CV/rubric/model content in logs (ADR-0020)

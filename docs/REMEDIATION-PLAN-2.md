@@ -85,7 +85,28 @@ Personally verified by reading/running the code.
   `ADD COLUMN` → permanent brick of a DB holding real scorecards. Root fix: one atomic transaction
   spanning the DDL and the version bump, no `executescript` force-commit; test the crash-in-the-gap.
 
-### Wave 2 — Enforcement & SSOT *(prevent future rot — founder priority)*
+### Wave 2 — Enforcement & SSOT *(prevent future rot — founder priority)* — **in progress**
+**Done:** **2A** the architecture lock now has teeth — `scripts/check_core_purity.py` (an allowlist:
+domain+application may import only stdlib + ghirbal), wired into CI + the gate + a self-test, with
+the over-claiming docs (ADR-0010, STATE.md) corrected; the old import-linter "Domain is pure"
+contract was a 4-name blocklist that `import httpx` in the core slipped past. **2B (partial):** dead
+`_MUTATING`/`Handler` in `app.py` deleted (live copies are in `middleware.py`); `batch_runner`'s
+Band-value string literals single-sourced to the enum; ADR-0012 marked **Superseded by ADR-0026**
+(pypdfium2 → PyMuPDF); ADR-0021 context 8192 → 32768 (per ADR-0022 §9); a wrong-box marker SSOT
+contract test (Python `EXPECTED`/`WRONG_BOX` ↔ the two prompt assets — an inherent code↔asset
+duplication that can only be pinned, not single-sourced).
+
+**Remaining LOW SSOT (precise, for a continuation — verify each, fix real, document non-defects):**
+- `scripts/setup_model.py` re-implements the app-data-dir rule that `bootstrap/settings.py` owns, and
+  carries a dead duplicate manifest entry — single-source the dir rule, delete the dead entry.
+- `suggest_requirements._split()` hardcodes the `MUST:`/`NICE:` markers that `extract.v1.txt` defines
+  independently — pin or share.
+- `static/js/vocab.js` duplicates three band labels between `BAND_AR` and `SECTIONS[].title`.
+- `docs/SSOT-AUDIT.md` has itself drifted — routes to deleted files, ADR index stops ~11 ADRs early.
+- `MAX_CV_TEXT_CHARS` (200k) is never applied by `TextDocumentParser` the way pdf/docx apply it
+  (also in the Wave 1 backlog).
+
+*(Original plan detail:)*
 - **2A · Architecture guard has no teeth.** The import-linter "Domain is pure" contract is a 4-name
   *blocklist*, so `import httpx` in the domain and `import fastapi` in the application both pass CI
   (proven by execution). Replace with an *allowlist* core-purity check (stdlib `ast`, only

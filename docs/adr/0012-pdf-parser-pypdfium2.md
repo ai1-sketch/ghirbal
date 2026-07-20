@@ -1,5 +1,8 @@
 # 0012 — PDF parsing via pypdfium2
-- Status: Accepted
+- Status: **Superseded by [ADR-0026](0026-document-integrity-encoding-and-hidden-text.md)** — the
+  code now uses **PyMuPDF**, chosen to detect human-invisible hidden text (a security need this ADR
+  did not weigh). PyMuPDF is AGPL-3.0, which is compatible with Ghirbal's own AGPL-3.0 license, so
+  the permissive-license rationale below no longer applies. Kept as the historical record.
 - Date: 2026-07-14
 
 ## Context

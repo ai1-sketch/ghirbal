@@ -55,7 +55,7 @@ and stop cleanly via the supervisor.
   treats it as a gap), a prompt/grammar refinement item.
 - **Vision deferred.** Gemma 4 is multimodal; the `mmproj` projector (for scanned/image CVs) is
   available but not wired — text CVs only for now (a documented follow-up).
-- **Context = 8192** by default; very long CVs need tuning (`GHIRBAL_MODEL_CONTEXT_SIZE`).
+- **Context = 32768** by default (raised from 8192 and *measured* in [ADR-0022](0022-let-the-model-think.md) §9 to hold the JD + 84 CV blocks + the reasoning pass); tunable via `GHIRBAL_MODEL_CONTEXT_SIZE`.
 
 ## Residual — the next gate (needs the founder)
 This ADR is the *runtime*. **Quality** (per-verdict accuracy, anchor precision, the Arabic bake-off,

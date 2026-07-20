@@ -16,7 +16,6 @@ import base64
 import binascii
 import logging
 import secrets
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,10 +74,8 @@ from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.value_objects import RequirementCategory, Verdict
 
 _DEFAULT_HOSTS = list(LOOPBACK_HOSTS)  # single-sourced from domain.limits (SSOT audit)
-_MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 _STATIC_DIR = Path(__file__).parent / "static"
 
-Handler = Callable[[Request], Awaitable[Response]]
 logger = logging.getLogger(__name__)
 
 
