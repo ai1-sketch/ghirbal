@@ -80,6 +80,10 @@ what made the swap contained; it still runs inside the hard-timeout subprocess (
   (bullets/punctuation), so it is recorded as a known limitation (pinned in
   `test_KNOWN_LIMIT_text_occluded_by_an_opaque_cover_is_not_caught`), not silently claimed closed;
   INV-2/INV-3 + human review (INV-5) bound the blast radius to a plainly-stuffed CV reaching the
-  model unflagged. Cost of the fix: an OCR'd/searchable scanned CV (a full invisible text layer
+  model unflagged. This ceiling is a TRACKED OPEN R-SEC finding (disposition **fix**, owner: the
+  vision/OCR milestone; hard tripwire in REMEDIATION-PLAN-2), NOT an accepted limitation -- the
+  real fix is a channel comparator (extracted-text vs rendered/OCR pixels); the measured-first
+  interim candidates are a z-order paint-order check and evidence-crop rendering, never the
+  fragile render-diff proxy. Cost of the fix: an OCR'd/searchable scanned CV (a full invisible text layer
   under an image) now always routes to review -- unverifiable text, the safe direction, until
   vision/OCR-match support lands.

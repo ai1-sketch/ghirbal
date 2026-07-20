@@ -155,6 +155,41 @@ first, not the raw audit list.
   over-skip is a documented, deferred KNOWN LIMIT. ADR-0025 + ADR-0027 corrected; 3 red-teams each,
   clean gate + entailment eval 15/15.
 
+**Done (committed on the wave branch):**
+- **parsing/pdf.py** (S-pdf 8/9/10, 7a0ebf8) — uncaught MuPDF FzError -> clean ExtractionError;
+  page-area DoS bounded + get_bboxlog op-count bomb removed; the OCR false-positive "fix" was a
+  red-team KILL (hidden content behind a 1 KB image) so it was REVERTED (OCR layers flag for review,
+  safe/documented). Detector rewritten to one EFFECTIVE-contrast test (colour distance x opacity):
+  closed a mode-7 clip evasion + the sub-threshold-alpha class; every can't-verify path fails CLOSED.
+  Documented CEILING: occlusion by an opaque cover (needs a render-diff detector, FP-risky) -- pinned
+  in a KNOWN_LIMIT test, ADR-0026. Two red-team rounds.
+
+## OPEN SECURITY FINDING (tripwire) — PDF occlusion (INV-7 / R-SEC)
+
+**Disposition: FIX (deferred to the vision/OCR milestone), NOT accepted.** The hidden-text detector
+cannot catch text OCCLUDED by a later OPAQUE object (a cover box/image reads as the span's own
+background). Pre-existing, KILL-severity for hidden CONTENT (>90% attack class), documented honestly
+in ADR-0026 + a pinned `KNOWN_LIMIT` test. Two independent reviewers (Fable + a security reviewer)
+and the founder chose: document + move on, but **track hard** — because this is an AGPL/public repo,
+the ADR + test are effectively a published exploit recipe, so it must not calcify into accepted wisdom.
+
+- **Owner:** the vision/OCR milestone (the real fix reuses its raster/OCR machinery).
+- **Triggers (either fires -> escalate immediately):** (a) render/OCR/raster machinery lands for any
+  reason; (b) a stuffed/occluded CV is observed in real intake OR the golden/classifier evals show a
+  stuffed CV clearing the pre-filter.
+- **The real fix (design, not a patch):** a CHANNEL COMPARATOR — does what the extractor reads match
+  what the renderer shows (rendered pixels / OCR vs extracted text). Subsumes occlusion, textured
+  covers, white-on-white, and unknown future tricks.
+- **Measured-first interim candidates for the ticket (NOT render-diff — a rejected fragile proxy):**
+  (1) a **z-order structural check** (flag a text span an opaque fill/image is painted OVER; catches
+  the textured-cover variant, fails closed; measure FP on table-cell fills / watermark layers first);
+  (2) **evidence-crop rendering** — show the source-page crop beside each evidence block so the human
+  sees the pixels (upgrades INV-5 from "reads the extraction" to "sees the render"; highest leverage,
+  defeats all hidden-content variants generically).
+- **Honest INV-5 note:** the evidence panel currently shows EXTRACTED text, so hidden content reads as
+  a normal line to the reviewer -- they only catch it by opening the PDF. That is exactly what the
+  evidence-crop item fixes, and why it is the highest-value entry on this ticket.
+
 **Remaining CONFIRMED (in `wave3_confirmed.json`, by value):** parsing/pdf.py (OCR'd PDF flagged as
 injection; hidden-text `except` catches nothing; **page-AREA DoS** — an ~850-byte PDF → a 622 MB
 pixmap); `scripts/check_no_cv_in_logs.py` (a raw exception object can carry CV text past the gate —
