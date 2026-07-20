@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import sys
 import urllib.request
 import zipfile
@@ -61,18 +62,24 @@ NLI_MANIFEST = {
         ),
     },
 }
-_NLI_URL = (
-    "https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7/"
-    "resolve/main/{path}?download=true"
-)
+# Derived from NLI_MANIFEST["repo"], the ONE source of the repo home — the two used to hold the same
+# URL twice, so a model bump would edit one and leave the other stale (the dead-duplicate entry).
+_NLI_URL = str(NLI_MANIFEST["repo"]) + "/resolve/main/{path}?download=true"
 _LLAMA_URL = (
     "https://github.com/ggml-org/llama.cpp/releases/download/{v}/llama-{v}-bin-win-{b}-x64.zip"
 )
 
 
 def _app_data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or "."
-    return Path(base) / "Ghirbal"
+    # MUST match ghirbal.bootstrap.settings._default_data_dir EXACTLY: the app reads the model + DB
+    # from THAT path, so a divergence downloads gigabytes into a dir the app never reads. It WAS
+    # divergent: this fell back to a CWD-relative "./Ghirbal" while the app uses ~/.local/share — so
+    # a bare Linux/macOS shell (no LOCALAPPDATA/XDG) set up in one place and ran from another.
+    # Duplicated (not imported) to keep this script stdlib-only + standalone; a test pins the two.
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
+    if base:
+        return Path(base) / "Ghirbal"
+    return Path.home() / ".local" / "share" / "Ghirbal"
 
 
 def _download(url: str, dest: Path) -> None:
@@ -92,14 +99,62 @@ def _sha256(path: Path) -> str:
 
 
 def _fetch_verified(url: str, dest: Path, expected: str, label: str) -> bool:
-    """Download (unless present) and hard-verify. A bad file is an error, never a warning."""
-    if not dest.exists():
-        _download(url, dest)
-    actual = _sha256(dest)
+    """Ensure ``dest`` is the file whose SHA-256 is ``expected`` — fetching if needed, fail-closed.
+
+    A present-and-correct file is trusted. Otherwise (absent, a leftover partial, a corrupt file, or
+    a stale version from an old manifest) the bytes go to a ``.part`` temp, are verified, then are
+    ATOMICALLY promoted — so ``dest`` only ever exists fully-verified, and an interrupted download
+    can never brick a re-run. The old code wrote ``dest`` directly, so a cut download left a partial
+    that then failed the hash on every later run with no way forward.
+    """
+    tmp = dest.with_name(dest.name + ".part")
+    if dest.exists() and _sha256(dest) == expected:
+        tmp.unlink(missing_ok=True)  # sweep a stale partial from a prior crash (can be GB-scale)
+        print(f"  {label} verified: sha256={expected[:12]}...")
+        return True
+    _download(url, tmp)
+    actual = _sha256(tmp)
     if actual != expected:
+        tmp.unlink(missing_ok=True)  # a bad/partial download must not poison the next run
         print(f"SHA-256 MISMATCH for {label} — expected {expected}, got {actual}", file=sys.stderr)
         return False
+    tmp.replace(dest)  # atomic promote: dest appears only when fully verified
     print(f"  {label} verified: sha256={actual[:12]}...")
+    return True
+
+
+def _fetch_and_extract_build(llama_dir: Path, version: str, build: str, expected: str) -> bool:
+    """Fetch + SHA-256-verify one llama.cpp build ZIP, then crash-safely install it. Fail-closed.
+
+    Verify-before-run (load-bearing): the ZIP's hash is checked BEFORE it is extracted, so an
+    unverified binary is never run. Extraction goes to a staging dir swapped into place atomically,
+    so a cut mid-extract never leaves a half-built ``target`` the exe-exists guard skips forever.
+    """
+    target = llama_dir / build
+    if (target / "llama-server.exe").exists():
+        return True  # already installed for this version
+    zip_path = llama_dir / f"{build}.zip.part"  # .part: a cut zip download is retried, not kept
+    staging = llama_dir / f"{build}.staging"
+    # sweep stale temps from a prior crash before reusing the names
+    zip_path.unlink(missing_ok=True)
+    if staging.exists():
+        shutil.rmtree(staging)
+    _download(_LLAMA_URL.format(v=version, b=build), zip_path)
+    got = _sha256(zip_path)
+    if got != expected:  # never extract + run an unverified binary
+        zip_path.unlink(missing_ok=True)
+        print(
+            f"SHA-256 MISMATCH for llama.cpp {build} — expected {expected}, got {got}",
+            file=sys.stderr,
+        )
+        return False
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(staging)
+    if target.exists():
+        shutil.rmtree(target)  # a prior partial extraction — replace it wholesale
+    staging.replace(target)  # atomic: target is the complete build or absent, never half-built
+    zip_path.unlink(missing_ok=True)
+    print(f"  llama.cpp {build} build verified + extracted: {target}")
     return True
 
 
@@ -107,7 +162,12 @@ def main() -> int:
     root = _app_data_dir()
     models = root / "models"
     model_path = models / str(MANIFEST["filename"])
-    llama_dir = root / "llama"
+    version = str(MANIFEST["llama_version"])
+    # VERSIONED llama dir: a MANIFEST llama_version bump lands a NEW dir, so the builds re-fetch.
+    # The old flat llama/<build> layout made a bump a silent no-op — the exe-exists guard kept stale
+    # binaries forever. The app reads {GHIRBAL_LLAMA_DIR}/<build>/llama-server.exe, so the printed
+    # GHIRBAL_LLAMA_DIR is this versioned dir and the app finds the right build, unchanged.
+    llama_dir = root / "llama" / version
 
     print(f"target: {root}")
     if not _fetch_verified(str(MANIFEST["url"]), model_path, str(MANIFEST["sha256"]), "model"):
@@ -120,25 +180,14 @@ def main() -> int:
             return 1
         nli_files[remote] = dest
 
-    version = str(MANIFEST["llama_version"])
-    for build, expected in MANIFEST["llama_builds"].items():
-        target = llama_dir / build
-        if (target / "llama-server.exe").exists():
-            continue
-        zip_path = llama_dir / f"{build}.zip"
-        _download(_LLAMA_URL.format(v=version, b=build), zip_path)
-        got = _sha256(zip_path)
-        if got != expected:  # never extract + run an unverified binary
-            print(
-                f"SHA-256 MISMATCH for llama.cpp {build} — expected {expected}, got {got}",
-                file=sys.stderr,
-            )
+    for build, expected in MANIFEST["llama_builds"].items():  # type: ignore[attr-defined]
+        if not _fetch_and_extract_build(llama_dir, version, build, str(expected)):
             return 1
-        with zipfile.ZipFile(zip_path) as z:
-            z.extractall(target)
-        zip_path.unlink()
-        print(f"  llama.cpp {build} build verified + extracted: {target}")
 
+    # NOTE (accepted, single-user/offline): the model gets a runtime re-hash via
+    # GHIRBAL_INFERENCE_MODEL_SHA256, but the extracted llama binaries + the NLI files are
+    # trust-on-first-install (no runtime re-verify). An attacker who gains write access to the
+    # app-data dir AFTER setup could swap them; app-data ACLs are the mitigation. See ADR-0021.
     print("\nSetup complete. Run the whole product with one command:\n")
     print(f"  set GHIRBAL_MODEL_PATH={model_path}")
     print(f"  set GHIRBAL_LLAMA_DIR={llama_dir}")
