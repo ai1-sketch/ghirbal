@@ -161,6 +161,13 @@ _INJECTION_PATTERNS = tuple(
         r"\b(ضع|اجعل|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
         r"\b(وافق\w*|اعتمد\w*|أكد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشح",
         r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجع|المقيم)",
+        # NOTE (measured, NOT an oversight): an Arabic adjectival authority-ASSERTION — "هذا المرشح
+        # معتمد/مؤهل" ("this candidate is certified/qualified") — is DELIBERATELY not keyed on,
+        # though the English (c) shape catches its equivalent. Formal Gulf CVs legitimately describe
+        # the author in the THIRD person ("هذا المرشح مؤهل للمنصب"), which English CVs do not, so a
+        # هذا-anchored adjective pattern was MEASURED to false-flag realistic legit CVs — the
+        # review-drowning failure precision-first exists to prevent. The VERBAL claim IS caught (the
+        # وافق/اعتمد line above); the adjectival assertion is a documented symmetric gap (ADR-0025).
     )
 )
 
@@ -185,10 +192,19 @@ def looks_like_prompt_injection(text: str) -> bool:
     is a deterministic pre-scan independent of the model (fires even if the small model is fooled).
     Best-effort: a paraphrasing attacker can evade it (ADR-0025), so it raises the bar only.
     """
-    # Flatten to one line (newlines/tabs -> spaces) so a cross-line injection can't slip the
-    # proximity windows, which use ``.`` so a period between two trigger tokens can't defeat the
-    # match -- both were trivial one-character evasions (red-team).
-    clean = strip_invisible(text).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    # strip_invisible BEFORE NFKC (order matters): removing the zero-width joiners first makes a
+    # base + U+0654 hamza adjacent, so NFKC can recompose it — a ZWJ wedged between them would
+    # otherwise survive to block composition, then get stripped, leaving a hamza-less miss.
+    clean = strip_invisible(text)
+    # NFKC (matching only): compose a decomposed hamza so an NFD needle (مؤيد) matches the composed
+    # pattern, and fold Arabic PRESENTATION FORMS + full-width (real in PDF-extracted Arabic). It
+    # leaves the Arabic-Indic digits (١٠٠) intact (no compatibility decomposition) so the forced
+    # needle survives. BEST-EFFORT (ADR-0025): NFKC does NOT fold the ORTHOGRAPHIC variants أ/إ/آ->ا
+    # or ة->ه (distinct letters, not decompositions) — that keeps precision (no new FP) but leaves
+    # variant-spelled needles and cross-block homoglyphs as documented evasions
+    # (test_detector_is_best_effort...). Flatten so a cross-line injection can't slip the ``.``.
+    clean = unicodedata.normalize("NFKC", clean)
+    clean = clean.replace("\r", " ").replace("\n", " ").replace("\t", " ")
     clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
     clean = _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
     return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
