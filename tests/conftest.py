@@ -1,19 +1,59 @@
-"""Global test guard: no real outbound network, ever (INV-1 / R-CI-2).
+"""Global test guards: no real outbound network (INV-1 / R-CI-2), and a hermetic environment.
 
-Every test runs under this autouse fixture. Any attempt to connect, send, or
-resolve a NON-loopback address raises, so a stray network call can never be
-merged — including via ``connect_ex``, UDP ``sendto``, or a DNS lookup.
+Every test runs under these autouse fixtures. ``block_network`` makes any non-loopback connect /
+send / DNS lookup raise, so a stray network call can never be merged. ``hermetic_env`` strips the
+ambient ``GHIRBAL_*`` configuration so a test's result depends only on what the test itself sets,
+never on the machine it runs on — the founder's own machine now carries a persisted config, and a
+test that reads it silently would pass in CI and fail (or worse, falsely pass) on that machine.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 _ALLOWED_NAMES = frozenset({"localhost", "ip6-localhost", ""})
+
+# The files whose tests legitimately read the real GHIRBAL_* environment — the opt-in integration
+# evals (a running llama-server, the provisioned NLI model). Every OTHER test is stripped hermetic.
+# Keyed on (parent-dir, filename) LOCATION, deliberately NOT on the pytest marker: a stray
+# ``pytest.mark.entailment`` on a unit test must never hand it the founder's real config. The
+# marker is only for pytest's own ``-m`` selection; the environment boundary is decided here, by
+# where the test actually lives. contract/ holds many hermetic tests, so we name the one eval file
+# in it, not the directory.
+_EVAL_FILES = frozenset(
+    {
+        ("golden", "test_golden.py"),
+        ("classifier_eval", "test_classifier_quality.py"),
+        ("contract", "test_entailment_onnx.py"),
+    }
+)
+
+
+def _is_eval_file(path: Path) -> bool:
+    parts = path.parts
+    return len(parts) >= 2 and (parts[-2], parts[-1]) in _EVAL_FILES
+
+
+@pytest.fixture(autouse=True)
+def hermetic_env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Strip ambient ``GHIRBAL_*`` config so a test reads only defaults + what it sets itself.
+
+    Without this, ``Settings()`` (pydantic-settings reads the process env) picks up whatever the
+    developer has persisted — the founder's machine now carries a full config — so the same test
+    behaves differently per machine. The opt-in evals are exempt: they read the real environment on
+    purpose. (This strips ``GHIRBAL_*`` only; ``LOCALAPPDATA``/``XDG_DATA_HOME`` still influence a
+    bare ``Settings().data_dir``, so tests needing a fixed dir pass ``data_dir=tmp_path``.)
+    """
+    if _is_eval_file(request.node.path):
+        return
+    for key in [k for k in os.environ if k.startswith("GHIRBAL_")]:
+        monkeypatch.delenv(key, raising=False)
 
 
 def _is_loopback(host: object) -> bool:
