@@ -132,6 +132,39 @@ duplication that can only be pinned, not single-sourced).
 - **3G · bootstrap** — `settings.py`/`model_server.py` residual MEDIUMs.
 - **3H · build/ci + setup_model** — manifest/version handling, CI gate completeness.
 
+### Wave 3 — Correctness MEDIUMs — **in progress**
+A 10-agent verification workflow re-checked the 90 deduped MEDIUM findings against the current
+(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the full
+classified worklist is `scratchpad/wave3_confirmed.json`). Fixing the CONFIRMED ones, highest-value
+first, not the raw audit list.
+
+**Done, merged / committed on the wave branch:**
+- **bootstrap/settings** — `GHIRBAL_HOST=::1` accepted-then-bricked (refused now); `_default_data_dir`
+  fell back to a CWD-relative `./Ghirbal` (absolute per-user path now); + tests that close the audit's
+  S02 "the INV-1 host validator has zero tests" gap.
+- **Arabic detector + entailment (market-critical)** — `domain/cv.py`: the Arabic injection
+  patterns carried harakat while the input is stripped of harakat, so the authors' own keywords
+  (صنّف، عُدّ، مؤهّل) were DEAD (HEAD returns False for them). Fix: author the patterns
+  decoration-free, share one SSOT strip (`strip_arabic_decoration`), and a contract test keeps them
+  decoration-free. Red-team then caught a HIGH false-positive: the revived plain forms (`عد`, `علم`)
+  are substrings of common words (`بعد`, `تعلم`), so ordinary Arabic prose false-flagged — fixed by
+  ``-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
+  added to the corpus. `entailment/onnx.py`: bare `\d` matched cert codes ("ISO 27001") and
+  silently DISABLED grounding for every numbered cert; the guard now keys on the duration unit and
+  normalizes harakat so accusative/dual forms (`عاماً`, `عامان`) skip too; عام/أشهر polysemy
+  over-skip is a documented, deferred KNOWN LIMIT. ADR-0025 + ADR-0027 corrected; 3 red-teams each,
+  clean gate + entailment eval 15/15.
+
+**Remaining CONFIRMED (in `wave3_confirmed.json`, by value):** parsing/pdf.py (OCR'd PDF flagged as
+injection; hidden-text `except` catches nothing; **page-AREA DoS** — an ~850-byte PDF → a 622 MB
+pixmap); `scripts/check_no_cv_in_logs.py` (a raw exception object can carry CV text past the gate —
+R-PII-1); `model_server.py` (stdout+stderr → DEVNULL hides every startup failure — R-RUN-2 [P0]);
+`setup_model.py` (an interrupted download bricks setup; a MANIFEST version bump is a no-op);
+`rubric_inputs.py` (model-drafted criteria stamped `RubricSource.TYPED`); `check_no_score_prompts.py`
+(INV-2 guard misses plural/inflected stems); the frontend cluster (RTL filename transposes the
+coverage %; CSV formula-guard first-char-only; a failed batch dead-ends the wizard); and a set of
+test-quality gaps (INV-1 provider assertion skip-gated; the `/batch` grounding seam untested).
+
 ### Wave 4 — Verify-then-fix the unverified + LOW + dead code + doc drift
 - **S29 (docs) + S30 (business logic)**: their verifiers died on the session limit — verify each
   first, then fix the real ones. README front door, ADR-0012 status, the ADR index stopping at 0016,

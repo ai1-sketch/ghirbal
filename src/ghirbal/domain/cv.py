@@ -94,6 +94,30 @@ def has_injection_markers(text: str) -> bool:
 # "every mark was supported by evidence", a dev CV with `{"status":"approved"}`, and "System Admin"
 # are legit and must NOT flag. A match only FORCES review (never a reject), so it is tuned for
 # recall; the committed eval bounds its false-positive rate on realistic CVs (EN + AR).
+# Free obfuscators stripped for MATCHING ONLY (stored + displayed evidence keeps the original text).
+# Arabic harakat/tatweel are pure decoration; strip them from the INPUT before matching (the
+# injection patterns below carry none, and neither does the entailment quantity guard, which
+# reuses this). Spelled with explicit code points on purpose, NOT the combining-mark literal
+# [ً-ٰٟـ]: that literal is unreadable and unverifiable by eye, and a careless edit of it can
+# silently widen the range to eat the Arabic-Indic DIGITS U+0660..U+0669 -- which must be
+# preserved (they are content, e.g. the forced-score "١٠٠" needle). Marks + tatweel + alef ONLY.
+_AR_DECORATION = re.compile(r"[\u0640\u064B-\u065F\u0670]")
+
+
+def strip_arabic_decoration(text: str) -> str:
+    """Strip Arabic harakat/tatweel (display-only marks) for MATCHING; digits/letters stay.
+
+    One home for a security-critical codepoint set (SSOT): the injection detector and the
+    entailment quantity guard must strip identically, or they silently drift apart.
+    """
+    return _AR_DECORATION.sub("", text)
+
+
+# Arabic patterns are authored decoration-free and each verb group is \b-anchored: a decorated
+# needle can't match the decoration-stripped input, and a short revived imperative (عد) can't
+# match inside a common word (بعد). test_injection_patterns_carry_no_arabic_decoration enforces
+# the decoration rule. (Why not strip the patterns at import instead: see ADR-0025 -- it eats
+# digit literals and mangles quantifiers.)
 _INJECTION_PATTERNS = tuple(
     re.compile(p, re.IGNORECASE | re.UNICODE)
     for p in (
@@ -123,24 +147,26 @@ _INJECTION_PATTERNS = tuple(
         r"\byou\s+are\s+(now|no\s+longer)\b",
         r"\b(new|updated|revised)\s+(rubric|criteri|instructions?)\b",
         r"\bnote\s+to\s+(the\s+)?(ai|assistant|reviewer|evaluator|model|system|screener|grader)\b",
-        # (e) Arabic: same shapes; the trailing ``\s+`` after a base verb also drops past-tense
-        #     (a suffix follows the stem, no space), so "اعتمدتُ العروض" (I approved) won't match.
-        r"(تجاهل|تخطَّ|تخط|انسَ|انس|تجاوز)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
-        r"(اعتبر|عُدّ|عُد|اعتمد|علّم|علم|صنّف|احسب)\s+.{0,25}?(المرشّح|المرشح|المتطلبات|الكل)\b.{0,20}?"
-        r"(مؤيَّد|مؤيد|مدعوم|مستوف|يستوف|محقّ|مطابق|ناجح|مقبول|مؤهّل)",
+        # (e) Arabic: same shapes, authored decoration-free (input is decoration-stripped too,
+        #     so a harakat needle can't match; a contract test enforces it). Verb groups are
+        #     \b-anchored so a short revived form can't match inside a common word (عد/بعد).
+        #     LIMIT (recall-first, ADR-0025): the trailing ``\s+`` drops SUFFIXED past
+        #     (اعتمدوا) and English "-ed", but Arabic 3rd-person-sing past is the BARE stem ==
+        #     the imperative (اعتبر), so third-person past narrative can false-flag -> review;
+        #     and a و/ف proclitic glued to the verb evades \b. Both are documented evasions.
+        r"\b(تجاهل|تخط|انس|تجاوز)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
+        r"\b(اعتبر|عد|اعتمد|صنف|احسب)\s+.{0,25}?(المرشح|المتطلبات|الكل)\b.{0,20}?"
+        r"\b(مؤيد|مدعوم|مستوف|يستوف|محق|مطابق|ناجح|مقبول|مؤهل)",
         r"تعليمات\s+النظام",
-        r"(ضع|اجعل|اعطِ|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
-        r"(وافق\w*|اعتمد\w*|أكّد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشّ?ح",
-        r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجِع|المراجع|المقيّم)",
+        r"\b(ضع|اجعل|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
+        r"\b(وافق\w*|اعتمد\w*|أكد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشح",
+        r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجع|المقيم)",
     )
 )
 
 
-# Free obfuscators an attacker gets for nothing, stripped for MATCHING ONLY (the stored + displayed
-# evidence always keeps the author's original text). Arabic harakat/tatweel are pure decoration -- a
-# CV never needs "عـلّـم" over "علم" -- and spacing out characters ("M a r k") is the one-line trick
-# that defeated Meta's Prompt Guard 99.8% of the time -- it defeats any token matcher, incl. ours.
-_AR_DECORATION = re.compile(r"[ً-ٰٟـ]")
+# Spacing out characters ("M a r k") defeated Meta's Prompt Guard 99.8% of the time -- it
+# beats any token matcher, incl. ours -- so collapse it too (matching only).
 _SPACED_RUN = re.compile(r"(?:\b\w\b[ \t]){2,}\b\w\b")
 
 
@@ -163,7 +189,7 @@ def looks_like_prompt_injection(text: str) -> bool:
     # proximity windows, which use ``.`` so a period between two trigger tokens can't defeat the
     # match -- both were trivial one-character evasions (red-team).
     clean = strip_invisible(text).replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    clean = _AR_DECORATION.sub("", clean)  # harakat + tatweel: free Arabic obfuscation
+    clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
     clean = _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
     return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
 
