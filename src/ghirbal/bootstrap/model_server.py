@@ -12,15 +12,18 @@ thin I/O around them.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import logging
 import re
 import subprocess
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 from ghirbal.bootstrap import _winjob
 from ghirbal.domain.value_objects import ZERO_SHA256
@@ -30,6 +33,13 @@ logger = logging.getLogger(__name__)
 _DEVICE_RE = re.compile(r"Vulkan(\d+):\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\)")
 _OFFLOAD_ALL = 99  # -ngl: offload every layer that fits; llama.cpp keeps the rest on CPU
 _HTTP_OK = 200
+# A bounded ring of the child's most recent output. R-RUN-2 wants failures diagnosable, not sent to
+# DEVNULL; the bound keeps memory flat and — read ONLY on a startup failure, before any CV is sent —
+# it carries llama.cpp's load log (device/layers/port), never prompt content (R-PII-1).
+_CAPTURE_LINES = 40  # lines kept AND surfaced in a failure message
+_MAX_LINE_LEN = (
+    4096  # cap each captured line so a rare no-newline flood can't grow a slot unbounded
+)
 
 # The model server is always loopback (INV-1). urllib.request.urlopen consults the ambient
 # HTTP(S)_PROXY via the default opener, so on a machine with a system/corporate proxy these health
@@ -44,6 +54,25 @@ def sha256_file(path: Path) -> str:
         while chunk := f.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _open_child_pipe(cmd: list[str]) -> subprocess.Popen[str]:
+    """Spawn a child with stdout+stderr merged into a UTF-8 (replace-on-error) text pipe.
+
+    UTF-8 is pinned on purpose: llama.cpp writes UTF-8 (model names, chat templates), but
+    ``text=True`` alone inherits the platform default (cp1252 on Windows), whose STRICT decode dies
+    on bytes like the Arabic kasra -- which kills the drain thread and deadlocks the child on a full
+    pipe (ADR-0026's lesson, on our own data). ``errors="replace"`` keeps a stray byte harmless.
+    """
+    return subprocess.Popen(  # noqa: S603 — caller passes our own build path + fixed args, no shell
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
 
 
 @dataclass(frozen=True)
@@ -125,8 +154,9 @@ class LlamaServerSupervisor:
         # this covers direct callers.
         self._expected_sha256 = expected_sha256.strip().lower()
         self._model_sha256 = ""  # computed at start(), tied to the bytes actually served (INV-6)
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._proc: subprocess.Popen[str] | None = None
         self._job: int | None = None  # Windows Job handle kept alive to bind the child's lifetime
+        self._output: collections.deque[str] = collections.deque(maxlen=_CAPTURE_LINES)
 
     @property
     def base_url(self) -> str:
@@ -164,6 +194,11 @@ class LlamaServerSupervisor:
             )
         except (OSError, subprocess.SubprocessError):
             logger.warning("event=gpu_probe_failed")  # no device info -> treat as CPU-only
+            return ()
+        if out.returncode != 0:
+            # A crashed probe (missing Vulkan runtime, driver fault) must not pass as "no GPU":
+            # log WHY we are falling back to CPU instead of silently running slow (returncode only).
+            logger.warning("event=gpu_probe_nonzero returncode=%s", out.returncode)
             return ()
         return parse_devices(out.stdout)
 
@@ -226,32 +261,59 @@ class LlamaServerSupervisor:
             plan.main_gpu,
             self._port,
         )
-        self._proc = subprocess.Popen(  # noqa: S603 — our own build path + fixed args, no shell
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        self._job = _winjob.bind_kill_on_exit(self._proc.pid)  # can't orphan the child (R-RUN-2)
+        # R-RUN-2: capture the child's output into a bounded ring instead of DEVNULL, so a failed
+        # start is diagnosable. A daemon thread drains the pipe (so the child never blocks on a full
+        # OS buffer); the ring is surfaced only if start() fails.
+        self._output.clear()
+        self._proc = _open_child_pipe(cmd)
+        threading.Thread(target=self._drain, args=(self._proc.stdout,), daemon=True).start()
+        job = _winjob.bind_kill_on_exit(self._proc.pid)  # can't orphan the child (R-RUN-2)
+        if job is None and _winjob.is_supported():
+            # kill-on-close binding failed on Windows: the child survives a crash. stop() still
+            # terminates it on a clean exit, but the crash guarantee is gone -> surface it.
+            logger.warning("event=job_bind_unavailable port=%s", self._port)
+        self._job = job
         self._await_health()
+
+    def _drain(self, stream: IO[str] | None) -> None:
+        """Move the child lines into the bounded ring, draining the pipe so it can never block."""
+        if stream is None:
+            return
+        for line in stream:
+            self._output.append(line.rstrip("\n")[:_MAX_LINE_LEN])
+
+    def _recent_output(self) -> str:
+        """Captured startup output for a failure message (load log, never CV content — R-PII-1)."""
+        # list(deque) is a single GIL-held copy, so it can't tear against the drain thread's append.
+        lines = list(self._output)
+        return "  " + "\n  ".join(lines) if lines else "(no output captured)"
 
     def _await_health(self) -> None:
         deadline = time.monotonic() + self._health_timeout
         url = self.base_url + "/health"
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
-                raise RuntimeError(f"llama-server exited early (code {self._proc.returncode})")
+                raise RuntimeError(
+                    f"llama-server exited early (code {self._proc.returncode}). Recent output:\n"
+                    f"{self._recent_output()}"
+                )
             with contextlib.suppress(OSError), _LOOPBACK_OPENER.open(url, timeout=3) as resp:  # noqa: S310 — loopback, proxy-less (INV-1)
                 if resp.status == _HTTP_OK:
                     logger.info("event=model_server_ready port=%s", self._port)
                     return
             time.sleep(2)
         self.stop()
-        raise TimeoutError(f"llama-server not healthy within {self._health_timeout}s")
+        raise TimeoutError(
+            f"llama-server not healthy within {self._health_timeout}s. Recent output:\n"
+            f"{self._recent_output()}"
+        )
 
     def stop(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             self._proc.terminate()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self._proc.wait(timeout=10)
-        self._proc = None
+        self._proc = None  # the daemon drain thread ends when the child's pipe closes
         _winjob.release(self._job)  # kill-on-close reaps any straggler (no-op off Windows)
         self._job = None
 

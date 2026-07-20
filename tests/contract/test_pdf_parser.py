@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pymupdf
 import pytest
 from fpdf import FPDF
 
@@ -55,3 +56,51 @@ def test_text_ceiling_fails_closed() -> None:
     data = _make_pdf("Python developer with lots of experience.")
     with pytest.raises(ResourceLimitExceeded):
         PdfDocumentParser(max_text_chars=10).parse(data, "cv.pdf")
+
+
+def _raiser(exc: Exception):
+    def _f(_data: bytes) -> tuple[str, bool]:
+        raise exc
+
+    return _f
+
+
+def test_a_non_filedata_library_fault_becomes_a_clean_extraction_error(monkeypatch) -> None:
+    # INV-9: parse() promises ANY library fault -> a clean ExtractionError, but it caught only
+    # FileDataError. A MuPDF FzError is a bare Exception (not RuntimeError), so parse crashed.
+    class FakeFzError(Exception):  # shaped like pymupdf.mupdf.FzErrorBase: a bare Exception
+        pass
+
+    parser = PdfDocumentParser()
+    monkeypatch.setattr(parser, "_read", _raiser(FakeFzError("simulated MuPDF fault")))
+    with pytest.raises(ExtractionError):
+        parser.parse(_make_pdf("x"), "cv.pdf")
+
+
+def test_a_domain_error_is_never_masked_as_extraction_error(monkeypatch) -> None:
+    # The wrap must NOT swallow our own budget errors -- they carry the real reason (never mask).
+    parser = PdfDocumentParser()
+    monkeypatch.setattr(parser, "_read", _raiser(ResourceLimitExceeded("budget")))
+    with pytest.raises(ResourceLimitExceeded):
+        parser.parse(_make_pdf("x"), "cv.pdf")
+
+
+def test_oversized_page_is_bounded_not_rasterised() -> None:
+    # An ~800-byte PDF can declare a 20000x20000 page -> a 400M-pixel pixmap at 72dpi (a bomb).
+    # _sample must skip it; a normal page still samples.
+    doc = pymupdf.open()
+    huge = doc.new_page(width=20000, height=20000)
+    assert PdfDocumentParser()._sample(huge) is None
+    normal = doc.new_page()  # Letter
+    assert PdfDocumentParser()._sample(normal) is not None
+    doc.close()
+
+
+def test_oversized_page_pdf_still_parses_without_oom() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page(width=20000, height=20000)
+    page.insert_text((72, 100), "Ahmad Ali Python developer six years", fontsize=11)
+    data = doc.tobytes()
+    doc.close()
+    result = PdfDocumentParser().parse(data, "cv.pdf")  # must not OOM / hang
+    assert "Ahmad Ali" in " ".join(b.text for b in result.blocks)

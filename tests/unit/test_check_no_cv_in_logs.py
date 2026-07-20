@@ -56,3 +56,24 @@ def test_non_logger_calls_are_ignored() -> None:
     # A .format()/attr access that is not a logger call must not be flagged.
     assert scan_source('result = "{}".format(cv.data)\n', "x.py") == []
     assert scan_source('other.info("%s", cv.data)\n', "x.py") == []  # receiver is not a logger
+
+
+def test_flags_bare_exception_or_str_repr_as_positional_arg() -> None:
+    # ADR-0020: the sink strips exc_info=, NOT a %-arg -> a bare exc / str(exc) leaks its message.
+    for bad in (
+        'logger.error("failed: %s", exc)',
+        'logger.warning("x %s", err)',
+        'logger.error("failed: %s", str(exc))',
+        'logger.info("x %s", repr(e))',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+    assert scan_source('logger.error("t=%s", type(exc).__name__)', "x.py") == []  # safe extractor
+    assert scan_source('logger.exception("boom", exc_info=exc)', "x.py") == []  # exc_info is safe
+
+
+def test_flags_captured_child_output_ring() -> None:
+    for bad in (
+        'logger.error("tail=%s", self._recent_output())',
+        'logger.warning("out=%s", self._output)',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"

@@ -132,6 +132,83 @@ duplication that can only be pinned, not single-sourced).
 - **3G · bootstrap** — `settings.py`/`model_server.py` residual MEDIUMs.
 - **3H · build/ci + setup_model** — manifest/version handling, CI gate completeness.
 
+### Wave 3 — Correctness MEDIUMs — **in progress**
+A 10-agent verification workflow re-checked the 90 deduped MEDIUM findings against the current
+(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the full
+classified worklist is `scratchpad/wave3_confirmed.json`). Fixing the CONFIRMED ones, highest-value
+first, not the raw audit list.
+
+**Done, merged / committed on the wave branch:**
+- **bootstrap/settings** — `GHIRBAL_HOST=::1` accepted-then-bricked (refused now); `_default_data_dir`
+  fell back to a CWD-relative `./Ghirbal` (absolute per-user path now); + tests that close the audit's
+  S02 "the INV-1 host validator has zero tests" gap.
+- **Arabic detector + entailment (market-critical)** — `domain/cv.py`: the Arabic injection
+  patterns carried harakat while the input is stripped of harakat, so the authors' own keywords
+  (صنّف، عُدّ، مؤهّل) were DEAD (HEAD returns False for them). Fix: author the patterns
+  decoration-free, share one SSOT strip (`strip_arabic_decoration`), and a contract test keeps them
+  decoration-free. Red-team then caught a HIGH false-positive: the revived plain forms (`عد`, `علم`)
+  are substrings of common words (`بعد`, `تعلم`), so ordinary Arabic prose false-flagged — fixed by
+  ``-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
+  added to the corpus. `entailment/onnx.py`: bare `\d` matched cert codes ("ISO 27001") and
+  silently DISABLED grounding for every numbered cert; the guard now keys on the duration unit and
+  normalizes harakat so accusative/dual forms (`عاماً`, `عامان`) skip too; عام/أشهر polysemy
+  over-skip is a documented, deferred KNOWN LIMIT. ADR-0025 + ADR-0027 corrected; 3 red-teams each,
+  clean gate + entailment eval 15/15.
+
+**Done (committed on the wave branch):**
+- **parsing/pdf.py** (S-pdf 8/9/10, 7a0ebf8) — uncaught MuPDF FzError -> clean ExtractionError;
+  page-area DoS bounded + get_bboxlog op-count bomb removed; the OCR false-positive "fix" was a
+  red-team KILL (hidden content behind a 1 KB image) so it was REVERTED (OCR layers flag for review,
+  safe/documented). Detector rewritten to one EFFECTIVE-contrast test (colour distance x opacity):
+  closed a mode-7 clip evasion + the sub-threshold-alpha class; every can't-verify path fails CLOSED.
+  Documented CEILING: occlusion by an opaque cover (needs a render-diff detector, FP-risky) -- pinned
+  in a KNOWN_LIMIT test, ADR-0026. Two red-team rounds.
+
+## OPEN SECURITY FINDING (tripwire) — PDF occlusion (INV-7 / R-SEC)
+
+**Disposition: FIX (deferred to the vision/OCR milestone), NOT accepted.** The hidden-text detector
+cannot catch text OCCLUDED by a later OPAQUE object (a cover box/image reads as the span's own
+background). Pre-existing, KILL-severity for hidden CONTENT (>90% attack class), documented honestly
+in ADR-0026 + a pinned `KNOWN_LIMIT` test. Two independent reviewers (Fable + a security reviewer)
+and the founder chose: document + move on, but **track hard** — because this is an AGPL/public repo,
+the ADR + test are effectively a published exploit recipe, so it must not calcify into accepted wisdom.
+
+- **Owner:** the vision/OCR milestone (the real fix reuses its raster/OCR machinery).
+- **Triggers (either fires -> escalate immediately):** (a) render/OCR/raster machinery lands for any
+  reason; (b) a stuffed/occluded CV is observed in real intake OR the golden/classifier evals show a
+  stuffed CV clearing the pre-filter.
+- **The real fix (design, not a patch):** a CHANNEL COMPARATOR — does what the extractor reads match
+  what the renderer shows (rendered pixels / OCR vs extracted text). Subsumes occlusion, textured
+  covers, white-on-white, and unknown future tricks.
+- **Measured-first interim candidates for the ticket (NOT render-diff — a rejected fragile proxy):**
+  (1) a **z-order structural check** (flag a text span an opaque fill/image is painted OVER; catches
+  the textured-cover variant, fails closed; measure FP on table-cell fills / watermark layers first);
+  (2) **evidence-crop rendering** — show the source-page crop beside each evidence block so the human
+  sees the pixels (upgrades INV-5 from "reads the extraction" to "sees the render"; highest leverage,
+  defeats all hidden-content variants generically).
+- **Honest INV-5 note:** the evidence panel currently shows EXTRACTED text, so hidden content reads as
+  a normal line to the reviewer -- they only catch it by opening the PDF. That is exactly what the
+  evidence-crop item fixes, and why it is the highest-value entry on this ticket.
+
+- **bootstrap/model_server.py + _winjob.py + check_no_cv_in_logs.py** (S-model 3/23/46/47 + #7,
+  6739a6e) — llama-server stdout/stderr went to DEVNULL (every startup failure invisible); now a
+  bounded UTF-8 ring, surfaced on failure. Red-team KILL: text=True inherited cp1252/strict on
+  Windows -> the Arabic kasra killed the drain thread -> the child deadlocked on a full pipe (180s
+  hang) on our own data; fixed by pinning utf-8/replace. GPU-probe non-zero exit is now a logged CPU
+  fallback. _winjob no longer returns a truthy handle when the Win32 bind failed. The log-guard now
+  refuses a bare exc / str(exc) as a %-arg (the sink strips only exc_info=) and denylists the ring.
+  Three red-team rounds; integration test proves no deadlock.
+
+**Remaining CONFIRMED (in `wave3_confirmed.json`, by value):** parsing/pdf.py (OCR'd PDF flagged as
+injection; hidden-text `except` catches nothing; **page-AREA DoS** — an ~850-byte PDF → a 622 MB
+pixmap); `scripts/check_no_cv_in_logs.py` (a raw exception object can carry CV text past the gate —
+R-PII-1); `model_server.py` (stdout+stderr → DEVNULL hides every startup failure — R-RUN-2 [P0]);
+`setup_model.py` (an interrupted download bricks setup; a MANIFEST version bump is a no-op);
+`rubric_inputs.py` (model-drafted criteria stamped `RubricSource.TYPED`); `check_no_score_prompts.py`
+(INV-2 guard misses plural/inflected stems); the frontend cluster (RTL filename transposes the
+coverage %; CSV formula-guard first-char-only; a failed batch dead-ends the wizard); and a set of
+test-quality gaps (INV-1 provider assertion skip-gated; the `/batch` grounding seam untested).
+
 ### Wave 4 — Verify-then-fix the unverified + LOW + dead code + doc drift
 - **S29 (docs) + S30 (business logic)**: their verifiers died on the session limit — verify each
   first, then fix the real ones. README front door, ADR-0012 status, the ADR index stopping at 0016,

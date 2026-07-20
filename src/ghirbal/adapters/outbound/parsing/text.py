@@ -13,7 +13,7 @@ import re
 
 from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
-from ghirbal.domain.limits import MAX_CV_BYTES
+from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
 _SUPPORTED = (".txt", ".md")
 
@@ -84,8 +84,11 @@ def _decode(data: bytes, filename: str) -> str:
 
 
 class TextDocumentParser:
-    def __init__(self, max_bytes: int = MAX_CV_BYTES) -> None:
+    def __init__(
+        self, max_bytes: int = MAX_CV_BYTES, *, max_text_chars: int = MAX_CV_TEXT_CHARS
+    ) -> None:
         self._max_bytes = max_bytes
+        self._max_text_chars = max_text_chars
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         if len(data) > self._max_bytes:
@@ -95,6 +98,13 @@ class TextDocumentParser:
         if not filename.lower().endswith(_SUPPORTED):
             raise UnsupportedFormat(filename)
         text = _decode(data, filename)
+        # The byte budget does NOT bound the char count (single-byte decodes ~1 char/byte,
+        # so a 2 MB .txt is ~2 M chars — 10x the ceiling). Cap it like pdf/docx so a valid-but-huge
+        # CV can't explode segmentation (INV-7, R-SEC-2); over budget -> a review row (INV-4).
+        if len(text) > self._max_text_chars:
+            raise ResourceLimitExceeded(
+                f"{filename}: {len(text)} chars exceeds the {self._max_text_chars}-char budget"
+            )
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")

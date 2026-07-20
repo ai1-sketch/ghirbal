@@ -7,12 +7,21 @@ function is a no-op off Windows. ``ctypes.windll`` is Windows-only, hence the mo
 from __future__ import annotations
 
 import ctypes
+import logging
 import sys
 from ctypes import wintypes
+
+logger = logging.getLogger(__name__)
 
 _KILL_ON_JOB_CLOSE = 0x2000
 _JOB_EXTENDED_LIMIT_INFO_CLASS = 9
 _PROCESS_ALL_ACCESS = 0x1F0FFF
+
+
+def is_supported() -> bool:
+    """True where kill-on-close job binding exists (Windows). Lets a caller tell a real binding
+    failure apart from the no-op off-Windows return."""
+    return sys.platform == "win32"
 
 
 class _BasicLimits(ctypes.Structure):
@@ -41,26 +50,39 @@ class _ExtendedLimits(ctypes.Structure):
 
 
 def bind_kill_on_exit(pid: int) -> int | None:
-    """Assign the process to a kill-on-close Job; return the job handle to keep alive, or None."""
-    if sys.platform != "win32":
+    """Assign the process to a kill-on-close Job; return the job handle to keep alive, or None.
+
+    Returns None whenever the binding did NOT fully succeed — a truthy handle would lie that the
+    child is reaped on our exit when it is actually orphan-able (R-RUN-2). Every Win32 call is
+    checked; on any failure the job handle is closed and None is returned.
+    """
+    if not is_supported():
         return None
     k32 = ctypes.windll.kernel32
     job = k32.CreateJobObjectW(None, None)
     if not job:
+        logger.warning("event=job_create_failed")
         return None
     info = _ExtendedLimits()
     info.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
-    k32.SetInformationJobObject(
-        job, _JOB_EXTENDED_LIMIT_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info)
+    configured = bool(
+        k32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMIT_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info)
+        )
     )
+    assigned = False
     handle = k32.OpenProcess(_PROCESS_ALL_ACCESS, False, pid)
     if handle:
-        k32.AssignProcessToJobObject(job, handle)
+        assigned = bool(k32.AssignProcessToJobObject(job, handle))
         k32.CloseHandle(handle)
+    if not (configured and assigned):
+        logger.warning("event=job_bind_failed configured=%s assigned=%s", configured, assigned)
+        k32.CloseHandle(job)
+        return None
     return job
 
 
 def release(job: int | None) -> None:
     """Close the job handle — kill-on-close then reaps any straggling child (no-op off Windows)."""
-    if job is not None and sys.platform == "win32":
+    if job is not None and is_supported():
         ctypes.windll.kernel32.CloseHandle(job)

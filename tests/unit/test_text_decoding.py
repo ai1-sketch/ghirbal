@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
-from ghirbal.domain.errors import ExtractionError
+from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded
 
 _AR = "خبرة 6 سنوات في بايثون\nبكالوريوس علوم حاسوب"
 _EN = "6 years of Python\nBSc Computer Science"
@@ -131,3 +131,18 @@ def test_western_names_with_accented_capitals_are_not_mangled_into_arabic(name: 
     out = _text(cv.encode("cp1252"))
     assert name in out  # the name is intact, not Arabic garbage
     assert not any("؀" <= c <= "ۿ" for c in out)  # no Arabic block chars leaked in
+
+
+def test_text_over_a_small_char_ceiling_fails_closed() -> None:
+    # A dense .txt within the byte budget can decode to far more chars than the ceiling; the cap
+    # (like pdf/docx) stops it from exploding segmentation (INV-7) -> a review row (INV-4).
+    with pytest.raises(ResourceLimitExceeded):
+        TextDocumentParser(max_text_chars=10).parse(b"x" * 50, "cv.txt")
+
+
+def test_a_big_txt_within_the_byte_budget_still_hits_the_char_cap() -> None:
+    # The exact bypass fixed: 300k ASCII chars = 300k bytes, under the 2 MB byte budget, but
+    # over the 200k char ceiling pdf/docx enforce. Before the cap it sailed into segmentation.
+    data = b"a " * 150_000  # ~300k bytes, ~300k chars
+    with pytest.raises(ResourceLimitExceeded):
+        TextDocumentParser().parse(data, "cv.txt")

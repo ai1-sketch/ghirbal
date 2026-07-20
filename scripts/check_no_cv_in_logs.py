@@ -7,11 +7,13 @@ Two AST checks over ``src/ghirbal``:
    or a computed ``BinOp`` (concatenation / pre-``%``-format), all of which interpolate a value into
    the message at the call site (also the R-OBS-1 lazy-formatting rule).
 2. No log-call argument may reference a taint-denylisted identifier (CV text/bytes, prompt, grammar,
-   model output, evidence quotes, DB payload, filename, cv_id, error string). Derive a safe scalar
-   (``ext``, ``size``, ``*_len``, an id) OUTSIDE the call and log that instead.
+   model output, evidence quotes, DB payload, filename, cv_id, error string, or a captured child-log
+   ring). Derive a safe scalar (``ext``, ``size``, ``*_len``, an id) OUTSIDE the call and log that.
+3. A bare exception object — or ``str(exc)`` / ``repr(exc)`` — as a POSITIONAL arg is refused: the
+   sink strips only ``exc_info=`` / ``logger.exception(...)``, NOT a ``%``-arg, so the exception
+   message (which can carry third-party/model text) survives. Log ``type(exc).__name__``.
 
-The exception object itself is NOT denylisted — ``exc_info=...`` is safe because the sink strips the
-message. The directory is resolved relative to this file (never the CWD).
+The directory is resolved relative to this file (never the CWD).
 """
 
 from __future__ import annotations
@@ -44,7 +46,11 @@ _DENYLIST = {
     "cv_text",
     "body",
     "error",
+    "_recent_output",  # the model-server captured-child-output ring (R-PII-1)
+    "_output",
 }
+# Bare exception names whose str() carries a message the sink does NOT strip as a positional arg.
+_EXC_NAMES = {"exc", "err", "exception", "ex"}
 
 
 def _receiver_is_logger(recv: ast.expr) -> bool:
@@ -68,6 +74,23 @@ def _message_offense(msg: ast.expr) -> str | None:
         and msg.func.attr == "format"
     ):
         return "log message uses .format() (use a literal + lazy %-args)"
+    return None
+
+
+def _exception_arg_offense(arg: ast.expr) -> str | None:
+    """Flag a bare exception, or str()/repr() of anything, used as a positional log arg.
+
+    The check is on the TOP-LEVEL arg node, so the safe extractor ``type(exc).__name__`` (an
+    Attribute, not a bare Name or a str/repr call) is deliberately NOT flagged.
+    """
+    if isinstance(arg, ast.Name) and arg.id in _EXC_NAMES:
+        return f"bare exception '{arg.id}' as a log arg leaks its message; use type(exc).__name__"
+    if (
+        isinstance(arg, ast.Call)
+        and isinstance(arg.func, ast.Name)
+        and arg.func.id in ("str", "repr")
+    ):
+        return f"{arg.func.id}(...) as a log arg stringifies into the message; derive a safe scalar"
     return None
 
 
@@ -98,6 +121,11 @@ def scan_source(text: str, path: str) -> list[str]:
             offense = _message_offense(node.args[msg_index])
             if offense is not None:
                 offenders.append(f"{loc}: {offense}")
+        offenders.extend(  # the %-args AFTER the message (exc_info=/stack_info= are kwargs, exempt)
+            f"{loc}: {off}"
+            for arg in node.args[msg_index + 1 :]
+            if (off := _exception_arg_offense(arg)) is not None
+        )
         values = [*node.args, *(kw.value for kw in node.keywords)]
         offenders.extend(
             f"{loc}: log arg references tainted '{name}' (R-PII-1)"

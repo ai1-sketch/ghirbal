@@ -87,9 +87,29 @@ Three findings, each of which changed the code:
    rubric line. A digit-only guard sails past it and, because this model reads "eight years" vs
    "5 years" as *contradiction*, would have sent qualified Arabic applicants to review at a higher
    rate than English ones: a fairness failure wearing a security badge. The guard keys on the
-   duration **unit** in both languages instead (measured: catches every phrasing we could construct,
-   at zero cost to the requirements we do check). Quantity comparison stays in code, where it is
+   duration **unit** in both languages instead. Quantity comparison stays in code, where it is
    exact. Not gameable — the hypothesis is the human's rubric text, never the applicant's.
+
+   *(Wave 3 correction.)* Two follow-on defects a re-audit found and fixed: the unit list omitted
+   **سنين** (the ordinary Gulf plural of سنة) and **شهرين**, so a spelled-out Arabic duration still
+   fell through to the model — the exact fairness gap this bullet claims to close; and the guard also
+   carried a **bare `\d`**, which matched cert codes and versions (**"ISO 27001"**, "Java 17") and
+   thereby silently *disabled* grounding for every numbered certification — where the model works
+   fine, and the check is the whole defense. The guard now keys **only** on the duration unit
+   (which already covers "5 years" / "خمس سنوات"), so numbered certs are grounding-checked again.
+
+   *(Wave 3, second pass.)* The unit list still missed the **accusative and dual** Arabic
+   forms ("عاماً", "عامان", "خبرة ١٢ عاماً"), so a spelled-out Arabic duration reached the model
+   and was mis-read as a contradiction -- the same fairness gap. The hypothesis (the human's
+   rubric) is now **normalized** (harakat stripped, via the shared `strip_arabic_decoration`)
+   before the unit match, and the accusative/dual stems were added. A KNOWN, BOUNDED LIMIT,
+   recorded honestly rather than hidden: **عام** ("year"/"general") and **أشهر**
+   ("months"/"most famous") are polysemous, so a title like "مدير عام" over-*skips* grounding --
+   it disables a supplementary check on that one line, never a verdict or number (INV-4), and
+   **أشهر** is genuinely ambiguous without harakat, which a wordlist cannot resolve. The honest
+   fix is a number-adjacency test (skip only when a quantity sits next to the unit); it is
+   **deliberately deferred to its own measured change** rather than risk the mirror regression --
+   a too-eager number-word list that fails to skip a real duration and false-reviews the candidate.
 
 Remaining known weakness: "قدت فريقًا مكونًا من ستة مهندسين" → "خبرة في قيادة الفرق" reads as
 *neutral* (led a team ⇒ leadership experience needs an inferential step). It costs a needless review,

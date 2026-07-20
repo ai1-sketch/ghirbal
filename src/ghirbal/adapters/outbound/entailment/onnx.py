@@ -26,6 +26,7 @@ from ghirbal.application.ports.entailment import (
     EntailmentRequest,
     EntailmentResult,
 )
+from ghirbal.domain.cv import strip_arabic_decoration
 
 logger = logging.getLogger(__name__)
 
@@ -41,25 +42,39 @@ _MAX_TOKENS = 512  # the checkpoint's max_position_embeddings — longer input i
 _LOW = 0.10
 _HIGH = 0.50
 
-# NLI is documented-weak on quantities (EQUATE: no gain over a majority baseline), and we measured
-# it: "eight years" vs "5 years required" reads as CONTRADICTION. A rubric line asking for an
-# amount is therefore something this model cannot answer -- UNKNOWN, not a guess. The comparison
-# stays in code, where it is exact.
+# NLI is documented-weak on quantities (EQUATE: no gain over a majority baseline), and we
+# measured it: "eight years" vs "5 years required" reads as CONTRADICTION. A rubric line asking
+# for a DURATION is therefore UNKNOWN, not a guess -- the comparison stays in code, exact.
 #
-# `\d` alone is a trap we walked into: it is Unicode-aware (it does catch ٥ and ۵), but Arabic
-# spells the number as a WORD -- "خمس سنوات" -- so a digit-only guard sails past the single most
-# common Gulf rubric line and false-flags a qualified Arabic candidate. English does it too ("five
-# years"). What a CV rubric actually quantifies is nearly always DURATION, so we key on the unit
-# rather than chase number words in two languages: measured to catch every phrasing we could
-# construct at zero cost to the requirements we do check. Over-matching here is the safe direction
-# -- it forgoes a check, it never invents a review. Not gameable: the hypothesis is the HUMAN's
-# rubric text (only the premise is untrusted), so an applicant cannot dodge the check.
+# Key on the time UNIT, never a bare digit: a digit spells the amount in only one rubric form
+# ("5 years") and MIS-fires elsewhere -- a bare `\d` also matched cert codes / versions
+# ("ISO 27001", "Java 17") and silently DISABLED grounding for every numbered certification, a
+# real loss of the ADR-0027 defense (NLI handles those fine). The unit alternation covers digit
+# and word, EN and AR, including accusative/dual forms ("عاماً", "عامان") -- check() normalizes
+# the hypothesis (harakat stripped) first so those reach it. The hypothesis is the HUMAN's rubric
+# (only the premise is untrusted), so this cannot be dodged from a CV.
+#
+# KNOWN LIMIT (bounded, tracked in ADR-0027): عام and أشهر are polysemous ("year"/"general",
+# "months"/"most famous"), so a title like "مدير عام" over-SKIPS grounding. That only disables a
+# supplementary check on that line, never a verdict or number (INV-4); and أشهر is genuinely
+# ambiguous without harakat, so a wordlist cannot fix it -- the real fix is a number-adjacency
+# redesign, deferred to its own measured change rather than risk a fairness regression.
 _QUANTITY = re.compile(
-    r"\d"
-    r"|\b(?:years?|months?)\b"
-    r"|\b(?:سنة|سنوات|سنتين|سنتان|عام|عامين|أعوام|شهر|شهور|أشهر)\b",
+    r"\b(?:years?|months?"
+    r"|سنة|سنوات|سنين|سنتين|سنتان"
+    r"|عام|عاما|عامين|عامان|أعوام"
+    r"|شهر|شهرا|شهرين|شهران|شهور|أشهر)\b",
     re.IGNORECASE,
 )
+
+
+def _is_duration(hypothesis: str) -> bool:
+    """True if the rubric line asks for a time DURATION, which NLI cannot compare (see _QUANTITY).
+
+    Normalizes harakat/tatweel first so accusative/dual forms still match (see _QUANTITY).
+    """
+    return _QUANTITY.search(strip_arabic_decoration(hypothesis)) is not None
+
 
 _ARABIC_LETTER = re.compile(r"[؀-ۿ]")
 
@@ -100,7 +115,7 @@ class OnnxEntailmentChecker:
         self._tokenizer.enable_truncation(max_length=_MAX_TOKENS)
 
     def check(self, request: EntailmentRequest) -> EntailmentResult:
-        if _QUANTITY.search(request.hypothesis):
+        if _is_duration(request.hypothesis):
             return EntailmentResult(Entailment.UNKNOWN)
         try:
             probabilities = self._probabilities(request)
