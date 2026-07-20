@@ -31,6 +31,12 @@ _DEVICE_RE = re.compile(r"Vulkan(\d+):\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB fr
 _OFFLOAD_ALL = 99  # -ngl: offload every layer that fits; llama.cpp keeps the rest on CPU
 _HTTP_OK = 200
 
+# The model server is always loopback (INV-1). urllib.request.urlopen consults the ambient
+# HTTP(S)_PROXY via the default opener, so on a machine with a system/corporate proxy these health
+# probes — and the model traffic they gate — would be routed off the device. A proxy-less opener
+# (ProxyHandler with no proxies) enforces the direct, on-box path regardless of the environment.
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -134,7 +140,7 @@ class LlamaServerSupervisor:
     def _port_already_serving(self) -> bool:
         with (
             contextlib.suppress(OSError),
-            urllib.request.urlopen(  # noqa: S310 — loopback only
+            _LOOPBACK_OPENER.open(  # noqa: S310 — loopback only, proxy-less (INV-1)
                 self.base_url + "/health", timeout=2
             ) as resp,
         ):
@@ -232,7 +238,7 @@ class LlamaServerSupervisor:
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
                 raise RuntimeError(f"llama-server exited early (code {self._proc.returncode})")
-            with contextlib.suppress(OSError), urllib.request.urlopen(url, timeout=3) as resp:  # noqa: S310
+            with contextlib.suppress(OSError), _LOOPBACK_OPENER.open(url, timeout=3) as resp:  # noqa: S310 — loopback, proxy-less (INV-1)
                 if resp.status == _HTTP_OK:
                     logger.info("event=model_server_ready port=%s", self._port)
                     return

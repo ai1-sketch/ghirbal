@@ -45,7 +45,7 @@ class LlamaCppBackend:
         model_sha256: str,
         *,
         trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED,
-        client: httpx.Client | None = None,
+        client: httpx.Client | None = None,  # if injected, it MUST be built trust_env=False (INV-1)
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -54,7 +54,13 @@ class LlamaCppBackend:
         # How far to trust that hash (decided by the composition root, which knows whether the app
         # hashed the served bytes itself). Defaults to the least-trusting state (INV-6).
         self._trust = trust
-        self._client = client or httpx.Client(base_url=self._base_url, timeout=timeout)
+        # trust_env=False is load-bearing for INV-1, not a default: httpx otherwise reads
+        # HTTP(S)_PROXY from the environment and would route this loopback POST — the whole CV
+        # prompt — through a corporate/system proxy, off the device. The server is always loopback,
+        # so there is never a proxy we want; refuse to read one.
+        self._client = client or httpx.Client(
+            base_url=self._base_url, timeout=timeout, trust_env=False
+        )
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
         payload: dict[str, Any] = {
