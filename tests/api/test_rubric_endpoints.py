@@ -37,6 +37,33 @@ def test_create_rubric_returns_version_and_pending_requirements() -> None:
     assert all(r["source"] == "typed" for r in data["requirements"])
 
 
+def test_kept_suggested_lines_are_badged_jd_extracted_at_the_gate() -> None:
+    # End-to-end provenance (ADR-0015): the wizard forwards its suggestion snapshot, so a line the
+    # model drafted and the human KEPT verbatim reaches the approval gate tagged jd_extracted, while
+    # an edited or typed line reads as typed — the recruiter sees which text is machine-made.
+    resp = _client().post(
+        "/rubric",
+        json={
+            "must_have_text": "5 years Python\nhand-typed extra",
+            "suggested_must_have": "5 years Python\n5 years Java",
+        },
+    )
+    assert resp.status_code == 200
+    by_text = {r["text"]: r["source"] for r in resp.json()["requirements"]}
+    assert by_text == {"5 years Python": "jd_extracted", "hand-typed extra": "typed"}
+
+
+def test_a_suggested_line_promoted_to_must_across_boxes_stays_jd_extracted() -> None:
+    # The model drafted "Docker" as nice-to-have; the human moved it to must-have verbatim. Its TEXT
+    # is still machine-authored, so it stays jd_extracted (matched against the union of both boxes).
+    resp = _client().post(
+        "/rubric",
+        json={"must_have_text": "Docker", "suggested_nice_to_have": "Docker"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["requirements"][0]["source"] == "jd_extracted"
+
+
 def test_approve_flips_the_stored_rubric() -> None:
     client = _client()
     version = client.post("/rubric", json={"must_have_text": "python"}).json()["version"]

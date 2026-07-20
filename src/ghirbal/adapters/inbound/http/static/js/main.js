@@ -89,6 +89,12 @@ async function doAssemble() {
       jd_context: ctx.jdText,
       criteria_suggested: !forceAssemble && criteriaAreSuggested(ctx),
       force_criteria: forceAssemble,
+      // The suggestion snapshot, so the server badges each kept-verbatim line "from the JD" at the
+      // approval gate (ADR-0015). null before any suggest — or after a shed (wizard.js
+      // _shedStaleSuggestion) once the human edited a box — => "" => those lines read as typed. That
+      // best-effort limit (safe direction: under-claims AI origin) is documented in ADR-0015.
+      suggested_must_have: ctx.suggested?.must ?? "",
+      suggested_nice_to_have: ctx.suggested?.nice ?? "",
     });
     if (started !== gen) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
     if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");

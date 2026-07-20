@@ -5,7 +5,7 @@
 import * as dom from "./dom.js";
 import { hasAtLeastOneCriterion, criteriaAreSuggested, showTest, canStart } from "./wizard.js";
 import { batchCapMessage } from "./upload.js";
-import { CATEGORY_GROUPS, VERDICT_AR } from "./vocab.js";
+import { CATEGORY_GROUPS, SOURCE_AR, VERDICT_AR } from "./vocab.js";
 
 const STEPS = [
   { key: "upload", label: "السِّيَر" },
@@ -202,6 +202,15 @@ function _group(group, reqs) {
     const bdi = document.createElement("bdi");
     bdi.textContent = r.text; // textContent, never innerHTML — XSS-safe
     li.appendChild(bdi);
+    // Provenance: a criterion the model drafted from the JD (kept verbatim) is badged so the human
+    // scrutinises machine-authored text (ADR-0015). SOURCE_AR maps "typed" to "" => no badge.
+    const provenance = SOURCE_AR[r.source] || "";
+    if (provenance) {
+      const jd = document.createElement("span");
+      jd.className = "jd-badge";
+      jd.textContent = provenance;
+      li.appendChild(jd);
+    }
     list.appendChild(li);
   }
   box.appendChild(list);

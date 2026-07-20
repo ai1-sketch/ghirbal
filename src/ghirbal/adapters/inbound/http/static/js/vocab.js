@@ -26,6 +26,15 @@ export const CATEGORY_GROUPS = [
   { key: "nice_to_have", title: "مفضّل", must: false },
 ];
 
+// Requirement provenance badges at the approval gate. The `key`s mirror the server's RubricSource
+// enum and are validated against the injected values at load (contract.js). A criterion the MODEL
+// drafted from the JD is badged so the recruiter scrutinises machine-authored text (ADR-0015); a
+// human-authored ("typed") one carries NO badge — an empty label renders nothing.
+export const SOURCE_AR = {
+  typed: "",
+  jd_extracted: "من الوصف",
+};
+
 // Three sections in human-priority order: a mandatory-requirement gap first, then anything needing a
 // look (unreadable CVs live here under a distinct chip), then the clean fits. Every candidate lands
 // in exactly one section — nobody is hidden (INV-5).

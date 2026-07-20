@@ -55,6 +55,12 @@ textarea {
   font-size: 0.72rem; font-weight: 700; color: var(--gap); background: #f8e6e1;
   padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap;
 }
+/* Provenance, not alarm: a muted "from the JD" tag (never the red of a must-have gap), pushed to the
+   row's trailing edge so it reads as metadata about the criterion, not part of it (ADR-0015). */
+.jd-badge {
+  margin-inline-start: auto; font-size: 0.72rem; font-weight: 600; color: var(--muted);
+  background: #eceef5; padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap;
+}
 .confirm-trust { color: var(--go); font-weight: 600; margin: 0.7rem 0; }
 button.secondary {
   background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 10px;

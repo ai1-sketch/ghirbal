@@ -34,3 +34,42 @@ candidate-authored rubric is the ultimate injection).
   `unassessable`) now flags the gap — a hard gate that is not clearly met must reach the human (was silently passing).
 - v1 = Increment A (CV + typed must-haves, no model). Increment B (JD extraction + bias detector) needs sign-off + a
   red-team gate. Additive throughout; `compute_coverage`/`score_cv`/`scoring_grammar` untouched in shape.
+
+## Update (2026-07-20) — Increment B provenance IMPLEMENTED (founder-approved, 3-red-teamed)
+The JD-extraction assist (`/rubric/suggest`, ADR-0022) had shipped, but its provenance HALF had not:
+every submitted line was stamped `TYPED`, so `RubricSource.JD_EXTRACTED` had **no producer** and the
+approval gate could not badge machine-authored text. Now wired end-to-end:
+- **Per-line, by verbatim match.** The wizard forwards its suggestion snapshot; a submitted line whose
+  text (after the shared invisible/whitespace strip) is one of the model's drafted lines is
+  `JD_EXTRACTED`, else `TYPED`. Matched against the **UNION** of both suggested boxes, so a suggested
+  line the human PROMOTED across boxes stays machine-authored. Any human edit (one byte) flips a line
+  to `TYPED` — the safe direction (claims LESS AI origin, never more).
+- **The gate badges it.** `renderCriteriaReview` shows a muted "من الوصف" tag on `jd_extracted`
+  criteria (never the red of a must-have gap); `SOURCE_AR` mirrors the enum and is pinned by the same
+  Py↔JS contract test as bands/verdicts/categories.
+- **"default NICE / human promotes" is SUPERSEDED by ADR-0022's two-box suggest.** The model already
+  proposes MUST *and* NICE lines and the human's box placement IS the category decision, so provenance
+  is orthogonal to category (a `jd_extracted` line can be a must-have). Source stays scoring-blind
+  (INV-8) and is already part of `version` (INV-6), so a rubric's provenance is part of what a human
+  approved — two rubrics with identical text but different origin are correctly distinct versions.
+- **Not an INV-8 change.** The human still edits every line and approves at the gate; the badge is an
+  additive trust signal, never a gate.
+
+### The badge is a best-effort UX hint — NOT a security or fairness guarantee (3-red-team honesty note)
+Like the injection detector (ADR-0025) and grounding (ADR-0027), this is a bar-raiser, not a proof:
+- **Client-asserted.** The snapshot is supplied by the browser; the server keeps no record of what
+  `/rubric/suggest` returned. A modified client can forge provenance either way. This is *cosmetic*,
+  not a breach: the tool is single-user and local (the party forging the hint is the party it is shown
+  to), scoring is source-blind (INV-8), and the human approves every line regardless — so a forged tag
+  moves no number and rejects no one. Provenance is hashed into `version` (INV-6), so once approved it
+  cannot be tampered without failing the read-path recompute (`rubric_serde`).
+- **Never read "no badge ⇒ human-authored ⇒ trusted."** A kept-verbatim machine line that differs from
+  the snapshot by interior whitespace (the strip normalises edges + invisibles, not interior spaces),
+  or after the flow below, shows as `typed`. Absence of the badge means "not proven machine-drafted",
+  not "proven human". The badge only ever ADDS scrutiny; its absence removes only a reminder.
+- **Known cosmetic limit (safe direction).** If the human edits ONE box then re-navigates through a
+  step that sheds a stale suggestion (`wizard.js _shedStaleSuggestion` on a JD change / Skip / continue),
+  `ctx.suggested` is dropped while the still-verbatim box is kept, so those lines fall back to `typed`.
+  It UNDER-claims AI origin (never over-reassures) and the human was already warned the criteria were
+  AI-drafted on the edit screen. Not worth coupling the cosmetic per-line snapshot into the
+  security-adjacent wrong-box-skip reducer (butterfly risk) to recover a second reminder.
