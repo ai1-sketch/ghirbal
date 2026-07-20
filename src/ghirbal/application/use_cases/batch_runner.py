@@ -19,6 +19,7 @@ from enum import Enum
 from ghirbal.application.correlation import job_id_var
 from ghirbal.application.use_cases.batch_score import (
     AnalysisPorts,
+    Band,
     BatchCv,
     BatchResult,
     classify_band,
@@ -122,10 +123,10 @@ class BatchJobRunner:
                 "must_have_gap=%s unreadable=%s duration_ms=%s",
                 job_id,
                 len(result.items),
-                tallies.get("strong", 0),
-                tallies.get("needs_review", 0),
-                tallies.get("must_have_gap", 0),
-                tallies.get("unreadable", 0),
+                tallies.get(Band.STRONG.value, 0),
+                tallies.get(Band.NEEDS_REVIEW.value, 0),
+                tallies.get(Band.MUST_HAVE_GAP.value, 0),
+                tallies.get(Band.UNREADABLE.value, 0),
                 round((time.perf_counter() - started) * 1000, 1),
             )
         finally:

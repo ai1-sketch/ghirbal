@@ -7,6 +7,8 @@ would launder a self-contradictory output into a confident answer). UNKNOWN fail
 
 from __future__ import annotations
 
+from importlib.resources import files
+
 import pytest
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
@@ -119,3 +121,14 @@ def test_the_classify_call_disables_cache_prompt_for_reproducibility() -> None:
     assert b.request is not None
     assert b.request.cache_prompt is False  # verdict = f(input), not request history (INV-6)
     assert b.request.grammar is None  # free reasoning, no grammar (the marker is parsed in code)
+
+
+def test_the_prompts_use_exactly_the_markers_the_parser_expects() -> None:
+    # SSOT contract (founder priority): the tokens EXPECTED/WRONG_BOX are a shared secret between
+    # the Python parser and the two prompt assets that instruct the model to emit them. They cannot
+    # be single-sourced (one is code, one a versioned asset), so pin them: if a prompt is reworded
+    # and the marker drifts, the classifier silently collapses to UNKNOWN — this fails first.
+    for asset in ("classify_input.txt", "classify_criteria.txt"):
+        text = files("ghirbal").joinpath(f"resources/prompts/{asset}").read_text("utf-8")
+        assert EXPECTED in text, f"{asset} no longer contains the EXPECTED marker {EXPECTED!r}"
+        assert WRONG_BOX in text, f"{asset} no longer contains the WRONG_BOX marker {WRONG_BOX!r}"
