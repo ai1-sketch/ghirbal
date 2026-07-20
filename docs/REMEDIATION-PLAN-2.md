@@ -1,0 +1,125 @@
+# Remediation Plan 2 — killing the 60-agent audit findings at the root
+
+Status: **in progress** · Baseline commit `7524051` · Audit report: 215 verified findings across 28
+specialties (`docs/adr/` + the hostile-audit artifact). This plan is the contract for fixing them.
+
+## The governing principle
+
+215 findings collapse to **~135 distinct work items** once near-duplicates (the A/B pair, and the
+same root cause reported by several specialties) are merged. We do **not** apply 135 blind patches.
+The verify pass ran at a 2.3% refute rate — low enough that false positives certainly remain, and
+"fixing" a non-defect *creates* a defect. So the rule, per the founder's decision, is:
+
+> **Re-verify every item by reading the real code. Fix the real ones at the root. For anything that
+> proves NOT to be a defect, record the proof in the dismissal register below — never a silent skip,
+> never an excuse.** (Precedent: the `batch_score.py` filename-logging finding was rated HIGH by the
+> verifier; reading it showed it logs only `Path(name).suffix` with an explicit PII-safe intent →
+> downgraded to LOW with evidence, not "fixed".)
+
+## Per-fix protocol (non-negotiable, every single item)
+
+1. Read the cited code, its neighbours, and the relevant ADR — understand the root, not the finding's
+   wording.
+2. Confirm the defect yourself, or dismiss it with evidence.
+3. Fix the **root cause**, not the symptom. Match the nearest sibling's shape (INV/R/H house style).
+4. **Three red-teams, concurrently**: correctness · security-privacy · simplicity-YAGNI.
+5. Address their findings; if the fix changed materially, **red-team the fix again** (this caught two
+   real bugs on a prior pass).
+6. The **whole gate**, green, in a **clean environment** (`GHIRBAL_*` stripped) — see below.
+7. Behavioural self-verification wherever a runtime surface exists (drive it, observe it).
+8. Conventional commit citing the rule IDs upheld.
+9. Parallel streams work in **isolated git worktrees**; **one owner per hot file** — two streams
+   never touch the same file.
+
+The regression oracle is the clean-env gate:
+```
+ruff check . && ruff format --check . && uv run pyright && uv run lint-imports \
+  && uv run python scripts/check_file_length.py && uv run python scripts/check_no_cv_in_logs.py \
+  && uv run python scripts/check_no_score_prompts.py && uv run pytest -q \
+  && node --test "tests/js/**/*.test.mjs"
+```
+(As of Wave 0 the suite is hermetic, so a polluted machine env no longer changes the result.)
+
+## Execution model
+
+Branch **per wave** (`remediation-wave-N-*`), merged to `main` only after that wave's red-teams and
+the clean gate pass. `main` stays releasable; each wave is a coherent review unit. Autonomous across
+waves with a report after each; stop only for a genuine judgement call.
+
+---
+
+## Waves (ordered by blast radius + dependency, not naive severity)
+
+### Wave 0 — Solid ground *(blocks everything)*
+The gate must be trustworthy before any fix, or every later signal is misread (butterfly effect).
+- **Hermetic tests.** `Settings()` read the ambient `GHIRBAL_*` env; the founder's machine now
+  carries a persisted config, so 4 config tests failed there while passing in CI. Fixed with an
+  autouse `hermetic_env` fixture that strips `GHIRBAL_*`, exempting the opt-in evals **by file
+  location** (not by marker — a stray eval marker on a unit test must not grant it the real env),
+  plus a module-scoped canary that makes the lock-in test fail in CI if the fixture is ever
+  weakened. **Twice red-teamed (6 agents).** Round 1 found the lock-in test was vacuous in CI
+  (canary fix); round 2 found the first cut over-corrected (a helper module + tautological guard
+  tests) AND that a marker-based exemption was location-blind — both resolved by the location-based
+  design, which closes the hazard structurally and deletes the machinery. *Status: DONE, merged.*
+
+### Wave 1 — The three verified HIGH root causes *(3 parallel streams, isolated worktrees)*
+Personally verified by reading/running the code.
+- **1A · INV-1 proxy leak.** `inference/llamacpp.py` builds `httpx.Client` with `trust_env=True`
+  (default); proven empirically that with `HTTP_PROXY` set, the loopback POST — the whole CV prompt —
+  is routed through the proxy. `bootstrap/model_server.py` `urllib` health probe is proxied too. Root
+  fix: `trust_env=False` on the client + a proxy-less opener for the probe, with a test that asserts
+  no proxy transport is chosen under a set `HTTP_PROXY`.
+- **1B · Arabic fairness.** `parsing/text.py` `_arabic_ratio` puts ASCII letters in the denominator,
+  so a majority-English bilingual Gulf CV in cp1256 falls below 0.3 and is decoded as cp1252 mojibake
+  — the same class as the ADR-0026 bug this code was written to fix. Root fix: compute the ratio over
+  the discriminating (non-ASCII) characters only; test with real bilingual samples.
+- **1C · Data safety.** `persistence/migrations.py` `executescript` implicitly commits, so v3 DDL is
+  durable while `schema_meta` still says v2; a crash in the gap re-runs the non-idempotent
+  `ADD COLUMN` → permanent brick of a DB holding real scorecards. Root fix: one atomic transaction
+  spanning the DDL and the version bump, no `executescript` force-commit; test the crash-in-the-gap.
+
+### Wave 2 — Enforcement & SSOT *(prevent future rot — founder priority)*
+- **2A · Architecture guard has no teeth.** The import-linter "Domain is pure" contract is a 4-name
+  *blocklist*, so `import httpx` in the domain and `import fastapi` in the application both pass CI
+  (proven by execution). Replace with an *allowlist* core-purity check (stdlib `ast`, only
+  stdlib+`ghirbal` allowed in domain/application), wired into CI + the gate; correct the 3
+  over-claiming doc lines. This is the exact AI-rot defence the founder cares about.
+- **2B · SSOT cluster.** app-data-root defined twice (`setup_model.py` vs `settings.py`); dead
+  `_MUTATING` + `Handler` alias in `app.py`; `_POINTS` vs `NON_CITING_VERDICTS` hand-typed twins;
+  `GHIRBAL_HOST=::1` passes validation then 400s every request; `MANIFEST["llama_version"]` bump is a
+  silent no-op on existing installs. Single-source or delete each.
+
+### Wave 3 — Correctness MEDIUMs, per-subsystem streams *(parallel, one owner per hot file)*
+- **3A · parsing** — `pdf.py` hidden-text detector's `except` catches zero MuPDF classes (never
+  fires); `text.py` residual edge cases.
+- **3B · entailment** — `onnx.py` (11 findings, one pass): quantity guard misses Arabic's 2nd plural
+  of "year" and is defeated by tatweel/harakat the domain already strips; 512-token truncation.
+- **3C · domain/cv** — (13 findings, one pass): injection rules cover the imperative shape but not the
+  authority-assertion shape; NFD-normalisation gaps.
+- **3D · persistence** — beyond migrations: `close()` semantics, schema-version column handling.
+- **3E · http + middleware** — body-limit edge cases, error-status mapping, dead code in `app.py`.
+- **3F · frontend** — `wizard_view.js` (15, one pass): coverage % formatted three ways; verdict chip
+  hand-built instead of `dom.chip()`. `main.js` `doSuggest` fabricates a classifier verdict on any
+  HTTP failure (INV-4-adjacent).
+- **3G · bootstrap** — `settings.py`/`model_server.py` residual MEDIUMs.
+- **3H · build/ci + setup_model** — manifest/version handling, CI gate completeness.
+
+### Wave 4 — Verify-then-fix the unverified + LOW + dead code + doc drift
+- **S29 (docs) + S30 (business logic)**: their verifiers died on the session limit — verify each
+  first, then fix the real ones. README front door, ADR-0012 status, the ADR index stopping at 0016,
+  STATE.md counts.
+- Dead code (`restart` reducer handler, `_MUTATING`, `Handler` alias), remaining LOW across
+  subsystems.
+
+### Wave 5 — Whole-project adversarial re-audit
+A fresh red-team over the **changed surface** (the "red-team the fixes" lesson), a final clean-env
+gate, and a live smoke test of the whole product. Only after this: "the project is sound."
+
+---
+
+## Dismissal register (findings proven NOT to be defects — with evidence)
+
+| Finding | Where | Why it is not a defect (evidence) |
+|---|---|---|
+| Filename logging leaks PII (rated HIGH) | `batch_score.py:126` | Logs only `Path(name).suffix` (the last extension, e.g. `pdf`) with an explicit `# PII-safe` comment; a real leak needs a pathological filename. **LOW**, not HIGH. |
+| *(appended as the waves proceed)* | | |
