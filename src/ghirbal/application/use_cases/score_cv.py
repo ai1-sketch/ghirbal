@@ -70,6 +70,7 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
     requirement becomes UNASSESSABLE downstream — fail closed, never a crash (INV-4).
     """
     out: dict[str, _Judgment] = {}
+    duplicated: set[str] = set()
     try:
         data: Any = json.loads(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -95,8 +96,14 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
         raw_blocks = item.get(KEY_SUPPORT_BLOCK_IDS)
         blocks_src: list[Any] = cast(list[Any], raw_blocks) if isinstance(raw_blocks, list) else []
         block_ids: tuple[BlockId, ...] = tuple(BlockId(b) for b in blocks_src if isinstance(b, str))
+        if req_id in out:
+            duplicated.add(req_id)  # two verdicts for one requirement — ambiguous
         out[req_id] = _Judgment(verdict, block_ids)
-    return out
+    # A requirement answered TWICE is ambiguous: the rubric domain rejects duplicate ids outright
+    # (DuplicateRequirementIds, not "silently double-count"). Drop each so it fails closed to
+    # UNASSESSABLE downstream, never a silently-kept arbitrary last verdict. The per-request grammar
+    # emits each id once, so this only bites a tampered / non-grammar (e.g. Fake) backend (INV-4).
+    return {req_id: judgment for req_id, judgment in out.items() if req_id not in duplicated}
 
 
 def _resolve(

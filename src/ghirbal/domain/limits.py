@@ -10,6 +10,12 @@ from __future__ import annotations
 # CV size budgets (R-SEC-2), imported by the HTTP DTOs, every parser, and Settings.
 MAX_CV_BYTES = 2_000_000  # raw CV byte budget
 MAX_CV_TEXT_CHARS = 200_000  # CV text ceiling — the upload-text cap AND each parser's extracted cap
+# Block-count ceiling (R-SEC-2): the byte/char caps bound total SIZE, not the number of blocks — a
+# 200k-char CV of one-character lines yields ~99k blocks, and each block is a GBNF alternative + an
+# O(requirements x blocks) worst-case term, so the per-CV grammar/allocation can balloon and stall
+# the shared llama-server for a whole batch. A real CV is a few hundred lines; 4000 is ~10x the
+# largest plausible one, so an over-count CV fails closed to a review row like the other caps.
+MAX_CV_BLOCKS = 4_000
 
 # The loopback hosts the browser uses for Host/Origin (INV-1). Settings adds ::1 for bind checks.
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1")

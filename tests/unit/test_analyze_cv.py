@@ -10,7 +10,8 @@ from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest, analyze_cv
 from ghirbal.domain.cv import segment_blocks
-from ghirbal.domain.errors import UnsupportedFormat
+from ghirbal.domain.errors import ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.domain.limits import MAX_CV_BLOCKS
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory
 
@@ -24,6 +25,16 @@ def test_single_newline_lines_become_separate_blocks() -> None:
 
 def test_blank_line_separated_input_is_unchanged() -> None:
     assert len(segment_blocks("Python developer\n\nLed a team")) == 2
+
+
+def test_an_absurd_block_count_fails_closed_not_a_pathological_grammar() -> None:
+    # The byte/char caps bound SIZE, not the block COUNT; a many-tiny-lines CV would blow up the
+    # per-CV grammar + worst-case sizing and could stall the shared llama-server for a whole run
+    # (re-audit). Over the cap is a review row, like the other budgets (INV-4), not a silent hang.
+    ok = "\n".join("x" for _ in range(MAX_CV_BLOCKS))
+    assert len(segment_blocks(ok)) == MAX_CV_BLOCKS  # exactly at the cap is fine
+    with pytest.raises(ResourceLimitExceeded):
+        segment_blocks("\n".join("x" for _ in range(MAX_CV_BLOCKS + 1)))
 
 
 def _rubric() -> Rubric:

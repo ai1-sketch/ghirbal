@@ -50,6 +50,22 @@ def test_repeated_block_id_is_deduped_in_evidence() -> None:
     assert r1.evidence_quotes == ("Python for 6 years",)
 
 
+def test_duplicate_requirement_id_fails_closed_to_unassessable() -> None:
+    # A tampered / non-grammar backend answering the SAME requirement twice is ambiguous — the
+    # rubric domain rejects duplicate ids outright. It must fail closed to UNASSESSABLE -> review,
+    # never a silently-kept arbitrary last verdict that could flip a review into a clean pass.
+    payload = {
+        "requirements": [
+            {"requirement_id": "r1", "verdict": "unsupported", "support_block_ids": []},
+            {"requirement_id": "r1", "verdict": "supported", "support_block_ids": ["B1"]},
+        ]
+    }
+    card = score_cv("cv1", _BLOCKS, _rubric(), _backend(payload))
+    r1 = next(s for s in card.scored if s.requirement_id == "r1")
+    assert r1.verdict is Verdict.UNASSESSABLE  # dropped as ambiguous, not kept as "supported"
+    assert card.needs_review is True  # an unassessable must-have -> review (INV-4)
+
+
 def test_happy_path_full_coverage() -> None:
     backend = _backend(
         {

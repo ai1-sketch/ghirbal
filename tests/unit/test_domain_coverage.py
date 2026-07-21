@@ -5,11 +5,22 @@ from __future__ import annotations
 import pytest
 
 from ghirbal.domain.value_objects import (
+    _POINTS,
     RequirementCategory,
     RequirementResult,
     Verdict,
     compute_coverage,
 )
+
+
+def test_every_assessable_verdict_has_a_points_entry() -> None:
+    # NON_CITING_VERDICTS is DERIVED from the enum so a new verdict can't be unrepresentable, but
+    # _POINTS is hand-maintained: a future assessable verdict absent from it would enter the
+    # denominator and KeyError at compute_coverage. Pin the coverage so that maintenance trap is a
+    # clear test failure here, not a cryptic runtime crash (re-audit).
+    assessable = {v for v in Verdict if v is not Verdict.UNASSESSABLE}
+    missing = assessable - set(_POINTS)
+    assert not missing, f"_POINTS must score every assessable verdict; missing {missing}"
 
 
 def _req(

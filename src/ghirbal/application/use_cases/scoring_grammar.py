@@ -134,11 +134,17 @@ def worst_case_output(rubric: Rubric, blocks: tuple[Block, ...]) -> str:
     ``build_grammar`` uses — never "longest verdict + all blocks" unconditionally, which is a shape
     the coupled grammar may forbid. The two must move in lockstep or the sizing silently drifts from
     what the model can emit (ADR-0022 red-team).
+
+    The anchor list the grammar admits is UP TO M block-ids WITH REPEATS (``block-id`` is an
+    alternation, the repetition doesn't force distinctness), so the true longest is M copies of the
+    LONGEST id — NOT each distinct id once, which under-counts for M>=10 (re-audit). Use the real
+    bound so the "never truncates" guarantee actually holds.
     """
-    all_blocks = "[" + ",".join(_json_token(b.id) for b in blocks) + "]"
     shapes = [(max(_NON_CITING, key=len), "[]")]
     if blocks:
-        shapes.append((max(_CITING, key=len), all_blocks))
+        longest_id = max((_json_token(b.id) for b in blocks), key=len)
+        worst_anchors = "[" + ",".join([longest_id] * len(blocks)) + "]"
+        shapes.append((max(_CITING, key=len), worst_anchors))
     items = [
         max((_item(r.id, verdict, anchors) for verdict, anchors in shapes), key=len)
         for r in rubric.requirements

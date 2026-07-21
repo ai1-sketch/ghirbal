@@ -48,6 +48,16 @@ _DENYLIST = {
     "error",
     "_recent_output",  # the model-server captured-child-output ring (R-PII-1)
     "_output",
+    # Content-bearing STRING names in the grounding path — the CV premise + the rubric hypothesis
+    # are raw text SafeFormatter does NOT strip as a %-arg (it strips exception messages + caps the
+    # line, not arbitrary args). Named so a future `logger.info("x=%s", premise)` fails the gate
+    # loudly instead of leaking (re-audit: the sink's guarantee is level-based, not arg-based). Kept
+    # to raw-content-only names: model text is `notes.text`/`result.text` (caught by "text");
+    # "jd_context"/"notes" are NOT listed — they appear in safe transforms (`bool(jd_context)`,
+    # `notes.stop_reason.value`) the coarse name-match would false-flag.
+    "premise",
+    "hypothesis",
+    "evidence_quotes",  # the applicant's own cited words (a ScoredRequirement attr) — R-PII-1
 }
 # Bare exception names whose str() carries a message the sink does NOT strip as a positional arg.
 _EXC_NAMES = {"exc", "err", "exception", "ex"}

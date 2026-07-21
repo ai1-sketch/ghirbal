@@ -113,3 +113,15 @@ def test_worst_case_output_is_valid_json_and_grows_with_size() -> None:
     big = worst_case_output(_rubric("R1", "R2", "R3"), _blocks(5))
     assert json.loads(small)["requirements"][0]["verdict"] in {v.value for v in Verdict}
     assert len(big) > len(small)
+
+
+def test_worst_case_uses_repeated_longest_anchor_not_distinct_ids() -> None:
+    # The grammar admits UP TO M anchors WITH REPEATS, so the true longest is M copies of the
+    # longest id — NOT each distinct id once (which under-counts for M>=10 -> undersized max_tokens
+    # -> a rare grammar-valid output could truncate). Re-audit fix: a real upper bound now.
+    blocks = _blocks(12)  # B1..B12: 12 copies of a 3-char id exceed the distinct-id concatenation
+    anchors = json.loads(worst_case_output(_rubric("R1"), blocks))["requirements"][0][
+        "support_block_ids"
+    ]
+    assert len(anchors) == 12  # M anchors (the grammar's cap), not fewer distinct ids
+    assert len(set(anchors)) == 1  # all the SAME longest id — the true worst case, not distinct
