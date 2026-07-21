@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from ghirbal.adapters.outbound.persistence.migrations import SCHEMA_VERSION, apply_migrations
@@ -59,7 +60,10 @@ def _check_backup_headroom(db_path: Path) -> None:
 def _backup_database(conn: sqlite3.Connection, db_path: Path) -> None:
     backup_path = db_path.with_name(f"{db_path.name}.pre-v{SCHEMA_VERSION}.bak")
     try:
-        with sqlite3.connect(backup_path) as destination:
+        # use closing(): a bare ``with sqlite3.connect(...)`` COMMITs but never CLOSES, leaking the
+        # backup handle per upgrade (on Windows that can block moving the .bak aside). The online
+        # backup API writes destination pages directly, so no commit is needed.
+        with closing(sqlite3.connect(backup_path)) as destination:
             conn.backup(destination)
     except sqlite3.Error as exc:
         raise MigrationError(

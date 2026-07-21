@@ -28,9 +28,10 @@ Handler = Callable[[Request], Awaitable[Response]]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
 # Set on EVERY response — happy path AND the guards' early 403/413 — so none leaves without them
-# (red-team: the early returns used to skip the header block). `Cache-Control: no-store` keeps a
-# PII-bearing GET (/scorecard, /batch return the applicant's CV text) out of a shared/kiosk machine
-# on-disk browser cache after the app closes (R-SEC-1, R-PII-1).
+# (red-team: the early returns used to skip the header block). An unhandled 500 is rendered ABOVE
+# this middleware by Starlette, so app.py registers an Exception handler that stamps this same set
+# (red-team). `Cache-Control: no-store` keeps a PII-bearing GET (/scorecard, /batch return the
+# applicant's CV text) out of a shared/kiosk machine on-disk browser cache after close (R-SEC-1).
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",

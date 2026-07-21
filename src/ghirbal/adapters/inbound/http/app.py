@@ -22,12 +22,16 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
-from ghirbal.adapters.inbound.http.middleware import install_guards, install_request_logging
+from ghirbal.adapters.inbound.http.middleware import (
+    SECURITY_HEADERS,
+    install_guards,
+    install_request_logging,
+)
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BATCH_CVS,
     MAX_BODY_BYTES,
@@ -328,6 +332,16 @@ async def _safe_validation_error(_request: Request, exc: Exception) -> Response:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
+async def _secure_error(_request: Request, _exc: Exception) -> Response:
+    # An UNHANDLED exception is rendered by Starlette's outermost ServerErrorMiddleware, OUTSIDE the
+    # guard middleware that stamps SECURITY_HEADERS — so without this a 500 would ship header-less
+    # (red-team). A fixed constant body (never the exception text) keeps CV/PII out of the response
+    # (R-PII-1); request_logging already logged the failure with its request id before this runs.
+    return PlainTextResponse(
+        "internal server error", status_code=500, headers=dict(SECURITY_HEADERS)
+    )
+
+
 def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-config knobs
     parser: DocumentParser,
     backend: InferenceBackend,
@@ -344,6 +358,7 @@ def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-con
     # Held server-side so tests can read app.state; clients only get it in the rendered page.
     api.state.csrf_token = csrf_token
     api.add_exception_handler(RequestValidationError, _safe_validation_error)  # no CV echo (D4)
+    api.add_exception_handler(Exception, _secure_error)  # an unhandled 500 still carries headers
     api.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     api.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     install_guards(api, set(hosts), csrf_token)

@@ -24,21 +24,29 @@ def _repo_root() -> Path:
         return Path(".")
 
 
-def _tracked_files() -> list[Path]:
+def _tracked_files() -> list[tuple[Path, Path]]:
+    # (absolute path to open, repo-RELATIVE path for the EXCLUDE_DIRS test). The exclusion MUST use
+    # the relative path: an absolute one carries the checkout's ancestor dirs, so a repo under a
+    # dir named e.g. `build`/`dist`/`.venv` would match on every file and skip them all -- the
+    # fail-OPEN the absolute-path switch reopened (red-team). `git ls-files` returns repo-relative.
     root = _repo_root()
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files"], capture_output=True, text=True, check=True
         ).stdout
-        return [root / p for p in out.splitlines() if p]
+        return [(root / p, Path(p)) for p in out.splitlines() if p]
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return [p for p in root.rglob("*") if p.is_file()]
+        return [
+            (p, p.relative_to(root) if p.is_absolute() else p)
+            for p in root.rglob("*")
+            if p.is_file()
+        ]
 
 
 def main() -> int:
     offenders: list[tuple[Path, int]] = []
-    for path in _tracked_files():
-        if path.suffix not in EXTS or any(part in EXCLUDE_DIRS for part in path.parts):
+    for path, relpath in _tracked_files():
+        if path.suffix not in EXTS or any(part in EXCLUDE_DIRS for part in relpath.parts):
             continue
         try:
             with path.open("r", encoding="utf-8", errors="ignore") as handle:
