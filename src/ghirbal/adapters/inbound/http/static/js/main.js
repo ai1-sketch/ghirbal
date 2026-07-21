@@ -66,7 +66,11 @@ async function doSuggest() {
   try {
     const resp = await postJson("/rubric/suggest", { jd_text: ctx.jdText.trim() });
     if (started !== gen) return void (dom.jdNoteEl.hidden = true); // dropped — clear the "…reading" hint
-    const d = resp.ok ? await resp.json() : { not_a_job_description: false };
+    // fetch does NOT reject on 4xx/5xx (a stale session credential 403s after a server restart), so
+    // an HTTP failure lands HERE, not in the catch below. Show recovery and do NOT advance with an
+    // empty suggestion the human would misread as "the JD produced nothing" (red-team).
+    if (!resp.ok) return note(dom.jdNoteEl, SERVER_ERR, "review");
+    const d = await resp.json();
     if (started !== gen) return void (dom.jdNoteEl.hidden = true); // same-screen JD edit raced here too
     await dispatch({
       type: "suggestResult",
@@ -130,14 +134,18 @@ async function doAssemble() {
 async function doApprove() {
   const started = gen;
   const btn = document.getElementById("criteria-approve");
+  // Approve happens on the REVIEW screen, so its failure note must live there too. dom.criteriaNoteEl
+  // belongs to the (hidden) EDIT view, so a message written there is invisible (red-team). Look the
+  // review note up fresh — renderCriteriaReview rebuilds that subtree on every render.
+  const noteEl = document.getElementById("criteria-review-note");
   if (btn) btn.disabled = true; // guard the await window against a double-approve (red-team finding 4)
   try {
     const ok = await approveRubric(ctx.rubricVersion);
     if (started !== gen) return; // the human went back to edit while it ran — drop the approval
     if (ok) await dispatch({ type: "approveOk" });
-    else note(dom.criteriaNoteEl, "تعذّر الاعتماد.", "review");
+    else if (noteEl) note(noteEl, "تعذّر الاعتماد.", "review");
   } catch {
-    if (started === gen) note(dom.criteriaNoteEl, SERVER_ERR, "review");
+    if (started === gen && noteEl) note(noteEl, SERVER_ERR, "review");
   } finally {
     if (btn) btn.disabled = false;
   }

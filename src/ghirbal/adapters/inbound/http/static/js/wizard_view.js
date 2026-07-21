@@ -102,6 +102,13 @@ export function renderCriteriaReview(ctx) {
   trust.textContent = "لن يُرفض أحد تلقائيًا — القرار النهائي لك.";
   box.appendChild(trust);
   box.appendChild(_reviewActions());
+  // A VISIBLE slot on the review screen for an approve failure — the controller writes here, not to
+  // the hidden edit-view note (red-team). Looked up by id since this subtree is rebuilt each render.
+  const failNote = document.createElement("p");
+  failNote.id = "criteria-review-note";
+  failNote.hidden = true;
+  failNote.setAttribute("aria-live", "polite");
+  box.appendChild(failNote);
 }
 
 export function renderRun(ctx, gate) {
