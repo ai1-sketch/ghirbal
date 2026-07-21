@@ -112,7 +112,15 @@ class OnnxEntailmentChecker:
         )
         self._input_names = {i.name for i in self._session.get_inputs()}
         self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self._tokenizer.enable_truncation(max_length=_MAX_TOKENS)
+        # only_first, NOT the default longest_first: truncate ONLY the premise (the untrusted CV
+        # evidence), never the hypothesis (the human's rubric claim). longest_first would silently
+        # clip a long claim to a partial one the premise trivially entails — a false "grounded". The
+        # fail-safe is STRUCTURAL, not a monotonicity claim about NLI: grounding only ever ADDS a
+        # review (it fires on NOT_ENTAILED; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
+        # can remove a review that would otherwise fire. A pathological >512-token hypothesis can't
+        # be truncated here, so encode() (below, inside the try) raises -> UNKNOWN, never a
+        # partial-claim verdict.
+        self._tokenizer.enable_truncation(max_length=_MAX_TOKENS, strategy="only_first")
 
     def check(self, request: EntailmentRequest) -> EntailmentResult:
         if _is_duration(request.hypothesis):
