@@ -57,3 +57,51 @@ def test_bool_percent_fails_closed() -> None:
     )
     with pytest.raises(CorruptScorecard):
         scorecard_from_dict(data)
+
+
+def test_a_non_citing_verdict_carrying_a_quote_fails_closed() -> None:
+    # The exact fabricated-evidence tamper: flip the verdict to one that claims NOTHING while its
+    # invented quote stays attached. "No evidence" + a quote is a contradiction, not a judgment —
+    # the domain invariant rejects it at read time, never serves it as authoritative (INV-3/9).
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["verdict"] = (
+        "unsupported"  # keeps block ids + the quote from the SUPPORTED row
+    )
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_a_citing_verdict_without_any_anchor_fails_closed() -> None:
+    # A claim with nothing behind it is unrepresentable: strip the anchors but keep "supported".
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["evidence_block_ids"] = []
+    data["scored"][0]["evidence_quotes"] = []
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_mismatched_evidence_and_quote_counts_fail_closed() -> None:
+    # Each anchor resolves to exactly one re-fetched quote (INV-3); a row where they diverge is
+    # tampered — two ids but one quote can no longer say WHICH block the quote came from.
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["evidence_block_ids"] = ["B1", "B2"]  # one quote, two ids
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_negative_coverage_counts_fail_closed() -> None:
+    data = scorecard_to_dict(_card())
+    data["coverage"][
+        "assessed"
+    ] = -1  # an impossible count -> review, never a served number (INV-4)
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+@pytest.mark.parametrize("percent", [150.0, -5.0])
+def test_out_of_range_percent_fails_closed(percent: float) -> None:
+    # A coverage % outside 0..100 is impossible in code; a stored one is tampered (INV-2/9).
+    data = scorecard_to_dict(_card())
+    data["coverage"]["percent"] = percent
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)

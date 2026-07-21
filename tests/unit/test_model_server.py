@@ -162,6 +162,28 @@ def test_start_refuses_a_foreign_server_already_on_the_port(tmp_path: Path) -> N
         srv.shutdown()
 
 
+def test_start_refuses_a_foreign_server_still_loading_on_the_port(tmp_path: Path) -> None:
+    # A foreign/stale server still LOADING answers /health with 503, not 200. The old 200-only
+    # precheck let it through; we then spawned our child, it failed to bind, and only THEN errored.
+    # ANY HTTP response means the port is taken, so refuse up front (INV-6, R-RUN-2).
+    class _Loading(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- base sig
+            return  # silence the test server
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Loading)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        sup = _supervisor(tmp_path, srv.server_address[1])
+        with pytest.raises(RuntimeError, match="already answers"):
+            sup.start()
+    finally:
+        srv.shutdown()
+
+
 def test_start_refuses_a_sha256_mismatch(tmp_path: Path) -> None:
     # Tamper / wrong-file guard (INV-6): a configured SHA that mismatches the bytes is a hard stop,
     # before llama-server is ever launched.

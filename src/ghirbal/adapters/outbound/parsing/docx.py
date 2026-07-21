@@ -1,8 +1,18 @@
 """DOCX parser adapter (python-docx) — a sibling of the text/PDF parsers (ADR-0006).
 
-Extracts paragraph and table-cell text. Text boxes, headers, and footers are not
-yet extracted (a documented gap to revisit). Input is hostile (INV-9): a byte
-budget, and any package error becomes a clean ExtractionError.
+Extracts every VISIBLE run a human would read: body paragraphs, table cells, and each section's
+headers and footers. Input is hostile (INV-9): a byte budget, a decompression bound, and any
+package error becomes a clean ExtractionError.
+
+Like the PDF sibling it ALSO detects text a human CANNOT see and FLAGS the CV for human review
+(INV-4/5: a flag, never a reject; the hidden text is kept so the reviewer can see it). The measured
+real-world attack on CV screeners is hidden CONTENT (fake skills/experience), not hidden prompts, so
+text-level sanitization is blind to it — the characters are ordinary, only their PAINTING hides
+them. Two unambiguous DOCX vectors are caught: Word's "hidden" font effect (``<w:vanish>``) and
+sub-4pt keyword-stuffing runs (mirrors the PDF ``_MIN_VISIBLE_PT``). CEILING (documented, not
+silently covered): white-on-white / same-as-background text COLOUR is not modelled here —
+python-docx exposes no composited render to sample the way PyMuPDF does for PDF (ADR-0026); nor is
+drawing-canvas text-box content extracted. Both are known gaps, honestly stated, not pretended away.
 """
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # ^ python-docx ships no type stubs; its use is confined to this adapter (R-ARCH-1).
@@ -11,6 +21,8 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections.abc import Iterator
+from typing import Any
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
@@ -24,6 +36,44 @@ from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 _MAX_UNCOMPRESSED = 50_000_000
 _MAX_ENTRIES = 2_000
 _MAX_RATIO = 200
+# Sub-4pt text is unreadable at any sane zoom — the classic 0pt/1pt keyword stuffing. Real CV body
+# text is 8-12pt and fine print stays >=5pt, so 4 leaves a wide margin (mirrors the PDF sibling).
+_MIN_VISIBLE_PT = 4.0
+
+
+def _run_hidden(run: Any) -> bool:
+    """Is this run painted so a human cannot read it? An empty run hides nothing.
+
+    Two unambiguous, zero-heuristic vectors: Word's explicit "Hidden" font effect (``<w:vanish>``,
+    which literally means "do not display"), and an explicitly-set sub-4pt size. ``font.hidden`` /
+    ``font.size`` are ``None`` when unset (inherit a normal style) — only a positive setting hides.
+    """
+    if not run.text.strip():
+        return False
+    if run.font.hidden is True:  # <w:vanish> — the literal "Hidden" font effect
+        return True
+    size = run.font.size  # None => inherits a normal style size; only an explicit tiny size hides
+    return size is not None and size.pt < _MIN_VISIBLE_PT
+
+
+def _container_paragraphs(container: Any) -> Iterator[Any]:
+    """Every paragraph in a container (the document body, a header, or a footer): its own
+    paragraphs plus one level of table-cell paragraphs — the shapes real CVs actually use."""
+    yield from container.paragraphs
+    for table in container.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                yield from cell.paragraphs
+
+
+def _all_paragraphs(document: Any) -> Iterator[Any]:
+    """Body + table cells + each section's header and footer. A header/footer LINKED to the previous
+    section inherits its content, so extracting it again would duplicate the text — skip those."""
+    yield from _container_paragraphs(document)
+    for section in document.sections:
+        for part in (section.header, section.footer):
+            if not part.is_linked_to_previous:
+                yield from _container_paragraphs(part)
 
 
 class DocxDocumentParser:
@@ -50,13 +100,14 @@ class DocxDocumentParser:
         if not filename.lower().endswith(".docx"):
             raise UnsupportedFormat(filename)
         try:
-            text = self._extract_text(data)
+            text, hidden = self._extract_text(data)
         except (PackageNotFoundError, zipfile.BadZipFile, KeyError, ValueError) as exc:
             raise ExtractionError(f"{filename}: could not read DOCX") from exc
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return ParseResult(blocks, input_injection_suspected(text))
+        # hidden paint OR a structural/fluent injection marker -> flag for review, mirroring PDF.
+        return ParseResult(blocks, hidden or input_injection_suspected(text))
 
     def _guard_zip(self, data: bytes) -> None:
         # Bound decompression BEFORE python-docx inflates it. ZipInfo.file_size is attacker-
@@ -79,17 +130,18 @@ class DocxDocumentParser:
                         if inflated > self._max_uncompressed:
                             raise ResourceLimitExceeded("docx: decompressed size over budget")
 
-    def _extract_text(self, data: bytes) -> str:
+    def _extract_text(self, data: bytes) -> tuple[str, bool]:
         self._guard_zip(data)  # bound decompression before python-docx opens the zip (INV-7)
         document = Document(io.BytesIO(data))
         parts: list[str] = []
+        hidden = False
         total = 0
-        texts = [p.text for p in document.paragraphs]
-        texts += [c.text for t in document.tables for r in t.rows for c in r.cells]
-        for text in texts:
+        for para in _all_paragraphs(document):
+            text = para.text
             if text.strip():
                 parts.append(text)
+            hidden = hidden or any(_run_hidden(run) for run in para.runs)
             total += len(text)
             if total > self._max_text_chars:
                 raise ResourceLimitExceeded("docx text over the char budget")
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), hidden

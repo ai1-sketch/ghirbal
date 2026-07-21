@@ -20,6 +20,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,14 +169,29 @@ class LlamaServerSupervisor:
         return self._model_sha256
 
     def _port_already_serving(self) -> bool:
-        with (
-            contextlib.suppress(OSError),
-            _LOOPBACK_OPENER.open(  # noqa: S310 — loopback only, proxy-less (INV-1)
+        """True if ANYTHING already answers on our port — not only a fully-ready (200) server.
+
+        A foreign/stale server still LOADING answers /health with 503, not 200; the old 200-only
+        check let it pass, we spawned our child, it failed to bind, and only then did start() error.
+        Any HTTP response — success OR error status — means the port is taken, so refuse up front: a
+        foreign responder must never be adopted and stamped as our VERIFIED model (INV-6, R-RUN-2).
+
+        CEILING (documented, not silently covered): this closes the "foreign server already present"
+        cases. It does NOT close a sub-millisecond TOCTOU where a foreign process binds the port in
+        the gap AFTER this check and BEFORE our child binds it. Modern llama-server binds early and
+        exits on an in-use port — so our child would fail and _await_health reports the early exit —
+        but PROVING the /health responder is our child needs OS port-ownership or a live-verified
+        model-identity probe: a measurement, not a guess (ADR-0021, measure-before-you-trust).
+        """
+        try:
+            with _LOOPBACK_OPENER.open(  # noqa: S310 — loopback only, proxy-less (INV-1)
                 self.base_url + "/health", timeout=2
-            ) as resp,
-        ):
-            return resp.status == _HTTP_OK
-        return False
+            ):
+                return True  # a server responded with a success status
+        except urllib.error.HTTPError:
+            return True  # an error status (e.g. 503 "loading model") — a server still responded
+        except (urllib.error.URLError, OSError):
+            return False  # connection refused / nothing listening -> the port is free
 
     def _server_exe(self, backend: str) -> Path:
         return self._llama_dir / backend / "llama-server.exe"

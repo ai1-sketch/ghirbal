@@ -90,6 +90,9 @@ _POINTS: dict[Verdict, float] = {
     Verdict.CONTRADICTED: 0.0,
 }
 
+# Coverage is a percentage: the scale factor AND the upper bound, single-sourced (INV-2).
+_MAX_PERCENT = 100.0
+
 
 @dataclass(frozen=True)
 class RequirementResult:
@@ -113,6 +116,18 @@ class Coverage:
     assessed: int
     unassessable: int
     must_have_gap: bool
+
+    def __post_init__(self) -> None:
+        # Make an IMPOSSIBLE coverage unrepresentable (R-CODE-2): a tampered/stored row with
+        # negative counts or a percent outside 0..100 must fail closed to CorruptScorecard at the
+        # read boundary (INV-4/9), never be served as an authoritative number. compute_coverage
+        # already only produces valid values; here it becomes a type-level guarantee.
+        if self.assessed < 0 or self.unassessable < 0:
+            raise ValueError(f"coverage counts must be >= 0: {self.assessed}, {self.unassessable}")
+        if self.percent is not None and (
+            not math.isfinite(self.percent) or not 0.0 <= self.percent <= _MAX_PERCENT
+        ):
+            raise ValueError(f"coverage percent must be None or in 0..100, got {self.percent}")
 
 
 def compute_coverage(results: list[RequirementResult]) -> Coverage:
@@ -138,5 +153,5 @@ def compute_coverage(results: list[RequirementResult]) -> Coverage:
         return Coverage(None, len(assessable), unassessable, must_have_gap)
 
     earned = sum(_POINTS[r.verdict] * r.weight for r in assessable)
-    percent = round(100.0 * earned / total, 1)
+    percent = round(_MAX_PERCENT * earned / total, 1)
     return Coverage(percent, len(assessable), unassessable, must_have_gap)

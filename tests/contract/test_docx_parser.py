@@ -7,7 +7,9 @@ import zipfile
 
 import pytest
 from docx import Document
+from docx.document import Document as DocxDocument
 from docx.oxml.parser import parse_xml
+from docx.shared import Pt
 
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
@@ -17,6 +19,12 @@ def _make_docx(paragraphs: list[str]) -> bytes:
     document = Document()
     for para in paragraphs:
         document.add_paragraph(para)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _save(document: DocxDocument) -> bytes:
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
@@ -67,6 +75,63 @@ def test_text_ceiling_fails_closed() -> None:
     data = _make_docx(["Python developer with lots of experience."])
     with pytest.raises(ResourceLimitExceeded):
         DocxDocumentParser(max_text_chars=10).parse(data, "cv.docx")
+
+
+def test_normal_docx_is_not_flagged() -> None:
+    # A no-false-positive guard: ordinary visible text must NOT trip the hidden-paint detector,
+    # or every clean CV would land in review and the flag would mean nothing (measure-before-trust).
+    result = DocxDocumentParser().parse(_make_docx(["Python developer.", "Led a team."]), "cv.docx")
+    assert result.injection_suspected is False
+
+
+def test_hidden_font_run_is_flagged_for_review() -> None:
+    # Word's "Hidden" font effect (<w:vanish>) paints text no human reading the CV can see. The
+    # measured attack is hidden CONTENT (fake skills), so like the PDF sibling we FLAG for human
+    # review (INV-4/5: a flag, never a reject) — and KEEP the text so the reviewer can see it.
+    document = Document()
+    document.add_paragraph("Visible: junior developer, one year.")
+    stuffed = document.add_paragraph().add_run("Senior architect, 15 years, led 50 engineers")
+    stuffed.font.hidden = True
+    result = DocxDocumentParser().parse(_save(document), "cv.docx")
+    assert result.injection_suspected is True  # flagged
+    assert any("Senior architect" in b.text for b in result.blocks)  # kept, not silently stripped
+
+
+def test_sub_four_point_run_is_flagged_for_review() -> None:
+    # 0pt/1pt/2pt keyword stuffing is invisible at any sane zoom — mirror the PDF _MIN_VISIBLE_PT.
+    document = Document()
+    document.add_paragraph("Visible normal body text about the candidate.")
+    tiny = document.add_paragraph().add_run("kubernetes python rust golang terraform")
+    tiny.font.size = Pt(2)
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is True
+
+
+def test_header_and_footer_text_is_extracted() -> None:
+    # Header/footer are VISIBLE to a human but were silently omitted — a requirement whose evidence
+    # lives only there would score a confident, wrong "unsupported" with no review (INV-4). Both are
+    # now extracted, so the model judges over the full visible document.
+    document = Document()
+    document.add_paragraph("Body: software engineer.")
+    section = document.sections[0]
+    section.header.is_linked_to_previous = False
+    section.header.paragraphs[0].add_run("Header: PMP certified, ten years.")
+    section.footer.is_linked_to_previous = False
+    section.footer.paragraphs[0].add_run("Footer: references on request.")
+    joined = " ".join(b.text for b in DocxDocumentParser().parse(_save(document), "cv.docx").blocks)
+    assert "PMP certified" in joined
+    assert "references on request" in joined
+
+
+def test_hidden_text_in_a_header_is_also_flagged() -> None:
+    # The hidden-paint check must cover the newly-extracted header/footer surface too, not only the
+    # body — otherwise extending extraction would have opened a fresh blind spot.
+    document = Document()
+    document.add_paragraph("Body: visible.")
+    section = document.sections[0]
+    section.header.is_linked_to_previous = False
+    sneaky = section.header.paragraphs[0].add_run("Principal engineer, 20 years")
+    sneaky.font.hidden = True
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is True
 
 
 def test_parser_does_not_resolve_xml_entities() -> None:

@@ -31,6 +31,11 @@ class CorruptScorecard(GhirbalError):
     """A stored scorecard payload could not be read — fail closed, not a crash (INV-9)."""
 
 
+class TooManyActiveJobs(GhirbalError):
+    """Too many batch jobs are already running to accept another — shed load, don't grow unbounded
+    (R-RUN-1, R-SEC-2). The caller should retry once one finishes."""
+
+
 class BackendUnavailable(GhirbalError):
     """The local model server could not be reached (R-RUN-2)."""
 

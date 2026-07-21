@@ -59,3 +59,27 @@ def test_corrupt_payload_fails_closed(tmp_path: Path) -> None:
     repo._conn.commit()
     with pytest.raises(CorruptScorecard):
         repo.get(scorecard_id)  # a corrupt row is a typed error, never a raw 500 (INV-9)
+
+
+def test_non_json_payload_fails_closed(tmp_path: Path) -> None:
+    # A payload that is not even valid JSON must surface as CorruptScorecard, not a raw
+    # JSONDecodeError the app's handler misses -> an uncontrolled 500 (R-CODE-3, INV-9).
+    repo = SqliteScorecardRepository(tmp_path / "badjson.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute(
+        "UPDATE scorecards SET payload_json = '{broken' WHERE id = ?", (scorecard_id,)
+    )
+    repo._conn.commit()
+    with pytest.raises(CorruptScorecard):
+        repo.get(scorecard_id)
+
+
+def test_unsupported_schema_version_fails_closed(tmp_path: Path) -> None:
+    # The schema_version column gates payload semantics; a future/tampered version must fail closed
+    # rather than be read under the current rules (R-DATA-2, R-ARCH-9, INV-9).
+    repo = SqliteScorecardRepository(tmp_path / "version.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute("UPDATE scorecards SET schema_version = 999 WHERE id = ?", (scorecard_id,))
+    repo._conn.commit()
+    with pytest.raises(CorruptScorecard):
+        repo.get(scorecard_id)

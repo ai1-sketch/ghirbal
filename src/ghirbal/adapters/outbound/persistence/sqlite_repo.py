@@ -15,14 +15,14 @@ import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
 
 from ghirbal.adapters.outbound.persistence.connection import open_connection
 from ghirbal.adapters.outbound.persistence.serde import (
     SERDE_SCHEMA_VERSION,
-    scorecard_from_dict,
+    scorecard_from_json,
     scorecard_to_dict,
 )
+from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.scorecard import Scorecard
 
 _INSERT = (
@@ -60,11 +60,17 @@ class SqliteScorecardRepository:
     def get(self, scorecard_id: str) -> Scorecard | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
+                "SELECT schema_version, payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
             ).fetchone()
         if row is None:
             return None
-        return scorecard_from_dict(cast(dict[str, Any], json.loads(row[0])))
+        schema_version, payload_json = row[0], row[1]
+        # The version column exists to GATE payload semantics; the old code selected only the
+        # payload and read it under v1 rules regardless. A future/tampered version must fail closed
+        # to a typed corruption, not be silently misinterpreted (R-DATA-2, R-ARCH-9, INV-9).
+        if schema_version != int(SERDE_SCHEMA_VERSION):
+            raise CorruptScorecard(f"unsupported scorecard schema_version {schema_version!r}")
+        return scorecard_from_json(payload_json)
 
     def close(self) -> None:
         with self._lock:

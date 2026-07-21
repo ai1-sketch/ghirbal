@@ -13,8 +13,9 @@ therefore needs its own validator; see ``_entailment_both_or_neither``.
 
 from __future__ import annotations
 
+import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
 from pydantic import field_validator, model_validator
@@ -29,6 +30,7 @@ from ghirbal.domain.value_objects import ZERO_SHA256
 # 127.0.0.1 + localhost cover loopback fully, so ::1 is simply not a supported host (rejected).
 _BROWSER_HOSTS = list(LOOPBACK_HOSTS)
 _LOOPBACK = frozenset(LOOPBACK_HOSTS)
+_MAX_PORT = 65535
 
 
 def _default_data_dir() -> Path:
@@ -82,6 +84,61 @@ class Settings(BaseSettings):
     def _loopback_only(cls, value: str) -> str:
         if value not in _LOOPBACK:
             raise ValueError(f"host must be loopback (INV-1); got {value!r}")
+        return value
+
+    @field_validator("port")
+    @classmethod
+    def _valid_port(cls, value: int) -> int:
+        if not 1 <= value <= _MAX_PORT:
+            raise ValueError(f"port must be 1..{_MAX_PORT} (R-CFG-1, R-SEC-2); got {value!r}")
+        return value
+
+    @field_validator("data_dir")
+    @classmethod
+    def _local_absolute_data_dir(cls, value: Path) -> Path:
+        path_text = str(value)
+        if PureWindowsPath(path_text).drive.startswith("\\\\") or path_text.startswith(
+            ("\\\\", "//")
+        ):
+            raise ValueError(
+                f"data_dir must be a local absolute path (INV-1, R-DATA-3); got {value!r}"
+            )
+        if not value.is_absolute():
+            raise ValueError(f"data_dir must be absolute (R-CFG-1); got {value!r}")
+        # Accepted detection ceiling (INV-1): mapped drives need WinAPI, so they are not checked.
+        return value
+
+    @field_validator("max_cv_bytes")
+    @classmethod
+    def _positive_max_cv_bytes(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError(f"max_cv_bytes must be positive (R-CFG-1, R-SEC-2); got {value!r}")
+        return value
+
+    @field_validator("parse_timeout_seconds")
+    @classmethod
+    def _positive_finite_parse_timeout(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(
+                "parse_timeout_seconds must be finite and positive "
+                f"(R-CFG-1, R-SEC-2); got {value!r}"
+            )
+        return value
+
+    @field_validator("model_port")
+    @classmethod
+    def _valid_model_port(cls, value: int) -> int:
+        if not 1 <= value <= _MAX_PORT:
+            raise ValueError(f"model_port must be 1..{_MAX_PORT} (R-CFG-1, R-SEC-2); got {value!r}")
+        return value
+
+    @field_validator("model_context_size")
+    @classmethod
+    def _positive_model_context_size(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError(
+                f"model_context_size must be positive (R-CFG-1, R-SEC-2); got {value!r}"
+            )
         return value
 
     @field_validator("log_level")

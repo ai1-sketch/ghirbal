@@ -10,6 +10,7 @@ from ghirbal.domain.value_objects import (
     GroundingRegime,
     ProvenanceTrust,
     Verdict,
+    requires_evidence,
 )
 
 
@@ -39,6 +40,19 @@ class ScoredRequirement:
     verdict: Verdict
     evidence_block_ids: tuple[BlockId, ...]  # validated anchors only (INV-3)
     evidence_quotes: tuple[str, ...]  # the anchored block TEXTS — the applicant's claim (INV-3)
+
+    def __post_init__(self) -> None:
+        # The verdict<->evidence coupling, made unrepresentable (R-CODE-2): a "no evidence" verdict
+        # carrying a fabricated quote, a claim with nothing behind it, or quotes that don't match
+        # their anchors are all impossible states. score_cv._resolve already guarantees this for a
+        # freshly-scored card; here it becomes a type-level fact, so a tampered stored row fails
+        # closed to CorruptScorecard at the read boundary instead of being served (INV-3/4/9).
+        if len(self.evidence_quotes) != len(self.evidence_block_ids):
+            raise ValueError("each evidence block id must resolve to exactly one quote (INV-3)")
+        if requires_evidence(self.verdict) and not self.evidence_block_ids:
+            raise ValueError(f"{self.verdict.value} must cite at least one evidence block (INV-3)")
+        if not requires_evidence(self.verdict) and self.evidence_block_ids:
+            raise ValueError(f"{self.verdict.value} claims nothing, so carries no evidence (INV-3)")
 
 
 @dataclass(frozen=True)

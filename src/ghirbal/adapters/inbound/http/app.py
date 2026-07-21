@@ -68,6 +68,7 @@ from ghirbal.domain.errors import (
     ResourceLimitExceeded,
     RubricNotApproved,
     RubricNotFound,
+    TooManyActiveJobs,
 )
 from ghirbal.domain.limits import LOOPBACK_HOSTS
 from ghirbal.domain.rubric import Rubric
@@ -260,7 +261,12 @@ def _register_batch_routes(api: FastAPI, deps: _Deps) -> None:
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
         cvs = tuple(_batch_cv(c) for c in body.cvs)
-        return BatchStartOut(job_id=deps.batch_runner.start(cvs, rubric), total=len(cvs))
+        try:
+            job_id = deps.batch_runner.start(cvs, rubric)
+        except TooManyActiveJobs as exc:
+            # Shed load rather than grow unbounded (R-RUN-1); the client retries once one finishes.
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        return BatchStartOut(job_id=job_id, total=len(cvs))
 
     @api.get("/batch/{job_id}")
     def get_batch(job_id: str) -> BatchStatusOut:

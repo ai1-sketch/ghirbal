@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -57,3 +60,61 @@ def test_default_data_dir_is_absolute_never_cwd(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     assert _default_data_dir().is_absolute()
+
+
+def test_default_settings_still_constructs_with_a_local_absolute_data_dir() -> None:
+    # R-CFG-1: validating defaults must preserve the supported per-user app-data configuration.
+    assert Settings().data_dir.is_absolute()
+
+
+def test_app_port_outside_the_transport_range_is_rejected() -> None:
+    # R-CFG-1/R-SEC-2: an invalid bind port must fail at startup, not at server construction.
+    for port in (0, 70000):
+        with pytest.raises(ValidationError, match="R-CFG-1"):
+            Settings(port=port)
+
+
+def test_model_port_outside_the_transport_range_is_rejected() -> None:
+    # R-CFG-1/R-SEC-2: an invalid model port must fail before the supervisor starts its process.
+    for port in (-1, 65536):
+        with pytest.raises(ValidationError, match="R-CFG-1"):
+            Settings(model_port=port)
+
+
+def test_non_positive_cv_byte_limit_is_rejected() -> None:
+    # R-SEC-2: a broken upload budget must not turn every CV into a late review-row failure.
+    for limit in (-5, 0):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(max_cv_bytes=limit)
+
+
+def test_parse_timeout_must_be_finite_and_positive() -> None:
+    # R-SEC-2: zero/negative timeouts break parsing, while NaN/inf remove a real hard wall.
+    for timeout in (0.0, -1.0, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(parse_timeout_seconds=timeout)
+
+
+def test_non_positive_model_context_size_is_rejected() -> None:
+    # R-SEC-2: an unusable context budget must fail before model process construction.
+    for context_size in (-1, 0):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(model_context_size=context_size)
+
+
+def test_relative_data_dir_is_rejected() -> None:
+    # R-CFG-1: user data must never follow the process into an arbitrary working directory.
+    with pytest.raises(ValidationError, match="R-CFG-1"):
+        Settings(data_dir=Path("relative/Ghirbal"))
+
+
+def test_unc_data_dir_is_rejected() -> None:
+    # INV-1/R-DATA-3: SMB would move CV PII off-box and WAL is unsupported there.
+    for data_dir in (Path(r"\\server\share\G"), Path("//server/share/G")):
+        with pytest.raises(ValidationError, match="local absolute path"):
+            Settings(data_dir=data_dir)
+
+
+def test_local_absolute_data_dir_is_accepted(tmp_path: Path) -> None:
+    # INV-1/R-DATA-3: an ordinary local absolute directory remains the supported storage target.
+    assert Settings(data_dir=tmp_path).data_dir == tmp_path

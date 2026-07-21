@@ -6,6 +6,7 @@ raises a typed ``CorruptScorecard`` rather than crashing the request.
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, cast
 
@@ -52,6 +53,23 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
             for s in card.scored
         ],
     }
+
+
+def scorecard_from_json(raw: str) -> Scorecard:
+    """Decode a stored payload STRING into a Scorecard, inside the typed corruption boundary.
+
+    ``json.loads`` must not run before this typed guard, or a non-JSON row raises a raw
+    ``JSONDecodeError`` the repository's ``CorruptScorecard`` handler misses and the request 500s
+    uncontrolled (R-CODE-3, INV-9). Owning the decode here keeps every malformed-payload path — bad
+    JSON, wrong top-level type, bad shape — a single typed error.
+    """
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise CorruptScorecard("scorecard payload is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise CorruptScorecard("scorecard payload is not a JSON object")
+    return scorecard_from_dict(cast(dict[str, Any], data))
 
 
 def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
