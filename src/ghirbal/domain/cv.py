@@ -11,6 +11,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from ghirbal.domain.errors import ResourceLimitExceeded
+from ghirbal.domain.limits import MAX_CV_BLOCKS
 from ghirbal.domain.value_objects import BlockId
 
 # Split on ANY run of line breaks, not only blank lines. Real CVs — especially PDFs (the extractor
@@ -244,4 +246,8 @@ def segment_blocks(text: str) -> tuple[Block, ...]:
     """
     clean = strip_invisible(text)
     parts = [p.strip() for p in _BLOCK_BREAK.split(clean) if p.strip()]
+    # Bound the block COUNT, not just the total size (see MAX_CV_BLOCKS for the why). Over the cap
+    # fails closed like the byte/char caps: a review row in a batch, a 413 on /analyze (INV-4).
+    if len(parts) > MAX_CV_BLOCKS:
+        raise ResourceLimitExceeded(f"{len(parts)} blocks exceeds the {MAX_CV_BLOCKS}-block budget")
     return tuple(Block(BlockId(f"B{i}"), part) for i, part in enumerate(parts, start=1))

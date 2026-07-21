@@ -10,9 +10,12 @@ matter of call-site discipline:
   frames are static source positions, never runtime data), escapes control characters (kills log
   injection), and hard-caps the line length (a whole-CV dump is structurally impossible).
 
-So even ``exc_info=True`` and ``logger.exception(...)`` are safe anywhere — the two real leak
-vectors (exception text, third-party bodies) are closed at the sink. Local handlers only (INV-1);
-the log is bounded by rotation (R-SEC-2 / R-DATA-3).
+So even ``exc_info=True`` and ``logger.exception(...)`` are safe anywhere — those two leak vectors
+(exception text, third-party bodies) are closed at the SINK. The THIRD vector — content passed as a
+legitimate ``%``-arg (``logger.info("x=%s", premise)``) — the sink does NOT strip (it escapes
+control chars + caps the line, not the value); that one is prevented by the ``check_no_cv_in_logs``
+taint gate (a name-denylist over log args) enforced in CI, not by the formatter. Local handlers
+only (INV-1); the log is bounded by rotation (R-SEC-2 / R-DATA-3).
 """
 
 from __future__ import annotations

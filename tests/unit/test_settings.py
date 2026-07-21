@@ -37,6 +37,20 @@ def test_ipv6_loopback_is_rejected_not_accepted_then_bricked() -> None:
         Settings(host="::1")
 
 
+def test_inference_url_accepts_loopback_and_rejects_non_loopback() -> None:
+    assert Settings(inference_url="http://127.0.0.1:8080").inference_url == "http://127.0.0.1:8080"
+    with pytest.raises(ValidationError, match="loopback"):
+        Settings(inference_url="http://192.168.1.5:8080")
+
+
+def test_inference_url_with_a_malformed_port_is_a_clean_error_not_a_boot_crash() -> None:
+    # The validator checked only the hostname, so a non-numeric port ("127.0.0.1:abc") passed it,
+    # then crashed httpx.Client construction at boot with an UNTYPED httpx.InvalidURL (re-audit).
+    # It must surface as a clean settings ValidationError instead.
+    with pytest.raises(ValidationError, match="malformed"):
+        Settings(inference_url="http://127.0.0.1:abc")
+
+
 def test_default_data_dir_is_absolute_never_cwd(monkeypatch: pytest.MonkeyPatch) -> None:
     # R-CFG-1: the scorecard DB must live under a stable per-user dir, never the CWD. With no
     # platform data-dir env (macOS / a stock shell) the old fallback was a relative "./Ghirbal".

@@ -26,9 +26,14 @@ _Handler = Callable[[httpx.Request], httpx.Response]
 def _backend(
     handler: _Handler, *, trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
 ) -> LlamaCppBackend:
-    client = httpx.Client(base_url="http://127.0.0.1:9999", transport=httpx.MockTransport(handler))
+    # Inject only a MockTransport — the backend always builds its own trust_env=False client, so
+    # INV-1 is structural and a test can't accidentally supply a proxy-reading client.
     return LlamaCppBackend(
-        "http://127.0.0.1:9999", "gemma-test", "a" * 64, trust=trust, client=client
+        "http://127.0.0.1:9999",
+        "gemma-test",
+        "a" * 64,
+        trust=trust,
+        transport=httpx.MockTransport(handler),
     )
 
 
@@ -171,6 +176,17 @@ def test_default_client_ignores_an_ambient_proxy_so_the_prompt_stays_on_box(
     monkeypatch.setenv("HTTPS_PROXY", "http://192.0.2.1:9999")
     backend = LlamaCppBackend("http://127.0.0.1:9", "gemma-test", "a" * 64)
     assert backend.health() is False
+
+
+def test_the_client_is_always_ours_and_trust_env_false_even_with_an_injected_transport() -> None:
+    # INV-1 is now STRUCTURAL: the backend builds its own client, so an injected transport (tests)
+    # can never smuggle in a trust_env=True (proxy-reading) client. A caller CANNOT pass a whole
+    # Client — the parameter is gone — so the offline promise no longer rests on a comment.
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": "{}"})
+
+    backend = _backend(handler)
+    assert backend._client.trust_env is False  # noqa: SLF001
 
 
 def test_default_client_never_proxies_the_cv_prompt_on_infer(

@@ -109,7 +109,17 @@ class Settings(BaseSettings):
     @field_validator("inference_url")
     @classmethod
     def _inference_loopback(cls, value: str) -> str:
-        if value and urlparse(value).hostname not in _LOOPBACK:
+        if not value:
+            return value
+        parsed = urlparse(value)
+        try:
+            _ = parsed.port  # a non-numeric port ("127.0.0.1:abc") raises HERE, not at urlparse
+        except ValueError as exc:
+            # Without this the validator (whose whole job is to vet the URL) passed a malformed URL
+            # through to httpx.Client construction, which raised an UNTYPED httpx.InvalidURL and
+            # crashed the boot instead of a clean settings error (re-audit).
+            raise ValueError(f"inference_url is malformed (INV-1); got {value!r}") from exc
+        if parsed.hostname not in _LOOPBACK:
             raise ValueError(f"inference_url must be loopback (INV-1); got {value!r}")
         return value
 

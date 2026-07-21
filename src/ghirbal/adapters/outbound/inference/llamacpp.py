@@ -38,14 +38,14 @@ logger = logging.getLogger(__name__)
 
 
 class LlamaCppBackend:
-    def __init__(  # noqa: PLR0913 — provenance identity (url/id/sha/trust) + injectable client/timeout
+    def __init__(  # noqa: PLR0913 — provenance identity (url/id/sha/trust) + injectable transport/timeout
         self,
         base_url: str,
         model_id: str,
         model_sha256: str,
         *,
         trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED,
-        client: httpx.Client | None = None,  # if injected, it MUST be built trust_env=False (INV-1)
+        transport: httpx.BaseTransport | None = None,  # a test MockTransport; the client is ours
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -56,10 +56,11 @@ class LlamaCppBackend:
         self._trust = trust
         # trust_env=False is load-bearing for INV-1, not a default: httpx otherwise reads
         # HTTP(S)_PROXY from the environment and would route this loopback POST — the whole CV
-        # prompt — through a corporate/system proxy, off the device. The server is always loopback,
-        # so there is never a proxy we want; refuse to read one.
-        self._client = client or httpx.Client(
-            base_url=self._base_url, timeout=timeout, trust_env=False
+        # prompt — through a corporate/system proxy, off the device. The client is ALWAYS built here
+        # (a test injects only a transport, never a whole Client) so INV-1 is STRUCTURAL, not a
+        # comment on a caller: there is no path that yields a proxy-reading client.
+        self._client = httpx.Client(
+            base_url=self._base_url, timeout=timeout, trust_env=False, transport=transport
         )
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
