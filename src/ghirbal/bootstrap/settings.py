@@ -199,10 +199,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _distinct_ports(self) -> Settings:
-        # The web server binds `port` and the managed llama-server binds `model_port` — both on
-        # loopback. Equal ports collide at bind time (the second server fails to start); catch it as
-        # a clean startup error instead of a confusing late crash (R-CFG-1, R-RUN-2).
-        if self.port == self.model_port:
+        # `model_port` is BOUND only when the managed llama-server runs (model_path set); it then
+        # collides with the web server's `port` at bind time (the second server fails to start).
+        # Catch that as a clean startup error, not a confusing late crash (R-CFG-1, R-RUN-2). With
+        # no managed server model_port is never bound, so an equal value is harmless — a config
+        # using the fake backend or a bring-your-own inference_url must NOT be false-rejected.
+        if self.model_path and self.port == self.model_port:
             raise ValueError(f"port and model_port must differ (R-CFG-1); both are {self.port}")
         return self
 

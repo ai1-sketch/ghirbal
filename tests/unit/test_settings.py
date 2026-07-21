@@ -140,11 +140,17 @@ def test_https_inference_url_is_accepted() -> None:
     )
 
 
-def test_port_and_model_port_must_differ() -> None:
-    # Both bind loopback; equal ports collide at bind time -> a clean startup error, not a late
-    # crash where the second server silently fails to start (R-CFG-1, R-RUN-2; Wave-5 re-audit).
+def test_port_and_model_port_must_differ_when_a_model_is_managed() -> None:
+    # When the managed llama-server runs (model_path set) both bind loopback; equal ports collide at
+    # bind time -> a clean startup error, not a late silent failure (R-CFG-1, R-RUN-2).
     with pytest.raises(ValidationError, match="must differ"):
-        Settings(port=8756, model_port=8756)
+        Settings(port=8756, model_port=8756, model_path="/models/gemma.gguf")
+
+
+def test_equal_ports_are_allowed_when_no_model_is_managed() -> None:
+    # No model_path -> model_port is never bound, so an equal value is harmless. Don't false-reject
+    # a working fake-backend / bring-your-own-server config (final holistic audit).
+    assert Settings(port=8756, model_port=8756).port == 8756
 
 
 def test_malformed_model_sha256_is_rejected() -> None:
