@@ -17,13 +17,26 @@ export function attachEvidence(item, wrap, row) {
   detail.className = "cv-detail";
   detail.hidden = true;
   wrap.appendChild(detail);
-  row.addEventListener("click", () => toggleDetail(item, row, detail, caret));
+  // Keyboard-operable, not mouse-only (R-I18N-1): the expand row IS a button — focusable, toggled by
+  // Enter/Space, with its open state announced to assistive tech via aria-expanded.
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-expanded", "false");
+  const toggle = () => toggleDetail(item, row, detail, caret);
+  row.addEventListener("click", toggle);
+  row.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault(); // Space would otherwise scroll the page
+      toggle();
+    }
+  });
 }
 
 async function toggleDetail(item, row, detail, caret) {
   const opening = detail.hidden;
   detail.hidden = !opening;
   row.classList.toggle("open", opening);
+  row.setAttribute("aria-expanded", String(opening));
   caret.textContent = opening ? "▾" : "▸";
   if (opening && !detail.dataset.loaded) await loadEvidence(item, detail);
 }

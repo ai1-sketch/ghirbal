@@ -54,6 +54,11 @@ function note(el, text, cls) {
   el.textContent = text;
 }
 
+// A network/server failure during a wizard step (e.g. the local server was stopped): show recovery
+// guidance instead of leaving the "…reading/assembling" hint stuck, and swallow the rejection so it
+// isn't an unhandled promise (the batch path already does this; the wizard steps did not — red-team).
+const SERVER_ERR = "تعذّر الاتصال بالخادم المحلّي — حاوِل مجدّدًا.";
+
 async function doSuggest() {
   const started = gen;
   dom.jdNextEl.disabled = true;
@@ -73,6 +78,8 @@ async function doSuggest() {
     if (!d.not_a_job_description && d.truncated) {
       note(dom.criteriaSuggestedNoteEl, "مسوّدة مقترَحة — قد تكون ناقصة، أكمِلها وعدّلها؛ القرار لك.", "hint");
     }
+  } catch {
+    if (started === gen) note(dom.jdNoteEl, SERVER_ERR, "review");
   } finally {
     dom.jdNextEl.disabled = false;
   }
@@ -113,6 +120,8 @@ async function doAssemble() {
     setRubric(d.requirements); // labels for the evidence panel (S3)
     dom.criteriaNoteEl.hidden = true;
     await dispatch({ type: "assembleResult", isDocument: false, version: d.version, requirements: d.requirements });
+  } catch {
+    if (started === gen) note(dom.criteriaNoteEl, SERVER_ERR, "review");
   } finally {
     dom.criteriaNextEl.disabled = false;
   }
@@ -127,6 +136,8 @@ async function doApprove() {
     if (started !== gen) return; // the human went back to edit while it ran — drop the approval
     if (ok) await dispatch({ type: "approveOk" });
     else note(dom.criteriaNoteEl, "تعذّر الاعتماد.", "review");
+  } catch {
+    if (started === gen) note(dom.criteriaNoteEl, SERVER_ERR, "review");
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -148,6 +159,8 @@ async function doTest() {
     }
     view.renderTestCard(card, file.name);
     await dispatch({ type: "testOk" });
+  } catch {
+    if (started === gen) dom.runTestResultEl.textContent = SERVER_ERR;
   } finally {
     dom.runTestEl.disabled = false;
   }
