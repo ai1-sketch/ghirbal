@@ -101,6 +101,29 @@ test("skipping the JD makes criteria mandatory by construction (empty can't adva
   assert.equal(reduce(typed, ev("criteriaNext")).effect, "assemble"); // now it can proceed
 });
 
+test("skipJd empties the assembly context and invalidates downstream state", () => {
+  const withJd = reduce({ ...initialContext(), screen: "jd" }, ev("jdChanged", { text: "JD A" })).ctx;
+  const stale = {
+    ...withJd,
+    must: "human must",
+    nice: "human nice",
+    rubricVersion: "from-jd-a",
+    requirements: [{ id: "r1" }],
+    rubricApproved: true,
+    tested: true,
+  };
+  const skipped = reduce(stale, ev("skipJd")).ctx;
+  assert.equal(skipped.screen, "criteriaEdit");
+  assert.equal(skipped.jdText, ""); // this exact value is sent as the assembly jd_context
+  assert.equal(skipped.jdIsNotJd, false);
+  assert.equal(skipped.rubricVersion, null);
+  assert.deepEqual(skipped.requirements, []);
+  assert.equal(skipped.rubricApproved, false);
+  assert.equal(skipped.tested, false);
+  assert.equal(skipped.must, "human must");
+  assert.equal(skipped.nice, "human nice");
+});
+
 test("assemble routes to review, or stays on a wrong-box document", () => {
   const c = { ...initialContext(), screen: "criteriaEdit", must: "x" };
   assert.equal(reduce(c, ev("assembleResult", { isDocument: true })).ctx.screen, "criteriaEdit");
@@ -137,6 +160,34 @@ test("editing after approval invalidates version, approval, and any test", () =>
   assert.equal(edited.rubricVersion, null);
   assert.equal(edited.rubricApproved, false);
   assert.equal(edited.tested, false);
+});
+
+test("changing the JD after approval and quick-test invalidates all derived state", () => {
+  const editing = {
+    ...initialContext(),
+    screen: "criteriaEdit",
+    jdText: "JD A",
+    must: "human must",
+    nice: "human nice",
+  };
+  const assembled = reduce(
+    editing,
+    ev("assembleResult", { version: "from-jd-a", requirements: [{ id: "r1" }] }),
+  ).ctx;
+  const approved = reduce(assembled, ev("approveOk")).ctx;
+  assert.equal(approved.rubricApproved, true);
+  const tested = reduce(approved, ev("testOk")).ctx;
+  const backAtJd = run(tested, [ev("back"), ev("back"), ev("back")]);
+  assert.equal(backAtJd.screen, "jd");
+
+  const changed = reduce(backAtJd, ev("jdChanged", { text: "JD B" })).ctx;
+  assert.equal(changed.jdText, "JD B");
+  assert.equal(changed.rubricVersion, null);
+  assert.deepEqual(changed.requirements, []);
+  assert.equal(changed.rubricApproved, false);
+  assert.equal(changed.tested, false);
+  assert.equal(changed.must, "human must");
+  assert.equal(changed.nice, "human nice");
 });
 
 test("showTest flips at exactly > gate; canStart needs approval + (<=gate or tested)", () => {
@@ -222,6 +273,30 @@ test("changing the JD sheds an untouched suggestion but keeps the human's own ty
   const typed = { ...initialContext(), screen: "criteriaEdit", suggested: null, must: "كتبتُها بنفسي" };
   const kept = reduce(typed, ev("jdChanged", { text: "وصف" })).ctx;
   assert.equal(kept.must, "كتبتُها بنفسي"); // a human's own criteria survive a JD change
+});
+
+test("JD invalidation sheds untouched suggestions but preserves human edits to a draft", () => {
+  const suggested = { must: "draft must", nice: "draft nice" };
+  const untouched = { ...initialContext(), screen: "jd", jdText: "JD A", suggested, ...suggested };
+  const changed = reduce(untouched, ev("jdChanged", { text: "JD B" })).ctx;
+  assert.equal(changed.suggested, null);
+  assert.equal(changed.must, "");
+  assert.equal(changed.nice, "");
+
+  const humanEdited = {
+    ...untouched,
+    must: "human edit",
+    nice: "human preferred",
+    rubricVersion: "stale",
+    rubricApproved: true,
+    tested: true,
+  };
+  const skipped = reduce(humanEdited, ev("skipJd")).ctx;
+  assert.equal(skipped.suggested, null);
+  assert.equal(skipped.must, "human edit");
+  assert.equal(skipped.nice, "human preferred");
+  assert.equal(skipped.rubricApproved, false);
+  assert.equal(skipped.tested, false);
 });
 
 test("continuing past a not-a-JD warning sheds a prior JD's stale suggested criteria", () => {

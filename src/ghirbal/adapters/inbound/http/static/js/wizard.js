@@ -46,8 +46,8 @@ export function canStart(ctx, testGate) {
   return ctx.rubricApproved && (!showTest(ctx, testGate) || ctx.tested);
 }
 
-// Editing criteria invalidates everything downstream (Codex): a stale approved version must never be
-// scored, and a stale test must never be shown for a rubric the human just changed.
+// Changing a score-affecting input invalidates everything downstream (INV-8, ADR-0024): a stale
+// approved version must never be scored, nor may its quick-test preview survive.
 function _invalidateRubric(ctx) {
   return { ...ctx, rubricVersion: null, requirements: [], rubricApproved: false, tested: false };
 }
@@ -70,8 +70,10 @@ const HANDLERS = {
   // stale preview is cleared (renderRun keys on `tested`) and the test-gate re-arms for the new set.
   filesChanged: (ctx, e) => ({ ctx: { ...ctx, nCvs: e.nCvs, tested: false } }),
 
-  // A JD change invalidates a prior suggestion (it no longer reflects this JD) and its stale criteria.
-  jdChanged: (ctx, e) => ({ ctx: { ..._shedStaleSuggestion(ctx), jdText: e.text, jdIsNotJd: false } }),
+  // A JD change sheds its stale suggestion and invalidates the rubric derived from the old context.
+  jdChanged: (ctx, e) => ({
+    ctx: _invalidateRubric({ ..._shedStaleSuggestion(ctx), jdText: e.text, jdIsNotJd: false }),
+  }),
 
   // The upload cap is enforced HERE, keeping the real count. The controller used to zero the count on
   // over-cap, which then rendered a misleading "no files selected" message (Fable F2).
@@ -80,7 +82,15 @@ const HANDLERS = {
     return ctx.nCvs >= 1 && ctx.nCvs <= max ? { ctx: { ...ctx, screen: "jd" } } : { ctx };
   },
 
-  skipJd: (ctx) => ({ ctx: { ..._shedStaleSuggestion(ctx), screen: "criteriaEdit" } }),
+  // Skip changes the score-affecting JD context to empty, so it follows the same invalidation rule.
+  skipJd: (ctx) => ({
+    ctx: _invalidateRubric({
+      ..._shedStaleSuggestion(ctx),
+      screen: "criteriaEdit",
+      jdText: "",
+      jdIsNotJd: false,
+    }),
+  }),
 
   // Forward from the JD screen drafts criteria from the JD — but ONLY when the boxes are empty. If
   // criteria already exist (a prior draft, edited or not, or hand-typed), navigate and PRESERVE them;
@@ -109,7 +119,8 @@ const HANDLERS = {
     };
   },
 
-  // "Continue anyway" after a not-a-JD warning: a JD "exists", but a stale suggestion is still shed.
+  // "Continue anyway" confirms the current JD rather than changing it, so no new invalidation is due;
+  // a stale suggestion is still shed, while any earlier jdChanged event already invalidated the rubric.
   jdContinueAnyway: (ctx) => ({ ctx: { ..._shedStaleSuggestion(ctx), screen: "criteriaEdit" } }),
 
   // Guarded to the edit screen — the textareas are hidden elsewhere so it only fires there anyway;
