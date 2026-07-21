@@ -22,24 +22,41 @@ from ghirbal.domain.value_objects import BlockId
 # unaffected ("a\n\nb" still yields two blocks).
 _BLOCK_BREAK = re.compile(r"[\r\n]+")
 
-# Whitespace controls kept for segmentation; every other format/control char is stripped.
+# Whitespace controls kept for segmentation; every other format/control char is neutralised.
 _KEEP = frozenset("\t\n\r")
+
+# Line/paragraph/record separators that editors and ``str.splitlines()`` treat as newlines (VT, FF,
+# FS/GS/RS, NEL, LS, PS). These are mapped to a SPACE, never deleted: a separator wedged at a token
+# boundary must not silently JOIN two words. Deleting one did — it blinded the injection detector
+# ("ignore<U+2028>all instructions" collapsed to "ignoreall..." and evaded every \s+-anchored
+# pattern, red-team) — while a space keeps the word boundary AND still denies a forged block line
+# (a space never splits). The truly invisible ``Cf``/``Cc`` (zero-width, bidi, the Tags block) are
+# DELETED below instead: those hide BETWEEN a word's letters, so deleting rejoins the token
+# ("ig<ZWSP>nore" -> "ignore"). This is the same structure-affecting set the log sink escapes.
+_SEPARATOR_TO_SPACE = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
 def strip_invisible(text: str) -> str:
-    """Strip format/control/line-separator characters that could hide or forge structure (INV-7).
+    """Neutralise format/control/separator characters that could hide or forge structure (INV-7).
 
-    An allowlist by Unicode category, not an enumerated denylist: every ``Cf`` (zero-width, bidi
-    controls, the Arabic letter mark, the invisible Tags block, ...), every ``Cc`` control, and the
-    Unicode line/paragraph separators ``Zl``/``Zp`` (U+2028/U+2029 — which editors and
-    ``str.splitlines()`` treat as newlines, so an unstripped one could forge a second block-shaped
-    line INSIDE the data fence) are removed, keeping only the tab/newline/carriage-return that
-    segmentation needs. Shared by segmentation and prompt assembly, and matching what the log sink
-    neutralizes, so every path near the model strips the same structure-affecting characters.
+    An allowlist by Unicode category, not an enumerated denylist. A line/paragraph separator becomes
+    a space (whitespace-semantic — joining its neighbours would blind the detector and could forge
+    structure); every other ``Cf`` (zero-width, bidi, the Arabic letter mark, the invisible Tags
+    block, ...) and every ``Cc`` control is removed; only the tab/newline/carriage-return that
+    segmentation needs is kept verbatim. Shared by segmentation and prompt assembly, covering the
+    same structure-affecting set the log sink escapes, so every path near the model treats it alike.
     """
-    return "".join(
-        ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc", "Zl", "Zp")
-    )
+    out: list[str] = []
+    for ch in text:
+        if ch in _KEEP:
+            out.append(ch)
+        elif ch in _SEPARATOR_TO_SPACE:
+            out.append(" ")
+        elif unicodedata.category(ch) in ("Cf", "Cc", "Zl", "Zp"):
+            continue  # truly invisible — delete, so a split token rejoins
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 # A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared
