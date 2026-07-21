@@ -30,9 +30,10 @@ from ghirbal.domain.rubric import Rubric
 
 _MAX_TRACKED_JOBS = 64  # bound the in-memory tracker so a long-lived server can't grow unboundedly
 # Concurrent RUNNING jobs — the real resource bound. _MAX_TRACKED_JOBS only evicts FINISHED jobs, so
-# without this a caller could start hundreds of live batches at once: hundreds of threads, retained
-# CV byte-batches, and in-flight model requests (R-RUN-1, R-SEC-2). One local user scoring against a
-# single sequential model never needs many at once; 8 leaves generous headroom and sheds the rest.
+# without this a caller (or abusive client) could start hundreds of live batches at once: hundreds
+# of threads, retained CV byte-batches, and in-flight model requests (R-RUN-1, R-SEC-2). This is a
+# RUNAWAY BACKSTOP, not a throughput knob — a single user against one sequential model realistically
+# has 1-2 in flight; 8 is a generous ceiling: never false-rejects normal use, still bounds runaway.
 _MAX_RUNNING_JOBS = 8
 
 logger = logging.getLogger(__name__)

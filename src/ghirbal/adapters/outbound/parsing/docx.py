@@ -8,11 +8,16 @@ Like the PDF sibling it ALSO detects text a human CANNOT see and FLAGS the CV fo
 (INV-4/5: a flag, never a reject; the hidden text is kept so the reviewer can see it). The measured
 real-world attack on CV screeners is hidden CONTENT (fake skills/experience), not hidden prompts, so
 text-level sanitization is blind to it — the characters are ordinary, only their PAINTING hides
-them. Two unambiguous DOCX vectors are caught: Word's "hidden" font effect (``<w:vanish>``) and
-sub-4pt keyword-stuffing runs (mirrors the PDF ``_MIN_VISIBLE_PT``). CEILING (documented, not
-silently covered): white-on-white / same-as-background text COLOUR is not modelled here —
-python-docx exposes no composited render to sample the way PyMuPDF does for PDF (ADR-0026); nor is
-drawing-canvas text-box content extracted. Both are known gaps, honestly stated, not pretended away.
+them. Two DIRECT vectors are caught, scanned across EVERY run that contributes to the text — body,
+tables, headers/footers, AND runs nested in a ``<w:hyperlink>`` (which ``paragraph.runs`` omits
+though ``paragraph.text`` includes them — a one-click evasion otherwise): a directly-applied
+"hidden" font effect (``<w:vanish>``) and sub-4pt keyword-stuffing runs (mirrors PDF's tiny-font).
+CEILINGS (documented, not silently covered): (1) white-on-white / same-as-background text COLOUR is
+not modelled — python-docx exposes no composited render to sample the way PyMuPDF does (ADR-0026);
+(2) ``<w:vanish>`` INHERITED from a character/paragraph STYLE (not direct run formatting) is not
+resolved — ``run.font.hidden`` reads direct formatting only, and walking the full style/basedOn
+chain is a semantic pass we don't do here; (3) drawing-canvas text-box content is not extracted. All
+are known gaps, honestly stated, not pretended away.
 """
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # ^ python-docx ships no type stubs; its use is confined to this adapter (R-ARCH-1).
@@ -54,6 +59,20 @@ def _run_hidden(run: Any) -> bool:
         return True
     size = run.font.size  # None => inherits a normal style size; only an explicit tiny size hides
     return size is not None and size.pt < _MIN_VISIBLE_PT
+
+
+def _paragraph_runs(paragraph: Any) -> Iterator[Any]:
+    """Every run whose text contributes to ``paragraph.text`` — INCLUDING runs nested in a
+    ``<w:hyperlink>``. ``paragraph.runs`` omits hyperlink-wrapped runs, but ``paragraph.text``
+    INCLUDES their text (verified, python-docx 1.2.0), so a hidden run tucked inside a hyperlink
+    would be SCORED yet never flagged — a one-click evasion of this very detector. Walking the inner
+    content scans the same run set the extracted text is built from."""
+    for item in paragraph.iter_inner_content():
+        runs = getattr(item, "runs", None)  # a Hyperlink exposes its inner runs; a Run does not
+        if runs is None:
+            yield item  # a Run
+        else:
+            yield from runs  # a Hyperlink -> its inner runs
 
 
 def _container_paragraphs(container: Any) -> Iterator[Any]:
@@ -140,7 +159,7 @@ class DocxDocumentParser:
             text = para.text
             if text.strip():
                 parts.append(text)
-            hidden = hidden or any(_run_hidden(run) for run in para.runs)
+            hidden = hidden or any(_run_hidden(run) for run in _paragraph_runs(para))
             total += len(text)
             if total > self._max_text_chars:
                 raise ResourceLimitExceeded("docx text over the char budget")

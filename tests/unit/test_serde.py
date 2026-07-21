@@ -17,7 +17,9 @@ def _card(*, percent: float | None = 80.0) -> Scorecard:
         coverage=Coverage(percent=percent, assessed=1, unassessable=0, must_have_gap=False),
         # VERIFIED (not the default) so the round-trip actually proves model_trust survives.
         provenance=Provenance("m", "0" * 64, "v1", "2", "1", ProvenanceTrust.VERIFIED),
-        needs_review=False,
+        # An unscored card (percent=None) MUST be review — the Scorecard invariant forbids a clean
+        # pass over a coverage gap (INV-5), so this fixture cannot assert that illegal state.
+        needs_review=percent is None,
     )
 
 
@@ -103,5 +105,15 @@ def test_out_of_range_percent_fails_closed(percent: float) -> None:
     # A coverage % outside 0..100 is impossible in code; a stored one is tampered (INV-2/9).
     data = scorecard_to_dict(_card())
     data["coverage"]["percent"] = percent
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_a_must_have_gap_marked_not_review_fails_closed() -> None:
+    # The auto-pass tamper: a must-have gap (or any unassessable) with needs_review flipped to False
+    # would serve a silent clean pass over an unmet mandatory requirement — the exact INV-5 failure.
+    data = scorecard_to_dict(_card())
+    data["coverage"]["must_have_gap"] = True
+    data["needs_review"] = False
     with pytest.raises(CorruptScorecard):
         scorecard_from_dict(data)

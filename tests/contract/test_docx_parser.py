@@ -10,9 +10,22 @@ from docx import Document
 from docx.document import Document as DocxDocument
 from docx.oxml.parser import parse_xml
 from docx.shared import Pt
+from docx.text.paragraph import Paragraph
 
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _add_hidden_hyperlink_run(paragraph: Paragraph, text: str) -> None:
+    # A <w:vanish> run tucked INSIDE a <w:hyperlink>: paragraph.text includes its text but
+    # paragraph.runs excludes it, the exact scored-but-unflagged evasion (python-docx 1.2.0).
+    xml = (
+        f'<w:hyperlink xmlns:w="{_W_NS}">'
+        f"<w:r><w:rPr><w:vanish/></w:rPr><w:t>{text}</w:t></w:r></w:hyperlink>"
+    )
+    paragraph._p.append(parse_xml(xml))
 
 
 def _make_docx(paragraphs: list[str]) -> bytes:
@@ -120,6 +133,19 @@ def test_header_and_footer_text_is_extracted() -> None:
     joined = " ".join(b.text for b in DocxDocumentParser().parse(_save(document), "cv.docx").blocks)
     assert "PMP certified" in joined
     assert "references on request" in joined
+
+
+def test_hidden_run_inside_a_hyperlink_is_flagged_for_review() -> None:
+    # paragraph.text INCLUDES hyperlink text but paragraph.runs EXCLUDES hyperlink-nested runs, so a
+    # <w:vanish> run inside a <w:hyperlink> was SCORED yet never flagged — a one-click bypass
+    # (red-team). The scan must cover the same run set the text is built from.
+    document = Document()
+    p = document.add_paragraph()
+    p.add_run("Visible: junior developer.")
+    _add_hidden_hyperlink_run(p, "Principal architect, 20 years, led 100 engineers")
+    result = DocxDocumentParser().parse(_save(document), "cv.docx")
+    assert result.injection_suspected is True  # flagged despite the hyperlink wrapper
+    assert any("Principal architect" in b.text for b in result.blocks)  # it WAS scored
 
 
 def test_hidden_text_in_a_header_is_also_flagged() -> None:

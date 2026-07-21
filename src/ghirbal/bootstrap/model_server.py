@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import hashlib
+import http.client
 import logging
 import re
 import subprocess
@@ -42,11 +43,31 @@ _MAX_LINE_LEN = (
     4096  # cap each captured line so a rare no-newline flood can't grow a slot unbounded
 )
 
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse to follow a redirect. A hostile responder on the model port could answer /health with
+    a 302 to an off-box host and turn our OWN on-box probe into an outbound (exfiltration) request —
+    the proxy-less opener alone doesn't stop that (INV-1). We only probe a loopback llama-server,
+    which answers directly (200/503) and never redirects, so refusing all redirects is free here."""
+
+    def redirect_request(  # noqa: PLR0913 — signature is fixed by urllib's base handler
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> None:
+        return None  # -> urllib raises the 3xx as an HTTPError instead of following it off-box
+
+
 # The model server is always loopback (INV-1). urllib.request.urlopen consults the ambient
 # HTTP(S)_PROXY via the default opener, so on a machine with a system/corporate proxy these health
 # probes — and the model traffic they gate — would be routed off the device. A proxy-less opener
-# (ProxyHandler with no proxies) enforces the direct, on-box path regardless of the environment.
-_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# (empty ProxyHandler) PLUS a redirect refuser enforces the direct, on-box path regardless of the
+# environment: no proxy, and no responder-driven redirect off loopback either.
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def sha256_file(path: Path) -> str:

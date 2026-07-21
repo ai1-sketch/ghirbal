@@ -62,3 +62,19 @@ class Scorecard:
     coverage: Coverage
     provenance: Provenance
     needs_review: bool
+
+    def __post_init__(self) -> None:
+        # A card a coverage gap forces to review MUST carry needs_review (INV-4/5): a tampered row
+        # with needs_review=False while a must-have is unmet, coverage is unscored, or a verdict is
+        # unassessable would be a SILENT clean-pass — the exact auto-pass INV-5 forbids. injection /
+        # ungrounded only ever ADD a review, so this implication (not equality) holds for every
+        # freshly-scored card; here it becomes a type-level fact, so a tampered stored row fails
+        # closed to CorruptScorecard at the read boundary (R-CODE-2, INV-9) — the highest-severity
+        # sibling of the Coverage / ScoredRequirement guards, not an odd omission.
+        coverage_forces_review = (
+            self.coverage.must_have_gap
+            or self.coverage.percent is None
+            or any(s.verdict is Verdict.UNASSESSABLE for s in self.scored)
+        )
+        if coverage_forces_review and not self.needs_review:
+            raise ValueError("a coverage gap or unassessable verdict must set needs_review (INV-5)")

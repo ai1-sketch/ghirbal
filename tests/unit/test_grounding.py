@@ -27,7 +27,10 @@ _RUBRIC = Rubric((_REQ,), "v1", approved=True)
 
 
 def _scored(verdict: Verdict, quotes: tuple[str, ...]) -> list[ScoredRequirement]:
-    return [ScoredRequirement("r1", verdict, (BlockId("B1"),) if quotes else (), quotes)]
+    # One anchor per quote, so the helper always satisfies the ScoredRequirement invariant
+    # (len(block_ids) == len(quotes)) whatever a future caller passes — not just for <=1 quote.
+    blocks = tuple(BlockId(f"B{i + 1}") for i in range(len(quotes)))
+    return [ScoredRequirement("r1", verdict, blocks, quotes)]
 
 
 def test_no_checker_is_a_no_op() -> None:

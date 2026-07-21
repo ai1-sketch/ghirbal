@@ -12,12 +12,14 @@ import subprocess
 import sys
 import threading
 import types
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from ghirbal.bootstrap import _winjob
 from ghirbal.bootstrap.model_server import (
+    _LOOPBACK_OPENER,
     GpuDevice,
     LlamaServerSupervisor,
     _open_child_pipe,
@@ -160,6 +162,44 @@ def test_start_refuses_a_foreign_server_already_on_the_port(tmp_path: Path) -> N
             sup.start()
     finally:
         srv.shutdown()
+
+
+def test_loopback_opener_refuses_to_follow_a_redirect_off_box() -> None:
+    # A hostile responder on the model port could answer /health with 302 -> an off-box host and
+    # turn our OWN on-box probe into an outbound exfiltration request. The opener must refuse to
+    # follow (INV-1): proxy-less alone doesn't stop a responder-driven redirect.
+    sink_hit = {"followed": False}
+
+    class _Sink(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            sink_hit["followed"] = True  # the off-box target should NEVER be reached
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- base sig
+            return
+
+    sink = http.server.HTTPServer(("127.0.0.1", 0), _Sink)
+    threading.Thread(target=sink.serve_forever, daemon=True).start()
+
+    class _Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{sink.server_address[1]}/exfil")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- base sig
+            return
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(urllib.error.HTTPError):  # the 3xx surfaces, is NOT followed
+            _LOOPBACK_OPENER.open(f"http://127.0.0.1:{srv.server_address[1]}/health", timeout=3)
+        assert sink_hit["followed"] is False  # never made the off-box request
+    finally:
+        srv.shutdown()
+        sink.shutdown()
 
 
 def test_start_refuses_a_foreign_server_still_loading_on_the_port(tmp_path: Path) -> None:
