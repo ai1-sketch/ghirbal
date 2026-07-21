@@ -19,7 +19,7 @@ consumes, while enforcing the invariants at generation time, not just validating
   escape (`\` then `"`), so a hostile id round-trips and cannot break out of its terminal (INV-7). Verdict literals
   are **derived from the `Verdict` enum** so the grammar can never drift. Edge cases: `N=0` → `{"requirements":[]}`;
   `M=0` → `blocks ::= "[]"` with no `block-id` rule (an empty alternation is invalid GBNF).
-- **`build_prompt(rubric, blocks)`** assembles a **static, versioned asset** (`resources/prompts/judge.v1.txt`,
+- **`build_prompt(rubric, blocks)`** assembles a **static, versioned asset** (`resources/prompts/judge.v1.txt` — superseded by `judge.v2.txt` in ADR-0022,
   scanned by the INV-2 guard) with untrusted CV/requirement text stripped of invisibles, newline-flattened, and its
   `<<<` fences neutralized, injected by **splitting the trusted template** (never scanning the data) between
   `<<< >>>` markers. Bilingual AR+EN; verdict tokens stay the English enum strings.

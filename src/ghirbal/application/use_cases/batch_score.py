@@ -92,6 +92,12 @@ def classify_band(item: BatchItem) -> Band:
         return Band.MUST_HAVE_GAP
     if item.summary.needs_review:
         return Band.NEEDS_REVIEW
+    # A 0%-coverage candidate met NOTHING — never a "strong match". This only bites a nice-only
+    # rubric (no must-haves, so must_have_gap can't catch a zero-fit candidate); the value 0.0 is a
+    # genuine computed coverage (not an INV-4 silent zero), but the STRONG label must not assert
+    # "strong" for a candidate the number shows meeting nothing (ADR-0017 x ADR-0022, red-team).
+    if item.summary.percent is None or item.summary.percent <= 0.0:
+        return Band.NEEDS_REVIEW
     return Band.STRONG
 
 

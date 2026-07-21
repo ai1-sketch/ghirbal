@@ -1,7 +1,7 @@
 """A verdict decides whether evidence may follow it — structurally (INV-3, ADR-0022 S1).
 
 The model once returned `unsupported` citing ALL 84 blocks: 84 quotes under a negative verdict, and
-63.8s of generation burned on the dump. `judge.v1.txt` had always SAID "unsupported -> cite no
+63.8s of generation burned on the dump. The judge prompt had always SAID "unsupported -> cite no
 blocks"; nothing enforced it. These pin the enforcement, and that the three consumers of the rule —
 the grammar, the worst-case sizing, and the resolver — read ONE definition.
 """
@@ -40,8 +40,8 @@ def test_the_partition_is_total_and_disjoint_by_construction() -> None:
 
 
 def test_the_partition_matches_the_prompt_we_ship() -> None:
-    # judge.v1.txt: supported/partial/contradicted "cite at least one block id";
-    # unsupported/unassessable "cite no blocks". The code must say exactly what the prompt says.
+    # the shipped judge prompt (judge.v2.txt): supported/partial/contradicted "cite at least one
+    # block id"; unsupported/unassessable "cite no blocks". The code must say what the prompt says.
     assert {Verdict.SUPPORTED, Verdict.PARTIAL, Verdict.CONTRADICTED} == CITING_VERDICTS
     assert {Verdict.UNSUPPORTED, Verdict.UNASSESSABLE} == NON_CITING_VERDICTS
     assert requires_evidence(Verdict.SUPPORTED)

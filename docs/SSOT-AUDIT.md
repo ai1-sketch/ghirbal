@@ -46,7 +46,7 @@ inherently-duplicated boundaries where a **test** turns silent drift into a red 
 - **`_JS_IGNORES` allowlist** in `test_js_contract.py` lists response fields the browser intentionally
   does not read (provenance, coverage detail, etc.). Adding a server-only field is a conscious one-line
   edit — that explicitness is the point.
-- **The prompt asset** (`judge.v1.txt`) names the verdicts in its English instructions; the grammar
+- **The prompt asset** (`judge.v2.txt`) names the verdicts in its English instructions; the grammar
   derives them from the `Verdict` enum. The prose can't import the enum; it is documentation the model
   only *steers* by (the grammar is the hard constraint), so a mismatch cannot produce an invalid verdict.
 

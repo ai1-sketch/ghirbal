@@ -135,6 +135,13 @@ def test_classify_band_priority_ladder() -> None:
     assert classify_band(_item(None)) is Band.NEEDS_REVIEW  # defensive: never STRONG (INV-4)
 
 
+def test_zero_coverage_is_never_strong() -> None:
+    # A nice-only rubric has no must_have_gap to catch a zero-fit candidate, so a 0%-coverage
+    # candidate (met NOTHING, no review flag) must NOT be labeled a "strong match" (red-team).
+    assert classify_band(_item(BandSummary(0.0, False, False))) is Band.NEEDS_REVIEW
+    assert classify_band(_item(BandSummary(0.1, False, False))) is Band.STRONG  # any real fit is OK
+
+
 def test_classify_band_is_total_over_every_combination() -> None:
     # Every candidate lands in exactly one band — no None, so nobody is ever dropped (INV-5).
     for gap in (True, False):

@@ -27,14 +27,19 @@ _KEEP = frozenset("\t\n\r")
 
 
 def strip_invisible(text: str) -> str:
-    """Strip format/control characters that could hide spoofed instructions (INV-7).
+    """Strip format/control/line-separator characters that could hide or forge structure (INV-7).
 
-    An allowlist by Unicode category, not an enumerated denylist: every ``Cf`` (zero-width,
-    bidi controls, the Arabic letter mark, the invisible Tags block, ...) and every ``Cc``
-    control is removed, keeping only the tab/newline/carriage-return that segmentation needs.
-    Shared by segmentation and prompt assembly so every path near the model strips the same.
+    An allowlist by Unicode category, not an enumerated denylist: every ``Cf`` (zero-width, bidi
+    controls, the Arabic letter mark, the invisible Tags block, ...), every ``Cc`` control, and the
+    Unicode line/paragraph separators ``Zl``/``Zp`` (U+2028/U+2029 — which editors and
+    ``str.splitlines()`` treat as newlines, so an unstripped one could forge a second block-shaped
+    line INSIDE the data fence) are removed, keeping only the tab/newline/carriage-return that
+    segmentation needs. Shared by segmentation and prompt assembly, and matching what the log sink
+    neutralizes, so every path near the model strips the same structure-affecting characters.
     """
-    return "".join(ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc"))
+    return "".join(
+        ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc", "Zl", "Zp")
+    )
 
 
 # A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared

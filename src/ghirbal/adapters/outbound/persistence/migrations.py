@@ -1,9 +1,12 @@
 """Forward-only, numbered, checksummed SQLite migrations (R-DATA-1).
 
-Statements are idempotent (``IF NOT EXISTS``) so a concurrent or repeated open is
-safe; ``schema_meta`` is a single row; the database refuses to open under a build
-older than its schema; and a released migration is never edited — an edit is
-detected as a checksum mismatch on open.
+A repeated open is safe via the VERSION GATE (a migration whose number is already applied is
+skipped), NOT via statement idempotency: the v3 ``ALTER TABLE ... ADD COLUMN`` statements are not
+idempotent — SQLite has no ``IF NOT EXISTS`` there — so concurrency-safety of an upgrade relies on
+serialized opens (``build_application`` opens the same file sequentially), not on the ALTERs. CREATE
+statements do use ``IF NOT EXISTS``. ``schema_meta`` is a single row; the database refuses to open
+under a build older than its schema; and a released migration is never edited — an edit is detected
+as a checksum mismatch on open.
 """
 
 from __future__ import annotations
