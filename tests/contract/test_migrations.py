@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from ghirbal.adapters.outbound.persistence import migrations as M
-from ghirbal.adapters.outbound.persistence.connection import open_connection
+from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
 from ghirbal.domain.rubric_assembly import assemble_rubric
@@ -41,14 +41,29 @@ def _freeze_at_v2(db: Path) -> None:
     conn.close()
 
 
-def test_v2_database_upgrades_to_v3_with_rows_intact(tmp_path: Path) -> None:
+def _freeze_at_v3(db: Path) -> None:
+    _freeze_at_v2(db)
+    conn = sqlite3.connect(db)
+    conn.executescript(M._MIGRATIONS[2])
+    checksums = "\n".join(M._checksum(migration) for migration in M._MIGRATIONS[:3])
+    conn.execute("UPDATE schema_meta SET version = 3, checksums = ? WHERE id = 0", (checksums,))
+    conn.execute(
+        "INSERT INTO scorecards "
+        "(id, cv_id, created_at, schema_version, needs_review, coverage_percent, payload_json) "
+        "VALUES ('card-1', 'cv-1', 'now', 1, 0, 100.0, '{}')"
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None:
     db = tmp_path / "old.db"
     _freeze_at_v2(db)
 
     conn = open_connection(db)  # runs apply_migrations
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
-    assert version == M.SCHEMA_VERSION == 3
+    assert version == M.SCHEMA_VERSION == 4
     cols = {row[1] for row in conn.execute("PRAGMA table_info(rubrics)")}
     assert {"jd_context", "injection_suspected"} <= cols
     # The pre-existing row survives and defaults to "no JD" — which is what it was scored with.
@@ -58,7 +73,39 @@ def test_v2_database_upgrades_to_v3_with_rows_intact(tmp_path: Path) -> None:
     assert row == (1, "", 0)
 
 
-def test_a_fresh_database_has_the_v3_columns(tmp_path: Path) -> None:
+def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
+    conn = open_connection(tmp_path / "fresh-v4.db")
+
+    version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
+    assert version == M.SCHEMA_VERSION == 4
+    assert LOCAL_OWNER == "local"
+    table_info = (
+        conn.execute("PRAGMA table_info(scorecards)"),
+        conn.execute("PRAGMA table_info(rubrics)"),
+    )
+    for rows in table_info:
+        columns = {row[1]: row for row in rows}
+        owner = columns["owner_key"]
+        assert owner[2:5] == ("TEXT", 1, "'local'")
+    conn.close()
+
+
+def test_v3_rows_are_backfilled_with_the_local_owner(tmp_path: Path) -> None:
+    db = tmp_path / "v3.db"
+    _freeze_at_v3(db)
+
+    conn = open_connection(db)
+
+    assert conn.execute("SELECT owner_key FROM scorecards WHERE id = 'card-1'").fetchone() == (
+        LOCAL_OWNER,
+    )
+    assert conn.execute("SELECT owner_key FROM rubrics WHERE version = 'oldver'").fetchone() == (
+        LOCAL_OWNER,
+    )
+    conn.close()
+
+
+def test_a_fresh_database_stores_the_v3_jd_columns(tmp_path: Path) -> None:
     # A first-ever install runs every migration; a JD rubric must save + read back immediately.
     store = SqliteRubricStore(tmp_path / "fresh.db")
     rubric = assemble_rubric(must_have_drafts("python"), "a job description")
@@ -79,7 +126,9 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
 
     # Simulate the crash: a v3 that adds the real columns and then hits a failing statement.
     broken_v3 = M._MIGRATIONS[2] + "\nALTER TABLE rubrics ADD COLUMN jd_context TEXT;"
-    monkeypatch.setattr(M, "_MIGRATIONS", (M._MIGRATIONS[0], M._MIGRATIONS[1], broken_v3))
+    monkeypatch.setattr(
+        M, "_MIGRATIONS", (M._MIGRATIONS[0], M._MIGRATIONS[1], broken_v3, M._MIGRATIONS[3])
+    )
     conn = sqlite3.connect(db)
     with pytest.raises(sqlite3.OperationalError):
         M.apply_migrations(conn)
@@ -91,7 +140,7 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     conn = open_connection(db)
     columns = {r[1] for r in conn.execute("PRAGMA table_info(rubrics)")}
     assert {"jd_context", "injection_suspected"} <= columns
-    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 3
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 4
     assert conn.execute("SELECT COUNT(*) FROM rubrics WHERE version = 'oldver'").fetchone()[0] == 1
     conn.close()
 
@@ -121,7 +170,10 @@ def test_a_versioned_db_missing_its_checksums_is_refused_not_upgraded_blindly(
         "  id INTEGER PRIMARY KEY CHECK (id = 0), version INTEGER NOT NULL,"
         "  checksums TEXT NOT NULL DEFAULT '')"
     )
-    conn.execute("INSERT INTO schema_meta (id, version, checksums) VALUES (0, 3, '')")  # forged
+    conn.execute(
+        "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, '')",
+        (M.SCHEMA_VERSION,),
+    )  # forged
     conn.commit()
     conn.close()
     with pytest.raises(RuntimeError, match="checksums are missing"):

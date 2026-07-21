@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghirbal.adapters.outbound.persistence.connection import open_connection
+from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
 from ghirbal.adapters.outbound.persistence.serde import (
     SERDE_SCHEMA_VERSION,
     scorecard_from_json,
@@ -27,15 +27,16 @@ from ghirbal.domain.scorecard import Scorecard
 
 _INSERT = (
     "INSERT INTO scorecards "
-    "(id, cv_id, created_at, schema_version, needs_review, coverage_percent, payload_json) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?)"
+    "(id, cv_id, created_at, schema_version, needs_review, coverage_percent, payload_json, "
+    "owner_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
 class SqliteScorecardRepository:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, owner_key: str = LOCAL_OWNER) -> None:
         self._lock = threading.Lock()
         self._conn = open_connection(db_path)
+        self._owner = owner_key
 
     def save(self, scorecard: Scorecard) -> str:
         scorecard_id = uuid.uuid4().hex
@@ -52,6 +53,7 @@ class SqliteScorecardRepository:
                     int(scorecard.needs_review),
                     scorecard.coverage.percent,
                     payload,
+                    self._owner,
                 ),
             )
             self._conn.commit()
@@ -60,7 +62,9 @@ class SqliteScorecardRepository:
     def get(self, scorecard_id: str) -> Scorecard | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT schema_version, payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
+                "SELECT schema_version, payload_json FROM scorecards "
+                "WHERE id = ? AND owner_key = ?",
+                (scorecard_id, self._owner),
             ).fetchone()
         if row is None:
             return None

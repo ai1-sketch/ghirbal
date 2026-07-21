@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER
 from ghirbal.domain.errors import RubricNotFound
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 
 
 class InMemoryScorecardRepository:
-    def __init__(self) -> None:
+    def __init__(self, *, owner_key: str = LOCAL_OWNER) -> None:
         self._store: dict[str, Scorecard] = {}
         self._counter = 0
 
@@ -25,7 +26,7 @@ class InMemoryScorecardRepository:
 
 
 class InMemoryRubricStore:
-    def __init__(self) -> None:
+    def __init__(self, *, owner_key: str = LOCAL_OWNER) -> None:
         self._store: dict[str, Rubric] = {}
 
     def save(self, rubric: Rubric) -> str:

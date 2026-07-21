@@ -21,6 +21,7 @@ from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
 from ghirbal.adapters.outbound.parsing.registry import RegistryDocumentParser
 from ghirbal.adapters.outbound.parsing.subprocess_parser import SubprocessDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
+from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.ports.entailment import EntailmentChecker
@@ -88,8 +89,8 @@ def build_application(
             Path(settings.entailment_model_path), Path(settings.entailment_tokenizer_path)
         )
 
-    repo = SqliteScorecardRepository(settings.db_path)
-    rubric_store = SqliteRubricStore(settings.db_path)
+    repo = SqliteScorecardRepository(settings.db_path, owner_key=LOCAL_OWNER)
+    rubric_store = SqliteRubricStore(settings.db_path, owner_key=LOCAL_OWNER)
 
     # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid diagnosis.
     logger.info(

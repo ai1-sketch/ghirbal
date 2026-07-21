@@ -13,7 +13,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghirbal.adapters.outbound.persistence.connection import open_connection
+from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
 from ghirbal.adapters.outbound.persistence.rubric_serde import (
     requirements_to_dict,
     rubric_from_stored,
@@ -23,9 +23,10 @@ from ghirbal.domain.rubric import Rubric
 
 
 class SqliteRubricStore:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, owner_key: str = LOCAL_OWNER) -> None:
         self._lock = threading.Lock()
         self._conn = open_connection(db_path)
+        self._owner = owner_key
 
     def save(self, rubric: Rubric) -> str:
         created_at = datetime.now(tz=UTC).isoformat()
@@ -33,14 +34,15 @@ class SqliteRubricStore:
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO rubrics "
-                "(version, approved, created_at, payload_json, jd_context, injection_suspected) "
-                "VALUES (?, 0, ?, ?, ?, ?)",  # OR IGNORE: identical content keeps prior approval
+                "(version, approved, created_at, payload_json, jd_context, injection_suspected, "
+                "owner_key) VALUES (?, 0, ?, ?, ?, ?, ?)",
                 (
                     rubric.version,
                     created_at,
                     payload,
                     rubric.jd_context,
                     int(rubric.injection_suspected),
+                    self._owner,
                 ),
             )
             self._conn.commit()
@@ -49,8 +51,9 @@ class SqliteRubricStore:
     def get(self, version: str) -> Rubric | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT approved, payload_json, jd_context FROM rubrics WHERE version = ?",
-                (version,),
+                "SELECT approved, payload_json, jd_context FROM rubrics "
+                "WHERE version = ? AND owner_key = ?",
+                (version, self._owner),
             ).fetchone()
         if row is None:
             return None
@@ -61,7 +64,8 @@ class SqliteRubricStore:
     def approve(self, version: str) -> None:
         with self._lock:
             cursor = self._conn.execute(
-                "UPDATE rubrics SET approved = 1 WHERE version = ?", (version,)
+                "UPDATE rubrics SET approved = 1 WHERE version = ? AND owner_key = ?",
+                (version, self._owner),
             )
             self._conn.commit()
         if cursor.rowcount == 0:

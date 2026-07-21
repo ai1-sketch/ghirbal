@@ -1,7 +1,7 @@
 """Forward-only, numbered, checksummed SQLite migrations (R-DATA-1).
 
 A repeated open is safe via the VERSION GATE (a migration whose number is already applied is
-skipped), NOT via statement idempotency: the v3 ``ALTER TABLE ... ADD COLUMN`` statements are not
+skipped), NOT via statement idempotency: the v3/v4 ``ALTER TABLE ... ADD COLUMN`` statements are not
 idempotent — SQLite has no ``IF NOT EXISTS`` there — so concurrency-safety of an upgrade relies on
 serialized opens (``build_application`` opens the same file sequentially), not on the ALTERs. CREATE
 statements do use ``IF NOT EXISTS``. ``schema_meta`` is a single row; the database refuses to open
@@ -48,6 +48,15 @@ _MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE rubrics ADD COLUMN jd_context TEXT NOT NULL DEFAULT '';
     ALTER TABLE rubrics ADD COLUMN injection_suspected INTEGER NOT NULL DEFAULT 0;
+    """,
+    # v4 -- owner/session seam (R-ARCH-12, ADR-0011). One owner today; the column exists so
+    # multi-device/multi-user is an adapter+config change later, not a schema rewrite. Pure ADD
+    # COLUMN with a CONSTANT default and NO REFERENCES clause: legal + safe under foreign_keys=ON,
+    # SQLite backfills every existing row with the default in-place. owner_key is operational
+    # routing metadata (like approved/created_at), never in any content hash or payload.
+    """
+    ALTER TABLE scorecards ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'local';
+    ALTER TABLE rubrics    ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'local';
     """,
 )
 
