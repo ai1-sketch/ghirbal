@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
+from typing import cast
 
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ghirbal.adapters.inbound.http.body_limit import BodySizeLimitMiddleware
 
@@ -56,3 +59,56 @@ def test_small_chunked_body_still_passes() -> None:
     resp = _client(1000).post("/", content=chunks())
     assert resp.status_code == 200
     assert resp.text == "got 60"
+
+
+def test_concurrent_bodies_share_one_aggregate_wire_budget() -> None:
+    async def scenario() -> None:
+        first_received = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def holding_app(scope: Scope, receive: Receive, send: Send) -> None:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if scope["path"] == "/hold":
+                first_received.set()
+                await release_first.wait()
+            await PlainTextResponse("ok")(scope, receive, send)
+
+        middleware = BodySizeLimitMiddleware(cast(ASGIApp, holding_app), max_bytes=100)
+        first_messages: list[Message] = []
+        second_messages: list[Message] = []
+        first = asyncio.create_task(
+            middleware(_scope("/hold"), _one_chunk(b"a" * 60), _collector(first_messages))
+        )
+        await asyncio.wait_for(first_received.wait(), timeout=1)
+        await middleware(_scope("/second"), _one_chunk(b"b" * 60), _collector(second_messages))
+        release_first.set()
+        await first
+        assert _status(first_messages) == 200
+        assert _status(second_messages) == 413
+
+    asyncio.run(scenario())
+
+
+def _scope(path: str) -> Scope:
+    return cast(Scope, {"type": "http", "path": path})
+
+
+def _one_chunk(body: bytes) -> Receive:
+    async def receive() -> Message:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return receive
+
+
+def _collector(messages: list[Message]) -> Send:
+    async def send(message: Message) -> None:
+        messages.append(message)
+
+    return send
+
+
+def _status(messages: list[Message]) -> int:
+    starts = [message for message in messages if message["type"] == "http.response.start"]
+    return cast(int, starts[0]["status"])

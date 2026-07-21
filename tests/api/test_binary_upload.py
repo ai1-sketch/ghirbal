@@ -8,12 +8,19 @@ import json
 import time
 from typing import Any
 
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 from fpdf import FPDF
 
+from ghirbal.adapters.inbound.http import app as app_module
 from ghirbal.adapters.inbound.http.app import create_app
-from ghirbal.adapters.inbound.http.schemas import MAX_CONTENT_CHARS, MAX_CV_BYTES
+from ghirbal.adapters.inbound.http.schemas import (
+    MAX_BATCH_DECODED_BYTES,
+    MAX_BODY_BYTES,
+    MAX_CONTENT_CHARS,
+    MAX_CV_BYTES,
+)
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
@@ -23,6 +30,7 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryRubricStore,
     InMemoryScorecardRepository,
 )
+from ghirbal.application.use_cases.batch_runner import _MAX_RUNNING_JOBS
 from ghirbal.bootstrap.settings import Settings
 
 _CANNED = (
@@ -83,6 +91,42 @@ def test_max_cv_bytes_matches_settings() -> None:
     assert (
         Settings().max_cv_bytes == MAX_CV_BYTES
     )  # the drift guard (adapter can't import bootstrap)
+
+
+def test_decoded_budget_matches_the_runner_concurrency_bound() -> None:
+    # Eight retained jobs plus one serialized decode admission stay below the wire cap.
+    assert (_MAX_RUNNING_JOBS + 1) * MAX_BATCH_DECODED_BYTES <= MAX_BODY_BYTES
+
+
+def test_batch_over_aggregate_budget_is_413_before_base64_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client()
+    version = _approved(client)
+    monkeypatch.setattr(app_module, "MAX_BATCH_DECODED_BYTES", 5)
+
+    def _unexpected_decode(*_args: object, **_kwargs: object) -> bytes:
+        raise AssertionError("aggregate preflight decoded a CV")
+
+    monkeypatch.setattr(app_module.base64, "b64decode", _unexpected_decode)
+    cvs = [
+        {"cv_id": "a", "filename": "a.txt", "content_b64": "eHl6"},
+        {"cv_id": "b", "filename": "b.txt", "content_b64": "eHl6"},
+    ]
+    resp = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert resp.status_code == 413
+
+
+def test_batch_allows_exactly_the_aggregate_decoded_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client()
+    version = _approved(client)
+    monkeypatch.setattr(app_module, "MAX_BATCH_DECODED_BYTES", 6)
+    cvs = [{"cv_id": "a", "filename": "a.txt", "content_b64": "UHl0aG9u"}]
+    start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
+    assert start.status_code == 200
+    assert _wait_done(client, start.json()["job_id"])["items"][0]["scorecard_id"] is not None
 
 
 def test_analyze_accepts_a_base64_pdf() -> None:

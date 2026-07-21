@@ -16,7 +16,8 @@ import base64
 import binascii
 import logging
 import secrets
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from ghirbal.adapters.inbound.http.middleware import (
 )
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BATCH_CVS,
+    MAX_BATCH_DECODED_BYTES,
     MAX_BODY_BYTES,
     MAX_CONTENT_CHARS,
     MAX_CV_B64_CHARS,
@@ -50,6 +52,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     SuggestedCriteriaOut,
     SuggestRequirementsRequest,
     batch_status_to_out,
+    declared_batch_decoded_bytes,
     rubric_to_out,
     to_response,
 )
@@ -64,6 +67,7 @@ from ghirbal.application.use_cases.batch_runner import BatchJobRunner
 from ghirbal.application.use_cases.batch_score import AnalysisPorts, Band, BatchCv
 from ghirbal.application.use_cases.classify_criteria import criteria_look_like_document
 from ghirbal.application.use_cases.create_rubric import create_rubric
+from ghirbal.application.use_cases.rubric_inputs import enforce_requirement_budget
 from ghirbal.application.use_cases.suggest_requirements import suggest_requirements
 from ghirbal.domain.errors import (
     CorruptRubric,
@@ -93,6 +97,7 @@ class _Deps:
     rubric_store: RubricStore
     batch_runner: BatchJobRunner
     entailment: EntailmentChecker | None = None
+    batch_decode_gate: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
@@ -126,9 +131,7 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
 
 
 def _stored_rubric_or_http(body: CreateRubricRequest, store: RubricStore) -> RubricOut:
-    # Map the use-case's typed failures to HTTP, kept out of the route so the registrar stays under
-    # the complexity budget: a dropped durable write is a SERVER fault (500, GHIRBAL-020); every
-    # other GhirbalError is bad client input (422).
+    # A dropped durable write is a server fault; typed input failures map to bounded client errors.
     try:
         rubric = create_rubric(
             body.must_have_text,
@@ -142,6 +145,8 @@ def _stored_rubric_or_http(body: CreateRubricRequest, store: RubricStore) -> Rub
     except PersistenceError as exc:
         logger.error("event=rubric_persist_failed exc_type=%s", "PersistenceError")
         raise HTTPException(status_code=500, detail="could not store the rubric") from exc
+    except ResourceLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except GhirbalError as exc:
         raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
     return rubric_to_out(rubric)
@@ -152,6 +157,10 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
 
     @api.post("/rubric")
     def create_rubric_route(body: CreateRubricRequest) -> RubricOut:
+        try:
+            enforce_requirement_budget(body.must_have_text, body.nice_to_have_text)
+        except ResourceLimitExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         # Don't manufacture requirements from a pasted document (the ADR-0022 sin) — symmetric with
         # /suggest refusing a CV in the JD box. The model decides by TYPE, not length (a long
         # criterion is legit; a newline-pasted document is all-short-lines). Detect FIRST and, if it
@@ -269,18 +278,24 @@ def _approved_rubric(version: str, store: RubricStore) -> Rubric:
 def _register_batch_routes(api: FastAPI, deps: _Deps) -> None:
     @api.post("/batch")
     def start_batch(body: BatchRequest) -> BatchStartOut:
+        declared_bytes = declared_batch_decoded_bytes(body.cvs)
+        if declared_bytes > MAX_BATCH_DECODED_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"batch decoded payload exceeds {MAX_BATCH_DECODED_BYTES} bytes",
+            )
         try:
             rubric = _approved_rubric(body.rubric_version, deps.rubric_store)
         except CorruptRubric as exc:
             raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
         except GhirbalError as exc:
             raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        cvs = tuple(_batch_cv(c) for c in body.cvs)
-        try:
-            job_id = deps.batch_runner.start(cvs, rubric)
-        except TooManyActiveJobs as exc:
-            # Shed load rather than grow unbounded (R-RUN-1); the client retries once one finishes.
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        with deps.batch_decode_gate:
+            cvs = tuple(_batch_cv(c) for c in body.cvs)
+            try:
+                job_id = deps.batch_runner.start(cvs, rubric)
+            except TooManyActiveJobs as exc:
+                raise HTTPException(status_code=429, detail=str(exc)) from exc
         return BatchStartOut(job_id=job_id, total=len(cvs))
 
     @api.get("/batch/{job_id}")
@@ -378,7 +393,7 @@ def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-con
     # can't slip past the header fast-path (red-team D3). Added LAST -> outermost, above the
     # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.
     api.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
-    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo, entailment))
+    runner = BatchJobRunner(AnalysisPorts(parser, backend, repo, entailment))  # bounds live jobs
     _register_routes(
         api, _Deps(parser, backend, repo, rubric_store, runner, entailment), csrf_token
     )

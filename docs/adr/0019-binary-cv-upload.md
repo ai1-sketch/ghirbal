@@ -29,12 +29,16 @@ a binary INPUT PATH** from the browser to those bytes.
    byte budget. A drift **test** asserts `schemas.MAX_CV_BYTES == Settings().max_cv_bytes` (an adapter
    must not import bootstrap — import-linter).
 
-4. **Wire body cap:** replace the ~400 MB formula with a **flat `MAX_BODY_BYTES = 512_000_000`**, and
-   enforce it BOTH by the Content-Length header (fast path, exists) AND by a **streaming counter** in
-   `guards` (`async for chunk in request.stream(): ... > cap → 413`) that closes the verified gap where
-   a chunked/absent/lying Content-Length skips the header check (`app.py:106`). *(Defense-in-depth: the
-   Origin+CSRF gate already fronts this, so only the real frontend or a token-holding local process
-   reaches it — see Residual Risk 2.)*
+   Batch admission now adds a fourth layer: the declared decoded-size sum must not exceed
+   `MAX_BATCH_DECODED_BYTES = 50_000_000`. The check runs before any base64 decode; malformed or
+   per-CV-oversize items retain their review-row behavior unless the valid aggregate itself is over.
+
+4. **Wire body cap:** `MAX_BODY_BYTES = 512_000_000` is a WIRE-byte budget, not a resident-memory
+   guarantee. The Content-Length check rejects a declared-oversize request before reading it; the
+   pure-ASGI `BodySizeLimitMiddleware` accounts chunks as they arrive. Its counter is aggregate
+   across concurrent requests, so one request or their combined in-flight bodies exceeding the cap
+   gets 413. JSON, pydantic, base64-decoded, parser, and model allocations are additional resident
+   memory; see Residual Risk 1.
 
 5. **Hostile-parser caps — the security bar (INV-4/7).** Every hostile file must become a **visible
    review row**, never OOM/hang/crash. Status:
@@ -72,13 +76,19 @@ a binary INPUT PATH** from the browser to those bytes.
   (good PDF + zip-bomb DOCX + hanging PDF) → one scored, two UNREADABLE, `done == total`.
 
 ## Residual risks the founder must accept to ship
-1. **Buffered-body peak memory.** base64-in-JSON buffers the whole body (≤512 MB) + pydantic strings +
-   decoded bytes — peak ≈ a small multiple of 512 MB, bounded and fail-closed but not streamed. Accept;
-   multipart/streaming is the named escape hatch.
-2. **The chunked-body wire cap is defense-in-depth, not a critical hole** — Origin + per-process CSRF
-   are checked before buffering, so reaching an unbounded buffer needs a valid token = the real
-   frontend (or a local attacker who already stole it). Do not let its "critical" framing displace the
-   parser caps + subprocess, which address the in-threat-model hostile-file surface.
+1. **Buffered JSON has bounded inputs, not a 512 MB resident-memory guarantee.** The 512,000,000-byte
+   limit is now one aggregate in-flight **wire** budget across concurrent requests. Separately, a
+   batch may retain at most 50,000,000 decoded CV bytes; decode-to-runner admission is serialized,
+   and the runner admits eight active jobs, so decoded payloads are bounded at `9 * 50,000,000 =
+   450,000,000` bytes including the one admission that may receive 429. These bounds overlap in time.
+   Resident memory also includes the raw JSON buffer, decoded Python strings, pydantic models,
+   temporary codec storage, and parser/model allocations. Their implementation-dependent overhead
+   is bounded by the input limits but is not a hard 512 MB ceiling.
+2. **A hard low peak-RAM guarantee requires a transport/job redesign.** Streaming multipart (or an
+   equivalent framed protocol) must reserve a process-wide byte budget before reading each file,
+   feed a bounded queue or private spool one CV at a time, and release reservations after parsing.
+   That removes simultaneous raw JSON + Unicode + base64 + decoded copies. Merely changing the
+   Content-Type while still materializing the complete batch would not close this residual.
 3. A native crash on a crafted file is **low-probability, high-impact** (PDFium/lxml are heavily fuzzed);
    the subprocess sandbox is the mitigation.
 
@@ -103,7 +113,8 @@ row with `unreadable=0`, i.e. the subprocess parse produced text); then **twice*
   `poll(timeout)` + `terminate`) wraps ONLY the native pdf/docx parsers; text stays in-process.
 - **Text ceilings + XXE pin** (item 5's ⬜): symmetric extracted-text caps; a behavioural test pins
   that python-docx does not resolve XML entities (a dep bump that re-enables it fails the test).
-- **Streaming wire body cap** (item 4): shipped as a pure-ASGI `BodySizeLimitMiddleware` — see D3.
+- **Streaming wire body cap** (item 4): shipped as a pure-ASGI `BodySizeLimitMiddleware`; it now
+  accounts the cap across concurrent in-flight requests — see D3 and the follow-up below.
 - **Frontend** (item 6): `b64.js` (dependency-free, `node --test`) + `batch.js` suffix branch +
   `index.html accept`.
 
@@ -148,3 +159,15 @@ out-of-scope observations; the founder ruled on both:
   the one response a client couldn't correlate. The middleware now reads the same correlation
   contextvar request-logging mints and sets `X-Request-Id` on the 413 (12-hex id, no CV content).
   *(commit 7ec6ad1)*
+
+**2026-07-21 resource-accounting follow-up (GHIRBAL-010, R-SEC-2 / INV-4/5).** A wire-size cap was
+incorrectly described as a resident-memory ceiling. The implementation now enforces a
+single-sourced `MAX_BATCH_DECODED_BYTES = 50_000_000` before base64 decoding, using declared field
+lengths (exact for valid base64, conservative for malformed input). Exceeding the aggregate budget
+returns 413 before any CV is decoded. Per-CV malformed/oversize input still becomes one visible
+review row, so INV-5 behavior is unchanged. Decode-to-runner admission is serialized, closing the
+race where many requests could decode before `BatchJobRunner` applied its eight-job cap. The ASGI
+wire counter is process-aggregate for the same reason. Tests pin the exact decoded boundary,
+pre-decode rejection, the `9 * 50 MB <= 512 MB` relationship, and concurrent wire admission. The
+remaining buffered-representation overhead is stated in Residual Risk 1; only the streaming redesign
+in Residual Risk 2 removes it.

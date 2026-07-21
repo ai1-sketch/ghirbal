@@ -12,7 +12,8 @@ import hashlib
 from dataclasses import dataclass
 
 from ghirbal.domain.cv import has_injection_markers
-from ghirbal.domain.errors import EmptyRubric
+from ghirbal.domain.errors import EmptyRubric, ResourceLimitExceeded
+from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
@@ -55,6 +56,10 @@ def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") 
     """Fold drafts into one unapproved Rubric: must-have first, ids R1..Rn, hashed version."""
     if not drafts:
         raise EmptyRubric("no requirements from any source")
+    if len(drafts) > MAX_REQUIREMENTS:
+        raise ResourceLimitExceeded(
+            f"{len(drafts)} requirements exceeds the {MAX_REQUIREMENTS}-requirement budget"
+        )
     ordered = sorted(drafts, key=_order_key)  # stable: input order preserved within each category
     requirements = tuple(
         Requirement(f"R{i}", d.text, d.category, source=d.source)

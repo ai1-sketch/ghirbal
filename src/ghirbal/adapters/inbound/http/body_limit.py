@@ -1,9 +1,9 @@
 """A pure-ASGI request-body size cap enforced as the body is received (ADR-0019, red-team D3).
 
 The Content-Length header check in ``app.py`` is a cheap fast-path, but a chunked / absent / lying
-Content-Length skips it. This middleware counts body bytes on the ``receive`` channel and, the
-moment the running total passes the cap, sends a single 413 and feeds the app an ``http.disconnect``
-so it stops reading — bounding real memory before the body is fully buffered.
+Content-Length skips it. This middleware accounts received bytes across concurrent requests and,
+when admitting a chunk would pass the cap, sends a 413 and feeds the app ``http.disconnect``. This
+bounds in-flight wire bytes; JSON parsing and decoded payload overhead are separate (R-SEC-2).
 It is pure ASGI (not ``BaseHTTPMiddleware``) so it wraps ``receive`` without consuming the stream:
 under the cap the app reads the body normally.
 
@@ -20,6 +20,7 @@ mid-response is a protocol error) and would need this revisited.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 from starlette.requests import ClientDisconnect
@@ -35,28 +36,41 @@ logger = logging.getLogger(__name__)
 
 
 class BodySizeLimitMiddleware:
-    """Reject any HTTP request whose body exceeds ``max_bytes``, counted as it arrives."""
+    """Reject when one body or all concurrent in-flight bodies exceed ``max_bytes``."""
 
     def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
         self._app = app
         self._max_bytes = max_bytes
+        self._in_flight_bytes = 0
+        self._lock = threading.Lock()
+
+    def _reserve(self, size: int) -> bool:
+        with self._lock:
+            if self._in_flight_bytes + size > self._max_bytes:
+                return False
+            self._in_flight_bytes += size
+            return True
+
+    def _release(self, size: int) -> None:
+        with self._lock:
+            self._in_flight_bytes -= size
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":  # websockets/lifespan carry no HTTP body — pass through
             await self._app(scope, receive, send)
             return
 
-        total = 0
+        reserved = 0
         rejected = False
 
         async def counting_receive() -> Message:
-            nonlocal total, rejected
+            nonlocal reserved, rejected
             if rejected:  # already answered with 413 — starve the app so it unwinds
                 return {"type": "http.disconnect"}
             message = await receive()
             if message["type"] == "http.request":
-                total += len(message.get("body", b""))
-                if total > self._max_bytes:
+                chunk_size = len(message.get("body", b""))
+                if not self._reserve(chunk_size):
                     rejected = True
                     # The disconnect we feed makes the inner app produce a 400 that we then swallow;
                     # record the REAL client status so the outer request-logging (nested inside this
@@ -79,6 +93,7 @@ class BodySizeLimitMiddleware:
                     )
                     await response(scope, receive, send)
                     return {"type": "http.disconnect"}
+                reserved += chunk_size
             return message
 
         async def guarded_send(message: Message) -> None:
@@ -93,3 +108,5 @@ class BodySizeLimitMiddleware:
             # disconnect (rejected is False) is a real error and must still propagate.
             if not rejected:
                 raise
+        finally:
+            self._release(reserved)

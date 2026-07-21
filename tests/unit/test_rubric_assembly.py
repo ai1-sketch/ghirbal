@@ -9,7 +9,8 @@ from ghirbal.application.use_cases.rubric_inputs import (
     nice_to_have_drafts,
     suggested_lines,
 )
-from ghirbal.domain.errors import EmptyRubric
+from ghirbal.domain.errors import EmptyRubric, ResourceLimitExceeded
+from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric_assembly import RequirementDraft, assemble_rubric
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
@@ -62,6 +63,13 @@ def test_version_is_deterministic_and_content_sensitive() -> None:
 def test_empty_drafts_fail_closed() -> None:
     with pytest.raises(EmptyRubric):
         assemble_rubric(())
+
+
+def test_requirement_budget_allows_the_boundary_and_fails_closed_over_it() -> None:
+    at_limit = tuple(_draft(f"requirement {index}") for index in range(MAX_REQUIREMENTS))
+    assert len(assemble_rubric(at_limit).requirements) == MAX_REQUIREMENTS
+    with pytest.raises(ResourceLimitExceeded, match="requirement budget"):
+        assemble_rubric(at_limit + (_draft("one too many"),))
 
 
 def test_typed_lines_become_must_have_typed_drafts() -> None:

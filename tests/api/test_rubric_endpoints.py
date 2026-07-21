@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
+from ghirbal.adapters.inbound.http import app as app_module
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
@@ -11,6 +13,7 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryRubricStore,
     InMemoryScorecardRepository,
 )
+from ghirbal.domain.limits import MAX_REQUIREMENTS
 
 
 def _client(backend: FakeInferenceBackend | None = None) -> TestClient:
@@ -35,6 +38,27 @@ def test_create_rubric_returns_version_and_pending_requirements() -> None:
     assert [r["text"] for r in data["requirements"]] == ["5 years Python", "UAE driving license"]
     assert all(r["category"] == "must_have" for r in data["requirements"])
     assert all(r["source"] == "typed" for r in data["requirements"])
+
+
+def test_over_limit_rubric_is_413_before_the_wrong_box_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _unexpected(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError("over-limit rubric reached the model")
+
+    monkeypatch.setattr(app_module, "criteria_look_like_document", _unexpected)
+    must_have = "\n".join(f"requirement {index}" for index in range(MAX_REQUIREMENTS))
+    resp = _client().post(
+        "/rubric", json={"must_have_text": must_have, "nice_to_have_text": "one too many"}
+    )
+    assert resp.status_code == 413
+
+
+def test_http_rubric_allows_exactly_the_requirement_budget() -> None:
+    criteria = "\n".join(f"requirement {index}" for index in range(MAX_REQUIREMENTS))
+    resp = _client().post("/rubric", json={"must_have_text": criteria, "force_criteria": True})
+    assert resp.status_code == 200
+    assert len(resp.json()["requirements"]) == MAX_REQUIREMENTS
 
 
 def test_kept_suggested_lines_are_badged_jd_extracted_at_the_gate() -> None:

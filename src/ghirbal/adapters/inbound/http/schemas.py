@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
 from ghirbal.application.use_cases.batch_score import classify_band
-from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
+from ghirbal.domain.limits import (
+    MAX_BATCH_DECODED_BYTES,
+    MAX_CV_BYTES,
+    MAX_CV_TEXT_CHARS,
+)
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 from ghirbal.domain.value_objects import (
@@ -36,11 +40,12 @@ TEST_GATE_MIN_CVS = 5
 # when one CV is oversize, dropping the rest (INV-5, red-team D2). The aggregate request body is
 # bounded separately by BodySizeLimitMiddleware.
 MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
+_BASE64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 
-# A flat resident-memory ceiling for ANY request body. Enforced by BodySizeLimitMiddleware, which
-# counts bytes as they arrive, so a chunked/absent/lying Content-Length can't buffer past it (a
-# Content-Length header check is a cheap fast-path on top). Flat, not a per-CV formula: bounds real
-# RAM rather than "rejecting only the impossible" (ADR-0019, red-team D3).
+# An aggregate in-flight WIRE-byte ceiling, not a resident-memory guarantee. BodySizeLimitMiddleware
+# counts bytes across concurrent requests as they arrive; JSON strings, pydantic objects, and up to
+# MAX_BATCH_DECODED_BYTES per admitted batch add resident overhead (ADR-0019). Streaming multipart
+# ingestion is required to avoid those simultaneous representations entirely.
 MAX_BODY_BYTES = 512_000_000
 
 
@@ -220,6 +225,47 @@ class BatchCvIn(BaseModel):
 class BatchRequest(BaseModel):
     rubric_version: str = Field(min_length=1, max_length=128)
     cvs: list[BatchCvIn] = Field(min_length=1, max_length=MAX_BATCH_CVS)
+
+
+def _declared_cv_decoded_bytes(item: BatchCvIn) -> int:
+    """Decoded-size upper bound without allocating a base64 result; invalid items stay per-item."""
+    if (item.content is None) == (item.content_b64 is None):
+        return 0
+    if item.content is not None:
+        if len(item.content) > MAX_CONTENT_CHARS:
+            return 0  # _cv_bytes turns this one item into a review row before encoding
+        try:
+            return len(item.content.encode("utf-8"))
+        except UnicodeEncodeError:
+            return 0  # same per-item failure path as _cv_bytes (INV-4/5)
+    return _declared_base64_decoded_bytes(item.content_b64 or "")
+
+
+def _declared_base64_decoded_bytes(encoded: str) -> int:
+    """Exact for valid base64; a safe allocation upper bound for malformed input."""
+    b64_chars = len(encoded)
+    if b64_chars > MAX_CV_B64_CHARS:
+        return 0  # _cv_bytes rejects before decode; it consumes no decoded-byte budget
+    upper_bound = 3 * ((b64_chars + 3) // 4)
+    if b64_chars % 4:
+        return upper_bound  # malformed input still gets a safe allocation upper bound
+    padding = 2 if encoded.endswith("==") else int(encoded.endswith("="))
+    content_end = b64_chars - padding
+    if encoded.find("=") not in {-1, content_end}:
+        return upper_bound
+    if any(encoded[index] not in _BASE64_ALPHABET for index in range(content_end)):
+        return upper_bound
+    return max(0, (b64_chars // 4) * 3 - padding)
+
+
+def declared_batch_decoded_bytes(cvs: list[BatchCvIn]) -> int:
+    """Sum the bytes a valid batch could decode before any base64 decode is attempted."""
+    total = 0
+    for cv in cvs:
+        total += _declared_cv_decoded_bytes(cv)
+        if total > MAX_BATCH_DECODED_BYTES:
+            return total  # enough for the HTTP 413 decision; do no more hostile-input work
+    return total
 
 
 class BatchStartOut(BaseModel):
