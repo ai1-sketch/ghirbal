@@ -1,6 +1,7 @@
 // Click-to-expand evidence (INV-3). A scored row reveals each requirement's verdict + the applicant's
 // OWN anchored quotes, fetched lazily on first open (one request per row a human reads, never N+1).
 
+import { getJson } from "./api.js";
 import { chip } from "./dom.js";
 import { rubricById } from "./state.js";
 import { VERDICT_AR } from "./vocab.js";
@@ -31,7 +32,7 @@ async function loadEvidence(item, detail) {
   detail.dataset.loaded = "1"; // set before the await so a fast double-click can't double-fetch
   detail.textContent = "يقرأ الأدلّة…";
   try {
-    const resp = await fetch("/scorecard/" + item.scorecard_id);
+    const resp = await getJson("/scorecard/" + item.scorecard_id);
     if (!resp.ok) throw new Error("scorecard unreadable");
     const card = await resp.json();
     detail.textContent = "";

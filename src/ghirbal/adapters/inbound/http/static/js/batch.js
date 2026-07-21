@@ -2,7 +2,7 @@
 // batch as separate steps (ADR-0024). The poller fails closed — a gone/failed job stops it, never a
 // silent forever-spin (INV-4).
 
-import { postJson } from "./api.js";
+import { getJson, postJson } from "./api.js";
 import { bytesToB64 } from "./b64.js";
 import { maxBatchCvs } from "./config.js";
 import { cvsEl, resultEl } from "./dom.js";
@@ -95,7 +95,7 @@ function readOne(file, idx) {
 async function pollBatch(jobId, isCurrent) {
   for (;;) {
     if (!isCurrent()) return null; // an abandoned run's poll stops writing the moment it's superseded
-    const resp = await fetch("/batch/" + jobId);
+    const resp = await getJson("/batch/" + jobId);
     if (!isCurrent()) return null;
     if (!resp.ok) {
       renderFailure("تعذّرت متابعة الفرز."); // job gone — never spin, never dead-end (INV-4/5)

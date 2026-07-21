@@ -27,48 +27,76 @@ logger = logging.getLogger(__name__)
 Handler = Callable[[Request], Awaitable[Response]]
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
+# Set on EVERY response — happy path AND the guards' early 403/413 — so none leaves without them
+# (red-team: the early returns used to skip the header block). `Cache-Control: no-store` keeps a
+# PII-bearing GET (/scorecard, /batch return the applicant's CV text) out of a shared/kiosk machine
+# on-disk browser cache after the app closes (R-SEC-1, R-PII-1).
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Pragma": "no-cache",
+}
+
+
+def _secure(response: Response) -> Response:
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
+# The page, the liveness probe, and bundled static assets are loaded by the browser BEFORE it holds
+# the token (the page SERVES the token), so they cannot carry it. Every OTHER route is a data API
+# requiring the per-launch session credential (R-SEC-1: the credential is required on APIs,
+# reads included — not only on the state-changing subset that also needs CSRF).
+_CREDENTIAL_EXEMPT = frozenset({"/", "/health"})
+
+
+def _requires_credential(path: str) -> bool:
+    return path not in _CREDENTIAL_EXEMPT and not path.startswith("/static/")
+
 
 def install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
     @api.middleware("http")
     async def guards(request: Request, call_next: Handler) -> Response:
-        # CSRF, two locks: a state-changing request must carry a loopback Origin (a MISSING one is
-        # rejected too — a real browser sends Origin on same-origin POST, R-SEC-1/FIX-6) AND the
-        # per-process token served in the page, so only the human-rendered UI can drive a mutation.
+        path = request.url.path
+        # A state-changing request additionally needs a loopback Origin (CSRF; a MISSING one is
+        # rejected too — a real browser sends Origin on same-origin POST, R-SEC-1/FIX-6), and gets a
+        # cheap declared-size fast-path before the body is read.
         if request.method in _MUTATING:
             origin = request.headers.get("origin")
             if origin is None or urlparse(origin).hostname not in host_set:
                 logger.warning(
                     "event=guard_rejected method=%s route=%s status=403 reason=%s",
                     request.method,
-                    request.url.path,
+                    path,
                     "bad_origin",
                 )
-                return Response("request origin missing or not allowed", status_code=403)
-            if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), csrf_token):
-                logger.warning(
-                    "event=guard_rejected method=%s route=%s status=403 reason=%s",
-                    request.method,
-                    request.url.path,
-                    "csrf",
-                )
-                return Response("missing or invalid CSRF token", status_code=403)
-            # Fast-path: reject by the DECLARED size before the body is read at all. This is only a
-            # cheap optimization for the honest-header case; a chunked/absent/lying Content-Length
-            # skips it and is caught instead by BodySizeLimitMiddleware, which counts real bytes as
-            # they arrive (the actual bound, red-team D3).
+                return _secure(Response("request origin missing or not allowed", status_code=403))
+            # Fast-path: reject by the DECLARED size before the body is read at all. A chunked /
+            # absent / lying Content-Length skips it and is caught by BodySizeLimitMiddleware
+            # counting real bytes as they arrive (the actual bound, red-team D3).
             declared = request.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
                 logger.warning(
                     "event=guard_rejected method=%s route=%s status=413 reason=%s",
                     request.method,
-                    request.url.path,
+                    path,
                     "oversized",
                 )
-                return Response("request body too large", status_code=413)
-        response = await call_next(request)
-        response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
+                return _secure(Response("request body too large", status_code=413))
+        # The per-launch session credential — required on EVERY data API, reads included, so a
+        # malicious local page cannot read a scorecard's CV PII even if it learns the id (R-SEC-1).
+        if _requires_credential(path) and not secrets.compare_digest(
+            request.headers.get("x-csrf-token", ""), csrf_token
+        ):
+            logger.warning(
+                "event=guard_rejected method=%s route=%s status=403 reason=%s",
+                request.method,
+                path,
+                "csrf",
+            )
+            return _secure(Response("missing or invalid session credential", status_code=403))
+        return _secure(await call_next(request))
 
 
 def install_request_logging(api: FastAPI) -> None:

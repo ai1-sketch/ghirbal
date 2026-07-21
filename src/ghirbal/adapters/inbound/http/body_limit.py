@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse
 
+from ghirbal.adapters.inbound.http.middleware import SECURITY_HEADERS
 from ghirbal.application.correlation import request_id_var
 
 if TYPE_CHECKING:
@@ -72,7 +73,9 @@ class BodySizeLimitMiddleware:
                     response = PlainTextResponse(
                         "request body too large",
                         status_code=413,
-                        headers={"X-Request-Id": request_id_var.get()},
+                        # This 413 is emitted OUTSIDE the guards middleware, so stamp the same
+                        # security headers here or it would ship without them (red-team).
+                        headers={"X-Request-Id": request_id_var.get(), **SECURITY_HEADERS},
                     )
                     await response(scope, receive, send)
                     return {"type": "http.disconnect"}
