@@ -15,7 +15,6 @@ from __future__ import annotations
 import collections
 import contextlib
 import hashlib
-import http.client
 import logging
 import re
 import subprocess
@@ -50,16 +49,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     the proxy-less opener alone doesn't stop that (INV-1). We only probe a loopback llama-server,
     which answers directly (200/503) and never redirects, so refusing all redirects is free here."""
 
-    def redirect_request(  # noqa: PLR0913 — signature is fixed by urllib's base handler
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: http.client.HTTPMessage,
-        newurl: str,
-    ) -> None:
-        return None  # -> urllib raises the 3xx as an HTTPError instead of following it off-box
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        # urllib passes (req, fp, code, msg, headers, newurl); we ignore all and refuse — so it
+        # raises the 3xx as an HTTPError instead of following it off-box.
+        return None
 
 
 # The model server is always loopback (INV-1). urllib.request.urlopen consults the ambient

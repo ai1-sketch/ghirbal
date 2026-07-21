@@ -8,16 +8,16 @@ Like the PDF sibling it ALSO detects text a human CANNOT see and FLAGS the CV fo
 (INV-4/5: a flag, never a reject; the hidden text is kept so the reviewer can see it). The measured
 real-world attack on CV screeners is hidden CONTENT (fake skills/experience), not hidden prompts, so
 text-level sanitization is blind to it — the characters are ordinary, only their PAINTING hides
-them. Two DIRECT vectors are caught, scanned across EVERY run that contributes to the text — body,
-tables, headers/footers, AND runs nested in a ``<w:hyperlink>`` (which ``paragraph.runs`` omits
-though ``paragraph.text`` includes them — a one-click evasion otherwise): a directly-applied
-"hidden" font effect (``<w:vanish>``) and sub-4pt keyword-stuffing runs (mirrors PDF's tiny-font).
+them. Direct-formatting vectors are caught, scanned across EVERY run that contributes to the text —
+body, tables, headers/footers, AND runs nested in a ``<w:hyperlink>`` (which ``paragraph.runs``
+omits though ``paragraph.text`` includes them — a one-click evasion otherwise): the "hidden" font
+effect (``<w:vanish>``) and its forced-vanish twin (``<w:specVanish>``), plus sub-4pt stuffing.
 CEILINGS (documented, not silently covered): (1) white-on-white / same-as-background text COLOUR is
 not modelled — python-docx exposes no composited render to sample the way PyMuPDF does (ADR-0026);
-(2) ``<w:vanish>`` INHERITED from a character/paragraph STYLE (not direct run formatting) is not
-resolved — ``run.font.hidden`` reads direct formatting only, and walking the full style/basedOn
-chain is a semantic pass we don't do here; (3) drawing-canvas text-box content is not extracted. All
-are known gaps, honestly stated, not pretended away.
+(2) vanish/specVanish INHERITED from a character/paragraph STYLE (not direct run formatting) is not
+resolved — the checks read direct formatting only, and walking the full style/basedOn chain is a
+semantic pass we don't do here; (3) drawing-canvas text-box content is not extracted. All are known
+gaps, honestly stated, not pretended away.
 """
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # ^ python-docx ships no type stubs; its use is confined to this adapter (R-ARCH-1).
@@ -31,6 +31,7 @@ from typing import Any
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml.ns import qn
 
 from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
@@ -49,14 +50,19 @@ _MIN_VISIBLE_PT = 4.0
 def _run_hidden(run: Any) -> bool:
     """Is this run painted so a human cannot read it? An empty run hides nothing.
 
-    Two unambiguous, zero-heuristic vectors: Word's explicit "Hidden" font effect (``<w:vanish>``,
-    which literally means "do not display"), and an explicitly-set sub-4pt size. ``font.hidden`` /
-    ``font.size`` are ``None`` when unset (inherit a normal style) — only a positive setting hides.
+    Zero-heuristic, direct-formatting vectors: Word's "Hidden" font effect (``<w:vanish>``) AND its
+    forced-vanish twin (``<w:specVanish>``, which ``font.hidden`` is blind to — it maps only to
+    ``<w:vanish>`` — and which, unlike vanish, cannot even be revealed via "Show Hidden Text"), plus
+    an explicitly-set sub-4pt size. ``font.hidden`` / ``font.size`` are ``None`` when unset (inherit
+    a normal style) — only a positive setting hides.
     """
     if not run.text.strip():
         return False
-    if run.font.hidden is True:  # <w:vanish> — the literal "Hidden" font effect
+    if run.font.hidden is True:  # <w:vanish> — the toggle-able "Hidden" font effect
         return True
+    rpr = run._element.rPr  # noqa: SLF001 — python-docx exposes specVanish only at the XML level
+    if rpr is not None and rpr.find(qn("w:specVanish")) is not None:
+        return True  # <w:specVanish> — forced-vanish twin font.hidden can't see
     size = run.font.size  # None => inherits a normal style size; only an explicit tiny size hides
     return size is not None and size.pt < _MIN_VISIBLE_PT
 
