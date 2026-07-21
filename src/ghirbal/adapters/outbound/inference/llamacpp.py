@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import httpx
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.domain.errors import BackendTimeout, BackendUnavailable, InvalidBackendResponse
+from ghirbal.domain.limits import LOOPBACK_HOSTS
 from ghirbal.domain.value_objects import ProvenanceTrust
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -49,6 +51,11 @@ class LlamaCppBackend:
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        # INV-1 made STRUCTURAL: reject a non-loopback base_url so a DIRECT caller (bypassing the
+        # Settings validator) can't send the CV-prompt POST off the device (red-team). Composition
+        # validates the URL; this covers a direct caller.
+        if urlparse(self._base_url).hostname not in LOOPBACK_HOSTS:
+            raise ValueError(f"inference base_url must be loopback (INV-1); got {base_url!r}")
         self._model_id = model_id
         self._model_sha256 = model_sha256
         # How far to trust that hash (decided by the composition root, which knows whether the app

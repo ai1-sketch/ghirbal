@@ -37,6 +37,14 @@ def _backend(
     )
 
 
+def test_non_loopback_base_url_is_rejected() -> None:
+    # INV-1 made structural: a direct caller (bypassing the Settings validator) cannot point the
+    # CV-prompt POST off the device — the adapter refuses a non-loopback base_url at construction.
+    for url in ("https://outside.example", "http://192.168.1.5:8080"):
+        with pytest.raises(ValueError, match="loopback"):
+            LlamaCppBackend(url, "m", "0" * 64)
+
+
 def test_infer_returns_content_and_provenance() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"content": '{"requirements": []}'})

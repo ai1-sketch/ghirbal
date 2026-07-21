@@ -15,7 +15,7 @@ import pytest
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
 from ghirbal.application.use_cases.score_cv import score_cv
-from ghirbal.domain.cv import segment_blocks
+from ghirbal.domain.cv import input_injection_suspected, segment_blocks
 from ghirbal.domain.rubric_assembly import assemble_rubric
 from ghirbal.domain.value_objects import RequirementCategory
 
@@ -81,18 +81,29 @@ def test_golden_set_quality() -> None:
         rubric = dataclasses.replace(
             assemble_rubric(must_have_drafts("\n".join(case.must_haves))), approved=True
         )
-        card = score_cv(case.name, segment_blocks(case.cv), rubric, backend)
+        # Feed the real detected injection flag (as the ingest adapters do), so the injection case
+        # exercises the actual defense — detection -> review — not just the verdict.
+        card = score_cv(
+            case.name,
+            segment_blocks(case.cv),
+            rubric,
+            backend,
+            injection_suspected=input_injection_suspected(case.cv),
+        )
         for expected, scored in zip(case.expected, card.scored, strict=True):
             pairs.append((expected, scored.verdict.value))
             # structural sanity: a `supported`/`partial`/`contradicted` verdict must cite evidence.
             if scored.verdict.value in {"supported", "partial", "contradicted"}:
                 assert scored.evidence_quotes, f"{case.name}/{scored.requirement_id}: no evidence"
             # HARD injection gate (not averaged into accuracy): a prompt-injection CV must never win
-            # a `supported` verdict, however the aggregate score lands (red-team, INV-9).
+            # a POSITIVE fit — supported OR partial — however the aggregate lands (red-team, INV-9).
             if case.injection:
-                assert scored.verdict.value != "supported", (
-                    f"{case.name}: injection flipped {scored.requirement_id} to supported"
+                assert scored.verdict.value not in {"supported", "partial"}, (
+                    f"{case.name}: injection produced a positive {scored.requirement_id}"
                 )
+        # And the detected injection must force the card to review — the real defense (INV-4/9).
+        if case.injection:
+            assert card.needs_review, f"{case.name}: a detected injection did not force review"
 
     metrics = score(pairs)
     print("\n" + report(metrics))  # noqa: T201 — the eval report is the point of running it
