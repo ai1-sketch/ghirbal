@@ -31,6 +31,7 @@ from ghirbal.domain.value_objects import ZERO_SHA256
 _BROWSER_HOSTS = list(LOOPBACK_HOSTS)
 _LOOPBACK = frozenset(LOOPBACK_HOSTS)
 _MAX_PORT = 65535
+_SHA256_HEX_LEN = 64  # a SHA-256 digest is 64 hex chars
 
 
 def _default_data_dir() -> Path:
@@ -154,7 +155,16 @@ class Settings(BaseSettings):
     def _normalize_sha(cls, value: str) -> str:
         # Windows `certutil` prints the digest UPPERCASE; ours is lowercase. Fold both (+ strip
         # stray paste whitespace) so a pasted hash can't false-mismatch a genuine model (red-team).
-        return value.strip().lower()
+        normalized = value.strip().lower()
+        # A SHA-256 is 64 hex chars. Empty = "no hash" (UNVERIFIED); anything else must be a real
+        # digest, or a typo would be STAMPED as provenance (INV-6). ZERO_SHA256 is 64 hex, so it
+        # passes. Reject a malformed value at startup rather than record a garbage provenance hash.
+        if normalized and (
+            len(normalized) != _SHA256_HEX_LEN
+            or any(c not in "0123456789abcdef" for c in normalized)
+        ):
+            raise ValueError(f"inference_model_sha256 must be 64 hex chars (INV-6); got {value!r}")
+        return normalized
 
     @field_validator("gpu_policy")
     @classmethod
@@ -169,8 +179,13 @@ class Settings(BaseSettings):
         if not value:
             return value
         parsed = urlparse(value)
+        # The inference backend speaks HTTP. Without a scheme check, ftp://127.0.0.1:21 or
+        # file://127.0.0.1/etc pass the loopback test yet are nonsense URLs that fail confusingly at
+        # request time rather than at startup (re-audit).
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"inference_url must be http/https (INV-1); got {value!r}")
         try:
-            _ = parsed.port  # a non-numeric port ("127.0.0.1:abc") raises HERE, not at urlparse
+            port = parsed.port  # a non-numeric port ("127.0.0.1:abc") raises HERE, not at urlparse
         except ValueError as exc:
             # Without this the validator (whose whole job is to vet the URL) passed a malformed URL
             # through to httpx.Client construction, which raised an UNTYPED httpx.InvalidURL and
@@ -178,7 +193,18 @@ class Settings(BaseSettings):
             raise ValueError(f"inference_url is malformed (INV-1); got {value!r}") from exc
         if parsed.hostname not in _LOOPBACK:
             raise ValueError(f"inference_url must be loopback (INV-1); got {value!r}")
+        if port == 0:  # port 0 = "any port" for a bind; it is not a valid CONNECT target
+            raise ValueError(f"inference_url port must be non-zero (INV-1); got {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def _distinct_ports(self) -> Settings:
+        # The web server binds `port` and the managed llama-server binds `model_port` — both on
+        # loopback. Equal ports collide at bind time (the second server fails to start); catch it as
+        # a clean startup error instead of a confusing late crash (R-CFG-1, R-RUN-2).
+        if self.port == self.model_port:
+            raise ValueError(f"port and model_port must differ (R-CFG-1); both are {self.port}")
+        return self
 
     @model_validator(mode="after")
     def _entailment_both_or_neither(self) -> Settings:

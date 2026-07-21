@@ -118,3 +118,45 @@ def test_unc_data_dir_is_rejected() -> None:
 def test_local_absolute_data_dir_is_accepted(tmp_path: Path) -> None:
     # INV-1/R-DATA-3: an ordinary local absolute directory remains the supported storage target.
     assert Settings(data_dir=tmp_path).data_dir == tmp_path
+
+
+def test_inference_url_rejects_a_non_http_scheme() -> None:
+    # INV-1: ftp://127.0.0.1:21 or file://127.0.0.1/etc pass the loopback host test yet are nonsense
+    # inference URLs — reject at startup, not confusingly at request time (Wave-5 re-audit).
+    for url in ("ftp://127.0.0.1:21", "file://127.0.0.1/etc"):
+        with pytest.raises(ValidationError, match="http/https"):
+            Settings(inference_url=url)
+
+
+def test_inference_url_rejects_port_zero() -> None:
+    # Port 0 means "any port" for a bind; it is not a valid CONNECT target (Wave-5 re-audit).
+    with pytest.raises(ValidationError, match="non-zero"):
+        Settings(inference_url="http://127.0.0.1:0")
+
+
+def test_https_inference_url_is_accepted() -> None:
+    assert (
+        Settings(inference_url="https://127.0.0.1:8080").inference_url == "https://127.0.0.1:8080"
+    )
+
+
+def test_port_and_model_port_must_differ() -> None:
+    # Both bind loopback; equal ports collide at bind time -> a clean startup error, not a late
+    # crash where the second server silently fails to start (R-CFG-1, R-RUN-2; Wave-5 re-audit).
+    with pytest.raises(ValidationError, match="must differ"):
+        Settings(port=8756, model_port=8756)
+
+
+def test_malformed_model_sha256_is_rejected() -> None:
+    # A typo'd digest must not be STAMPED as provenance (INV-6): a non-hex or wrong-length value
+    # fails at startup instead of recording a garbage hash (Wave-5 re-audit).
+    for sha in ("not-a-sha", "abc123", "z" * 64):
+        with pytest.raises(ValidationError, match="64 hex"):
+            Settings(inference_model_sha256=sha)
+
+
+def test_valid_and_empty_model_sha256_are_accepted() -> None:
+    # A real 64-hex digest (and the all-zero "no hash" sentinel, and empty) still normalize + pass.
+    assert Settings(inference_model_sha256="A" * 64).inference_model_sha256 == "a" * 64
+    assert Settings(inference_model_sha256="").inference_model_sha256 == ""
+    assert Settings(inference_model_sha256="0" * 64).inference_model_sha256 == "0" * 64
