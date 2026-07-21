@@ -9,6 +9,8 @@ it reads as a defense in the ADR while doing nothing in the product.
 from __future__ import annotations
 
 import json
+import time
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -73,3 +75,33 @@ def test_the_same_request_without_a_checker_is_not_flagged_by_grounding() -> Non
     # would be reading someone else's flag as proof our port is wired.
     body = _analyze(_client(None))
     assert body["needs_review"] is False
+
+
+def _batch_item(client: TestClient) -> dict[str, Any]:
+    version = client.post("/rubric", json={"must_have_text": "python"}).json()["version"]
+    client.post(f"/rubric/{version}/approve")
+    cv = {"cv_id": "c1", "content": _CV, "filename": "cv.txt"}
+    start = client.post("/batch", json={"rubric_version": version, "cvs": [cv]})
+    assert start.status_code == 200, start.text
+    job_id = start.json()["job_id"]
+    for _ in range(250):
+        data: dict[str, Any] = client.get(f"/batch/{job_id}").json()
+        if data["status"] == "done":
+            item: dict[str, Any] = data["items"][0]
+            return item
+        time.sleep(0.02)
+    raise AssertionError("batch did not finish in time")
+
+
+def test_grounding_is_wired_through_the_batch_endpoint_too() -> None:
+    # /analyze is covered above, but /batch is the PRIMARY path (a recruiter scores many CVs at
+    # once) and runs score_cv through the batch_runner — a DIFFERENT seam. A checker dropped there
+    # would go unnoticed by the /analyze tests. The disagreeing checker must force review here too.
+    item = _batch_item(_client(FakeEntailmentChecker(Entailment.NOT_ENTAILED)))
+    assert item["summary"]["needs_review"] is True
+
+
+def test_the_batch_path_without_a_checker_is_not_flagged_by_grounding() -> None:
+    # The control for the batch seam — the same clean CV is not flagged when no checker is wired.
+    item = _batch_item(_client(None))
+    assert item["summary"]["needs_review"] is False

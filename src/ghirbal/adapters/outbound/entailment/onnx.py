@@ -102,17 +102,30 @@ class OnnxEntailmentChecker:
     """Local NLI over ONNX Runtime. Loads the model once; `check` is a pure forward pass."""
 
     def __init__(self, model_path: Path, tokenizer_path: Path, *, threads: int = 4) -> None:
+        # INV-1, egress channel 2: the Windows onnxruntime wheels ship ETW/telemetry ON by default.
+        # It is NATIVE (not a Python socket), so block_network can't see it and the CPU pin below
+        # doesn't touch it. The switch is a MODULE-level global (not a SessionOptions method), so it
+        # turns telemetry off for all onnxruntime use in the process — which is only this adapter.
+        ort.disable_telemetry_events()
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
-        # INV-1: pin the CPU provider. onnxruntime advertises AzureExecutionProvider by default --
-        # a provider that would send text to a remote endpoint. Naming the list is what keeps a
-        # CV on this machine; never let it fall back to whatever happens to be installed.
+        # INV-1, egress channel 1: pin the CPU provider. With providers=None onnxruntime picks
+        # WHATEVER execution provider is installed (a GPU/remote one could route a CV off-device).
+        # Naming the list keeps a CV on this machine; never fall back to the installed default.
         self._session = ort.InferenceSession(
             str(model_path), options, providers=["CPUExecutionProvider"]
         )
         self._input_names = {i.name for i in self._session.get_inputs()}
         self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self._tokenizer.enable_truncation(max_length=_MAX_TOKENS)
+        # only_first, NOT the default longest_first: truncate ONLY the premise (the untrusted CV
+        # evidence), never the hypothesis (the human's rubric claim). longest_first would silently
+        # clip a long claim to a partial one the premise trivially entails — a false "grounded". The
+        # fail-safe is STRUCTURAL, not a monotonicity claim about NLI: grounding only ever ADDS a
+        # review (it fires on NOT_ENTAILED; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
+        # can remove a review that would otherwise fire. A pathological >512-token hypothesis can't
+        # be truncated here, so encode() (below, inside the try) raises -> UNKNOWN, never a
+        # partial-claim verdict.
+        self._tokenizer.enable_truncation(max_length=_MAX_TOKENS, strategy="only_first")
 
     def check(self, request: EntailmentRequest) -> EntailmentResult:
         if _is_duration(request.hypothesis):

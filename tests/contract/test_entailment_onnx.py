@@ -114,6 +114,32 @@ def test_a_requirement_asking_for_an_amount_is_refused_not_guessed(
     ) is (Entailment.UNKNOWN)
 
 
+def test_only_the_premise_is_truncated_never_the_rubric_hypothesis(
+    checker: OnnxEntailmentChecker,
+) -> None:
+    # only_first: a premise past 512 tokens is truncated but the hypothesis (the human's rubric
+    # claim) is judged in FULL — a truncated claim would be a meaningless entailment. Pin the config
+    # so a future edit can't silently fall back to longest_first (which could cut the claim).
+    trunc = checker._tokenizer.truncation  # noqa: SLF001
+    assert trunc is not None
+    assert trunc["strategy"] == "only_first"
+    assert trunc["max_length"] == 512
+    # Behavioural: a genuine match whose evidence sits early, followed by 512+ tokens of filler,
+    # still entails — right-truncation drops the filler tail, keeps the evidence + the full claim.
+    long_premise = "AWS Certified Solutions Architect - Associate, issued March 2022. " + (
+        "additional project experience. " * 2000
+    )
+    assert _verdict(checker, long_premise, "AWS certification") is not Entailment.NOT_ENTAILED
+
+
+def test_a_giant_rubric_requirement_fails_safe_to_unknown(checker: OnnxEntailmentChecker) -> None:
+    # only_first cannot truncate the hypothesis, so a >512-token requirement over-runs the budget:
+    # encode() raises -> caught -> UNKNOWN (fail-safe), never a verdict on a mutilated claim. Guards
+    # the documented promise against a future tokenizers that silently clipped the hypothesis.
+    giant_requirement = "Python " * 600  # ~600 tokens, well past the 512 budget
+    assert _verdict(checker, "some premise text", giant_requirement) is Entailment.UNKNOWN
+
+
 def test_it_never_reaches_the_network(checker: OnnxEntailmentChecker) -> None:
     # INV-1. onnxruntime advertises AzureExecutionProvider by default — a provider that would ship
     # CV text to a remote endpoint. The adapter must name CPU explicitly, not inherit a default.
