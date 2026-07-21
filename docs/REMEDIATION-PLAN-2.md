@@ -216,9 +216,25 @@ test-quality gaps (INV-1 provider assertion skip-gated; the `/batch` grounding s
 - Dead code (`restart` reducer handler, `_MUTATING`, `Handler` alias), remaining LOW across
   subsystems.
 
+*Status: RECONCILED (2026-07-21). The lost S29/S30 finding-text was replaced by a fresh Codex
+re-audit that re-derived the not-recently-hardened surface — 9 confirmed defects, fixed at the root
+(Wave-4 merge `85337d1`). Of the listed items: README front door — already fixed (says "Built and
+running"); ADR index / ADR-0012 status / the `restart` reducer handler — fixed in the Wave-3
+continuation; `_MUTATING` and the `Handler` alias — NOT dead (both are live/used at middleware.py),
+so the plan mislabelled them and nothing is removed; STATE.md counts / doc drift — fixed here
+(2026-07-21). Remaining LOW across the CHANGED surface is covered; a sweep for LOW in the UNTOUCHED
+files is folded into Wave 5.*
+
 ### Wave 5 — Whole-project adversarial re-audit
 A fresh red-team over the **changed surface** (the "red-team the fixes" lesson), a final clean-env
 gate, and a live smoke test of the whole product. Only after this: "the project is sound."
+
+*Status: changed-surface part DONE (2026-07-21). The Wave-4 fixes were red-teamed (3 lenses) AND
+re-red-teamed, plus an independent Codex re-audit and a 3rd-model (Gemini 3.1 Pro) review — three
+model families, no shared blind spot. Final clean-env gate green (581 Python + 46 JS, entailment
+17/17 on the real mDeBERTa); a live end-to-end smoke test passed 10/10 (a hidden-content DOCX flows
+through to `needs_review` over real HTTP + SQLite). IN PROGRESS: the WHOLE-PROJECT (not just
+changed-surface) adversarial re-audit of the untouched subsystems — Codex-owned, human-supervised.*
 
 ---
 
