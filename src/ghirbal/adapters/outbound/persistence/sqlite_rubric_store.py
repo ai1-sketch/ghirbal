@@ -9,6 +9,7 @@ its approval, so a re-run needs no re-approval — the ADR-0016 zero-touch re-ru
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from ghirbal.adapters.outbound.persistence.rubric_serde import (
     requirements_to_dict,
     rubric_from_stored,
 )
-from ghirbal.domain.errors import RubricNotFound
+from ghirbal.domain.errors import CorruptRubric, PersistenceError, RubricNotFound
 from ghirbal.domain.rubric import Rubric
 
 
@@ -32,21 +33,34 @@ class SqliteRubricStore:
         created_at = datetime.now(tz=UTC).isoformat()
         payload = json.dumps(requirements_to_dict(rubric))
         with self._lock:
-            self._conn.execute(
-                "INSERT OR IGNORE INTO rubrics "
-                "(version, approved, created_at, payload_json, jd_context, injection_suspected, "
-                "owner_key) VALUES (?, 0, ?, ?, ?, ?, ?)",
-                (
-                    rubric.version,
-                    created_at,
-                    payload,
-                    rubric.jd_context,
-                    int(rubric.injection_suspected),
-                    self._owner,
-                ),
-            )
-            self._conn.commit()
+            try:
+                with self._conn:
+                    self._insert_pending(rubric, created_at, payload)
+            except sqlite3.Error as exc:
+                raise PersistenceError("rubric could not be stored") from exc
         return rubric.version
+
+    def _insert_pending(self, rubric: Rubric, created_at: str, payload: str) -> None:
+        self._conn.execute(
+            "INSERT INTO rubrics "
+            "(version, approved, created_at, payload_json, jd_context, injection_suspected, "
+            "owner_key) VALUES (?, 0, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(owner_key, version) DO NOTHING",
+            (
+                rubric.version,
+                created_at,
+                payload,
+                rubric.jd_context,
+                int(rubric.injection_suspected),
+                self._owner,
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT 1 FROM rubrics WHERE version = ? AND owner_key = ?",
+            (rubric.version, self._owner),
+        ).fetchone()
+        if row is None:
+            raise PersistenceError("rubric save postcondition failed")
 
     def get(self, version: str) -> Rubric | None:
         with self._lock:
@@ -59,7 +73,12 @@ class SqliteRubricStore:
             return None
         # injection_suspected is intentionally NOT read here — rubric_from_stored derives it from
         # the hash-bound jd_context, so a tampered column can't silently drop the review trigger.
-        return rubric_from_stored(version, bool(row[0]), str(row[1]), str(row[2]))
+        return rubric_from_stored(
+            version,
+            _stored_approval(row[0]),
+            _stored_text(row[1], "payload_json"),
+            _stored_text(row[2], "jd_context"),
+        )
 
     def approve(self, version: str) -> None:
         with self._lock:
@@ -74,3 +93,16 @@ class SqliteRubricStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+
+def _stored_approval(raw: object) -> bool:
+    # bool is an int subclass, but SQLite must return its durable flag as the integer 0 or 1.
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw not in (0, 1):
+        raise CorruptRubric("stored approved flag must be the integer 0 or 1 (INV-8)")
+    return raw == 1
+
+
+def _stored_text(raw: object, field: str) -> str:
+    if not isinstance(raw, str):
+        raise CorruptRubric(f"stored rubric {field} must be text")
+    return raw

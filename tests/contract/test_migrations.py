@@ -7,6 +7,7 @@ opens cleanly at version N+1 with its rows intact.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -14,25 +15,35 @@ import pytest
 
 from ghirbal.adapters.outbound.persistence import migrations as M
 from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
+from ghirbal.adapters.outbound.persistence.rubric_serde import requirements_to_dict
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
+from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import assemble_rubric
 
 
-def _freeze_at_v2(db: Path) -> None:
-    """A database exactly as a shipped install on schema v2 would have it — one approved rubric,
-    and NONE of the v3 columns."""
+def _freeze_empty_at_version(db: Path, version: int) -> sqlite3.Connection:
     conn = sqlite3.connect(db)
-    conn.executescript(M._MIGRATIONS[0])  # scorecards
-    conn.executescript(M._MIGRATIONS[1])  # rubrics, pre-v3 shape
+    for migration in M._MIGRATIONS[:version]:
+        conn.executescript(migration)
     conn.execute(
         "CREATE TABLE schema_meta ("
         "  id INTEGER PRIMARY KEY CHECK (id = 0),"
         "  version INTEGER NOT NULL, checksums TEXT NOT NULL DEFAULT ''"
         ")"
     )
-    checksums = "\n".join(M._checksum(m) for m in M._MIGRATIONS[:2])
-    conn.execute("INSERT INTO schema_meta (id, version, checksums) VALUES (0, 2, ?)", (checksums,))
+    checksums = "\n".join(M._checksum(migration) for migration in M._MIGRATIONS[:version])
+    conn.execute(
+        "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, ?)",
+        (version, checksums),
+    )
+    return conn
+
+
+def _freeze_at_v2(db: Path) -> None:
+    """A database exactly as a shipped install on schema v2 would have it — one approved rubric,
+    and NONE of the v3 columns."""
+    conn = _freeze_empty_at_version(db, 2)
     conn.execute(
         "INSERT INTO rubrics (version, approved, created_at, payload_json) "
         "VALUES ('oldver', 1, 'now', '[]')"
@@ -56,6 +67,34 @@ def _freeze_at_v3(db: Path) -> None:
     conn.close()
 
 
+def _insert_rubric(
+    conn: sqlite3.Connection, schema_version: int, rubric: Rubric, approved: int
+) -> None:
+    payload = json.dumps(requirements_to_dict(rubric))
+    values = (
+        rubric.version,
+        approved,
+        "now",
+        payload,
+        rubric.jd_context,
+        int(rubric.injection_suspected),
+    )
+    if schema_version == 3:
+        conn.execute(
+            "INSERT INTO rubrics "
+            "(version, approved, created_at, payload_json, jd_context, injection_suspected) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            values,
+        )
+        return
+    conn.execute(
+        "INSERT INTO rubrics "
+        "(version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (*values, LOCAL_OWNER),
+    )
+
+
 def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None:
     db = tmp_path / "old.db"
     _freeze_at_v2(db)
@@ -63,7 +102,7 @@ def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None
     conn = open_connection(db)  # runs apply_migrations
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
-    assert version == M.SCHEMA_VERSION == 5
+    assert version == M.SCHEMA_VERSION == 6
     cols = {row[1] for row in conn.execute("PRAGMA table_info(rubrics)")}
     assert {"jd_context", "injection_suspected"} <= cols
     # The pre-existing row survives and defaults to "no JD" — which is what it was scored with.
@@ -71,13 +110,14 @@ def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None
         "SELECT approved, jd_context, injection_suspected FROM rubrics WHERE version = 'oldver'"
     ).fetchone()
     assert row == (1, "", 0)
+    conn.close()
 
 
 def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
     conn = open_connection(tmp_path / "fresh-v4.db")
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
-    assert version == M.SCHEMA_VERSION == 5
+    assert version == M.SCHEMA_VERSION == 6
     assert LOCAL_OWNER == "local"
     table_info = (
         conn.execute("PRAGMA table_info(scorecards)"),
@@ -87,6 +127,48 @@ def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
         columns = {row[1]: row for row in rows}
         owner = columns["owner_key"]
         assert owner[2:5] == ("TEXT", 1, "'local'")
+    conn.close()
+
+
+@pytest.mark.parametrize("bad_approval", [-1, 2])
+def test_v6_approval_check_accepts_only_zero_or_one(tmp_path: Path, bad_approval: int) -> None:
+    conn = open_connection(tmp_path / f"approval-{bad_approval}.db")
+    insert = (
+        "INSERT INTO rubrics "
+        "(version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key) "
+        "VALUES (?, ?, 'now', '[]', '', 0, ?)"
+    )
+    conn.execute(insert, ("pending", 0, LOCAL_OWNER))
+    conn.execute(insert, ("approved", 1, LOCAL_OWNER))
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        conn.execute(insert, ("corrupt", bad_approval, LOCAL_OWNER))
+    assert conn.execute("SELECT approved FROM rubrics ORDER BY version").fetchall() == [(1,), (0,)]
+    conn.close()
+
+
+def test_v6_rejects_a_corrupt_v5_approval_without_modifying_the_database(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "corrupt-v5.db"
+    conn = _freeze_empty_at_version(db, 5)
+    rubric = assemble_rubric(must_have_drafts("python"))
+    _insert_rubric(conn, 5, rubric, 2)
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        M.apply_migrations(conn)
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone() == (5,)
+    assert conn.execute(
+        "SELECT approved FROM rubrics WHERE version = ?", (rubric.version,)
+    ).fetchone() == (2,)
+    assert (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rubrics_v6'"
+        ).fetchone()
+        is None
+    )
     conn.close()
 
 
@@ -105,29 +187,58 @@ def test_v3_rows_are_backfilled_with_the_local_owner(tmp_path: Path) -> None:
     conn.close()
 
 
+@pytest.mark.parametrize("old_version", [3, 4, 5])
+def test_legitimate_approval_rows_survive_v3_v4_v5_upgrades(
+    tmp_path: Path, old_version: int
+) -> None:
+    db = tmp_path / f"v{old_version}.db"
+    conn = _freeze_empty_at_version(db, old_version)
+    pending = assemble_rubric(must_have_drafts("python"))
+    approved = assemble_rubric(must_have_drafts("sql"))
+    _insert_rubric(conn, old_version, pending, 0)
+    _insert_rubric(conn, old_version, approved, 1)
+    conn.commit()
+    conn.close()
+
+    store = SqliteRubricStore(db)
+    pending_after = store.get(pending.version)
+    approved_after = store.get(approved.version)
+    assert pending_after is not None and pending_after.approved is False
+    assert approved_after is not None and approved_after.approved is True
+    store.approve(pending.version)
+    pending_after = store.get(pending.version)
+    assert pending_after is not None and pending_after.approved is True
+    assert store._conn.execute("SELECT COUNT(*) FROM rubrics").fetchone() == (2,)
+    store.close()
+
+
 def test_a_fresh_database_stores_the_v3_jd_columns(tmp_path: Path) -> None:
     # A first-ever install runs every migration; a JD rubric must save + read back immediately.
     store = SqliteRubricStore(tmp_path / "fresh.db")
     rubric = assemble_rubric(must_have_drafts("python"), "a job description")
     fetched = store.get(store.save(rubric))
     assert fetched is not None and fetched.jd_context == "a job description"
+    store.close()
 
 
 def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The data-loss bug this closes. The old apply used executescript, which COMMITs each migration
-    # before the version bump — so a crash between the two (a dead process, a full disk) left the v3
-    # columns durably added while schema_meta still said v2. The next open re-ran v3, hit a
-    # non-idempotent ADD COLUMN -> "duplicate column" forever, and permanently BRICKED a database
-    # holding real scorecards. The fix runs the whole upgrade + the bump in ONE transaction.
     db = tmp_path / "ghirbal.db"
-    _freeze_at_v2(db)  # a shipped v2 install, with one approved rubric row = real data
+    conn = _freeze_empty_at_version(db, 5)
+    rubric = assemble_rubric(must_have_drafts("python"))
+    _insert_rubric(conn, 5, rubric, 1)
+    conn.commit()
+    conn.close()
 
-    # Simulate the crash: a v3 that adds the real columns and then hits a failing statement.
-    broken_v3 = M._MIGRATIONS[2] + "\nALTER TABLE rubrics ADD COLUMN jd_context TEXT;"
-    patched = list(M._MIGRATIONS)  # length-robust: keeps v4/v5 so SCHEMA_VERSION still matches
-    patched[2] = broken_v3
+    # Fail after v6 has copied the row and dropped the old table. The enclosing transaction must
+    # restore the original v5 table and remove the replacement (R-DATA-1).
+    broken_v6 = M._MIGRATIONS[5].replace(
+        "ALTER TABLE rubrics_v6 RENAME TO rubrics;",
+        "ALTER TABLE missing_table RENAME TO never;\nALTER TABLE rubrics_v6 RENAME TO rubrics;",
+    )
+    patched = list(M._MIGRATIONS)
+    patched[5] = broken_v6
     monkeypatch.setattr(M, "_MIGRATIONS", tuple(patched))
     conn = sqlite3.connect(db)
     with pytest.raises(sqlite3.OperationalError):
@@ -135,13 +246,22 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     conn.close()
     monkeypatch.undo()
 
-    # The promise: the half-applied v3 was rolled back, so the DB is still a clean v2 with its row
-    # intact — and a normal open now applies v3 cleanly instead of bricking on "duplicate column".
+    rolled_back = sqlite3.connect(db)
+    assert rolled_back.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone() == (5,)
+    assert rolled_back.execute("SELECT COUNT(*) FROM rubrics").fetchone() == (1,)
+    assert (
+        rolled_back.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rubrics_v6'"
+        ).fetchone()
+        is None
+    )
+    rolled_back.close()
+
     conn = open_connection(db)
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(rubrics)")}
-    assert {"jd_context", "injection_suspected"} <= columns
-    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 5
-    assert conn.execute("SELECT COUNT(*) FROM rubrics WHERE version = 'oldver'").fetchone()[0] == 1
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 6
+    assert conn.execute(
+        "SELECT approved FROM rubrics WHERE version = ?", (rubric.version,)
+    ).fetchone() == (1,)
     conn.close()
 
 

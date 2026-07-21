@@ -2,10 +2,10 @@
 
 A repeated open is safe via the VERSION GATE (a migration whose number is already applied is
 skipped), NOT via statement idempotency: the v3/v4 ``ALTER TABLE ... ADD COLUMN`` statements and the
-v5 table rebuild (``DROP``/``RENAME``) are not idempotent — so concurrency-safety of an upgrade
+v5/v6 table rebuilds (``DROP``/``RENAME``) are not idempotent — so concurrency-safety of an upgrade
 relies on serialized opens (``build_application`` opens the same file sequentially), not on the DDL.
-The v1/v2 table CREATEs use ``IF NOT EXISTS``; v5's rebuild CREATE deliberately does not — it runs
-once under the version gate, and the atomic apply rolls a crash back to no stale ``rubrics_v5``.
+The v1/v2 table CREATEs use ``IF NOT EXISTS``; rebuild CREATEs deliberately do not — they run once
+under the version gate, and the atomic apply rolls a crash back without a stale replacement table.
 ``schema_meta`` is a single row; the database refuses to open under a build older than its schema;
 and a released migration is never edited — an edit is detected as a checksum mismatch on open.
 """
@@ -85,6 +85,28 @@ _MIGRATIONS: tuple[str, ...] = (
     FROM rubrics;
     DROP TABLE rubrics;
     ALTER TABLE rubrics_v5 RENAME TO rubrics;
+    """,
+    # v6 -- enforce the INV-8 approval gate in storage as well as at the read boundary. SQLite
+    # cannot add a CHECK in place, so rebuild without changing v5's composite owner/version key.
+    # The copy accepts every legitimate historical 0/1 row; an out-of-domain value aborts the
+    # enclosing migration transaction instead of being laundered into human approval (R-DATA-1/3).
+    """
+    CREATE TABLE rubrics_v6 (
+        version             TEXT    NOT NULL,
+        approved            INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+        created_at          TEXT    NOT NULL,
+        payload_json        TEXT    NOT NULL,
+        jd_context          TEXT    NOT NULL DEFAULT '',
+        injection_suspected INTEGER NOT NULL DEFAULT 0,
+        owner_key           TEXT    NOT NULL DEFAULT 'local',
+        PRIMARY KEY (owner_key, version)
+    );
+    INSERT INTO rubrics_v6
+        (version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key)
+    SELECT version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key
+    FROM rubrics;
+    DROP TABLE rubrics;
+    ALTER TABLE rubrics_v6 RENAME TO rubrics;
     """,
 )
 

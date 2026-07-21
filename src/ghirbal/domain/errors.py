@@ -58,3 +58,7 @@ class RubricNotFound(GhirbalError):
 
 class CorruptRubric(GhirbalError):
     """A stored rubric payload could not be read — fail closed, not a crash (INV-9)."""
+
+
+class PersistenceError(GhirbalError):
+    """Durable state could not be written or verified — never report transient state (INV-4)."""

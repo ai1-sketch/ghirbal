@@ -69,6 +69,7 @@ from ghirbal.domain.errors import (
     CorruptRubric,
     CorruptScorecard,
     GhirbalError,
+    PersistenceError,
     ResourceLimitExceeded,
     RubricNotApproved,
     RubricNotFound,
@@ -124,6 +125,28 @@ def _register_routes(api: FastAPI, deps: _Deps, csrf_token: str) -> None:
     _register_batch_routes(api, deps)
 
 
+def _stored_rubric_or_http(body: CreateRubricRequest, store: RubricStore) -> RubricOut:
+    # Map the use-case's typed failures to HTTP, kept out of the route so the registrar stays under
+    # the complexity budget: a dropped durable write is a SERVER fault (500, GHIRBAL-020); every
+    # other GhirbalError is bad client input (422).
+    try:
+        rubric = create_rubric(
+            body.must_have_text,
+            store,
+            body.nice_to_have_text,
+            body.jd_context,
+            # Both suggestion boxes joined — provenance is matched against their union, so a
+            # line the model drafted and the human kept verbatim is badged (ADR-0015).
+            suggested_text=f"{body.suggested_must_have}\n{body.suggested_nice_to_have}",
+        )
+    except PersistenceError as exc:
+        logger.error("event=rubric_persist_failed exc_type=%s", "PersistenceError")
+        raise HTTPException(status_code=500, detail="could not store the rubric") from exc
+    except GhirbalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
+    return rubric_to_out(rubric)
+
+
 def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
     store = deps.rubric_store
 
@@ -146,19 +169,7 @@ def _register_rubric_routes(api: FastAPI, deps: _Deps) -> None:
             return RubricOut(
                 version="", approved=False, requirements=[], criteria_look_like_document=True
             )
-        try:
-            rubric = create_rubric(
-                body.must_have_text,
-                store,
-                body.nice_to_have_text,
-                body.jd_context,
-                # Both suggestion boxes joined — provenance is matched against their union, so a
-                # line the model drafted and the human kept verbatim is badged (ADR-0015).
-                suggested_text=f"{body.suggested_must_have}\n{body.suggested_nice_to_have}",
-            )
-        except GhirbalError as exc:
-            raise HTTPException(status_code=422, detail=str(exc) or type(exc).__name__) from exc
-        return rubric_to_out(rubric)
+        return _stored_rubric_or_http(body, store)
 
     @api.post("/rubric/suggest")
     def suggest_route(body: SuggestRequirementsRequest) -> SuggestedCriteriaOut:

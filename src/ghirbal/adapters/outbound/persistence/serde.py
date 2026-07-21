@@ -22,6 +22,7 @@ from ghirbal.domain.value_objects import (
 
 # Version of THIS payload shape (distinct from the DB migration version).
 SERDE_SCHEMA_VERSION = "1"
+_MAX_PERCENT = 100.0
 
 
 def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
@@ -80,44 +81,64 @@ def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
 
 
 def _parse(data: dict[str, Any]) -> Scorecard:
-    cov = cast(dict[str, Any], data["coverage"])
-    prov = cast(dict[str, Any], data["provenance"])
-    scored = tuple(_parse_scored(cast(dict[str, Any], s)) for s in cast(list[Any], data["scored"]))
-    coverage = Coverage(
-        percent=_parse_percent(cov["percent"]),
-        assessed=int(cov["assessed"]),
-        unassessable=int(cov["unassessable"]),
-        must_have_gap=bool(cov["must_have_gap"]),
+    cov = _req_object(data, "coverage")
+    prov = _req_object(data, "provenance")
+    scored = tuple(
+        _parse_scored(_as_object(item, "scored item")) for item in _req_list(data, "scored")
     )
+    coverage = _parse_coverage(cov, scored)
     provenance = Provenance(
-        model_id=str(prov["model_id"]),
-        model_sha256=str(prov["model_sha256"]),
-        rubric_version=str(prov["rubric_version"]),
-        prompt_version=str(prov["prompt_version"]),
-        schema_version=str(prov["schema_version"]),
+        model_id=_req_str(prov, "model_id"),
+        model_sha256=_req_str(prov, "model_sha256"),
+        rubric_version=_req_str(prov, "rubric_version"),
+        prompt_version=_req_str(prov, "prompt_version"),
+        schema_version=_req_str(prov, "schema_version"),
         # A row written before model_trust existed genuinely lacks it — read it as UNVERIFIED (the
         # truthful, safe reading: we can't claim a hash was verified when the record never said so),
         # NOT CorruptScorecard. An invalid non-empty value still fails closed via the enum ctor.
-        model_trust=ProvenanceTrust(str(prov.get("model_trust", ProvenanceTrust.UNVERIFIED.value))),
+        model_trust=ProvenanceTrust(
+            _optional_str(prov, "model_trust", ProvenanceTrust.UNVERIFIED.value)
+        ),
         # Same reading for grounding: a row written before the field existed genuinely never had
         # the check, so UNAVAILABLE is the truthful default, not a loss of information.
-        grounding=GroundingRegime(str(prov.get("grounding", GroundingRegime.UNAVAILABLE.value))),
+        grounding=GroundingRegime(
+            _optional_str(prov, "grounding", GroundingRegime.UNAVAILABLE.value)
+        ),
     )
-    return Scorecard(str(data["cv_id"]), scored, coverage, provenance, bool(data["needs_review"]))
+    return Scorecard(
+        _req_str(data, "cv_id"), scored, coverage, provenance, _req_bool(data, "needs_review")
+    )
 
 
 def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
     return ScoredRequirement(
-        requirement_id=str(item["requirement_id"]),
-        verdict=Verdict(str(item["verdict"])),
+        requirement_id=_req_str(item, "requirement_id"),
+        verdict=Verdict(_req_str(item, "verdict")),
         # Strict indexing (not .get) — scorecard_to_dict ALWAYS writes both keys, so an absent one
         # means a corrupt/tampered row and must fail closed to CorruptScorecard, not silently drop
         # the evidence to empty (core review, INV-3/INV-9), matching requirement_id/verdict above.
         evidence_block_ids=tuple(
-            BlockId(str(b)) for b in cast(list[Any], item["evidence_block_ids"])
+            BlockId(block_id) for block_id in _req_str_list(item, "evidence_block_ids")
         ),
-        evidence_quotes=tuple(str(q) for q in cast(list[Any], item["evidence_quotes"])),
+        evidence_quotes=_req_str_list(item, "evidence_quotes"),
     )
+
+
+def _parse_coverage(raw: dict[str, Any], scored: tuple[ScoredRequirement, ...]) -> Coverage:
+    coverage = Coverage(
+        percent=_parse_percent(raw["percent"]),
+        assessed=_req_int(raw, "assessed"),
+        unassessable=_req_int(raw, "unassessable"),
+        must_have_gap=_req_bool(raw, "must_have_gap"),
+    )
+    if coverage.assessed + coverage.unassessable != len(scored):
+        raise ValueError("coverage counts do not match the scored requirement count")
+    actual_unassessable = sum(item.verdict is Verdict.UNASSESSABLE for item in scored)
+    if coverage.unassessable != actual_unassessable:
+        raise ValueError("coverage counts do not match the stored verdicts")
+    if coverage.assessed == 0 and coverage.percent is not None:
+        raise ValueError("coverage percent requires at least one assessed requirement")
+    return coverage
 
 
 def _parse_percent(raw: Any) -> float | None:
@@ -125,5 +146,58 @@ def _parse_percent(raw: Any) -> float | None:
         return None
     # bool is an int subclass — a stored JSON `true` would otherwise slip through as 1.0 (review).
     if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
-        raise TypeError(f"bad coverage.percent: {raw!r}")
+        raise TypeError("coverage.percent must be a finite number or null")
+    if not 0.0 <= raw <= _MAX_PERCENT:
+        raise ValueError("coverage.percent must be in 0..100")
     return float(raw)
+
+
+def _req_int(data: dict[str, Any], key: str) -> int:
+    raw = data[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise TypeError(f"{key} must be an integer")
+    return raw
+
+
+def _req_bool(data: dict[str, Any], key: str) -> bool:
+    raw = data[key]
+    if not isinstance(raw, bool):
+        raise TypeError(f"{key} must be a boolean")
+    return raw
+
+
+def _req_str(data: dict[str, Any], key: str) -> str:
+    raw = data[key]
+    if not isinstance(raw, str):
+        raise TypeError(f"{key} must be a string")
+    return raw
+
+
+def _optional_str(data: dict[str, Any], key: str, default: str) -> str:
+    if key not in data:
+        return default
+    return _req_str(data, key)
+
+
+def _as_object(raw: Any, field: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise TypeError(f"{field} must be an object")
+    return cast(dict[str, Any], raw)
+
+
+def _req_object(data: dict[str, Any], key: str) -> dict[str, Any]:
+    return _as_object(data[key], key)
+
+
+def _req_list(data: dict[str, Any], key: str) -> list[Any]:
+    raw = data[key]
+    if not isinstance(raw, list):
+        raise TypeError(f"{key} must be a list")
+    return cast(list[Any], raw)
+
+
+def _req_str_list(data: dict[str, Any], key: str) -> tuple[str, ...]:
+    values = _req_list(data, key)
+    if any(not isinstance(value, str) for value in values):
+        raise TypeError(f"every {key} item must be a string")
+    return tuple(cast(str, value) for value in values)

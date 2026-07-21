@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from ghirbal.adapters.outbound.persistence.memory import InMemoryRubricStore
-from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
+from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import (
+    SqliteRubricStore,
+    _stored_approval,
+)
 from ghirbal.application.ports.rubric_store import RubricStore
-from ghirbal.domain.errors import RubricNotFound
+from ghirbal.application.use_cases.create_rubric import create_rubric
+from ghirbal.domain.errors import CorruptRubric, PersistenceError, RubricNotFound
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import RequirementDraft, assemble_rubric
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
@@ -27,6 +32,17 @@ def _rubric(*texts: str, jd: str = "") -> Rubric:
         RequirementDraft(t, RequirementCategory.MUST_HAVE, RubricSource.TYPED) for t in texts
     )
     return assemble_rubric(drafts, jd)
+
+
+class _DroppingRubricStore:
+    def save(self, rubric: Rubric) -> str:
+        return rubric.version
+
+    def get(self, version: str) -> Rubric | None:
+        return None
+
+    def approve(self, version: str) -> None:
+        raise RubricNotFound(version)
 
 
 def test_jd_context_round_trips_through_the_store(store: RubricStore) -> None:
@@ -75,8 +91,63 @@ def test_resave_keeps_prior_approval(store: RubricStore) -> None:
     assert fetched.approved is True  # zero-touch re-run (ADR-0016)
 
 
+def test_create_fails_if_save_does_not_leave_a_durable_row() -> None:
+    with pytest.raises(PersistenceError, match="without a durable row"):
+        create_rubric("python", _DroppingRubricStore())
+
+
+def test_sqlite_save_surfaces_an_unexpected_integrity_failure(tmp_path: Path) -> None:
+    store = SqliteRubricStore(tmp_path / "failed-save.db")
+    store._conn.executescript(
+        "CREATE TRIGGER reject_rubric BEFORE INSERT ON rubrics "
+        "BEGIN SELECT RAISE(ABORT, 'forced persistence failure'); END;"
+    )
+    rubric = _rubric("python")
+
+    with pytest.raises(PersistenceError) as error:
+        store.save(rubric)
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert store.get(rubric.version) is None
+    store.close()
+
+
+def test_sqlite_save_verifies_that_a_row_really_exists(tmp_path: Path) -> None:
+    store = SqliteRubricStore(tmp_path / "ignored-save.db")
+    store._conn.executescript(
+        "CREATE TRIGGER ignore_rubric BEFORE INSERT ON rubrics BEGIN SELECT RAISE(IGNORE); END;"
+    )
+    rubric = _rubric("python")
+
+    with pytest.raises(PersistenceError, match="postcondition"):
+        store.save(rubric)
+    assert store.get(rubric.version) is None
+    store.close()
+
+
 def test_distinct_rubrics_get_distinct_versions(store: RubricStore) -> None:
     assert store.save(_rubric("python")) != store.save(_rubric("python", "sql"))
+
+
+def test_stored_approval_accepts_only_exact_sqlite_integers() -> None:
+    assert _stored_approval(0) is False
+    assert _stored_approval(1) is True
+    for corrupt in (2, -1, "0", "1", False, None):
+        with pytest.raises(CorruptRubric):
+            _stored_approval(corrupt)
+
+
+@pytest.mark.parametrize("corrupt", [2, -1, "not-an-integer"])
+def test_sqlite_get_rejects_a_corrupt_approval_value(tmp_path: Path, corrupt: object) -> None:
+    store = SqliteRubricStore(tmp_path / "corrupt-approval.db")
+    rubric = _rubric("python")
+    version = store.save(rubric)
+    store._conn.execute("PRAGMA ignore_check_constraints = ON")
+    store._conn.execute("UPDATE rubrics SET approved = ? WHERE version = ?", (corrupt, version))
+    store._conn.commit()
+
+    with pytest.raises(CorruptRubric, match="approved flag"):
+        store.get(version)
+    store.close()
 
 
 def test_tampered_injection_suspected_column_is_re_derived_on_read(tmp_path: Path) -> None:

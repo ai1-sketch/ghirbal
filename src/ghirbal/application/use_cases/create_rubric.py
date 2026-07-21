@@ -15,6 +15,7 @@ from ghirbal.application.use_cases.rubric_inputs import (
     nice_to_have_drafts,
     suggested_lines,
 )
+from ghirbal.domain.errors import PersistenceError
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import assemble_rubric
 
@@ -38,10 +39,13 @@ def create_rubric(
     rubric = assemble_rubric(drafts, jd_context)  # EmptyRubric if no requirements at all
     # Idempotent save: keeps an existing entry, which may ALREADY be approved (INV-8). Return the
     # STORE's truth, not our fresh (always-pending) object: re-submitting criteria that hash to an
-    # approved version must report approved:true, not a stale false (Sonnet S1). save() persists a
-    # new version, so get() cannot miss; `or rubric` is belt-only.
+    # approved version must report approved:true, not a stale false (Sonnet S1). The stored row is a
+    # postcondition: returning the transient object after a dropped write would report false success
+    # instead of failing closed (INV-4).
     store.save(rubric)
-    stored = store.get(rubric.version) or rubric
+    stored = store.get(rubric.version)
+    if stored is None:
+        raise PersistenceError("rubric save completed without a durable row")
     # Audit line: version + counts + a bool — the criteria/JD prose (possibly PII) is never logged
     # (R-PII-1). injection_suspected on the JD is worth an operator seeing.
     logger.info(

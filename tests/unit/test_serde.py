@@ -61,6 +61,52 @@ def test_bool_percent_fails_closed() -> None:
         scorecard_from_dict(data)
 
 
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("assessed", 1.9),
+        ("assessed", "5"),
+        ("assessed", True),
+        ("unassessable", 1.9),
+        ("unassessable", "5"),
+        ("unassessable", False),
+    ],
+)
+def test_coverage_counts_are_not_coerced(field: str, bad: object) -> None:
+    data = scorecard_to_dict(_card())
+    data["coverage"][field] = bad
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "bad"),
+    [
+        ("coverage", "must_have_gap", "false"),
+        ("coverage", "must_have_gap", None),
+        ("root", "needs_review", "false"),
+        ("root", "needs_review", None),
+    ],
+)
+def test_review_flags_are_not_coerced(section: str, field: str, bad: object) -> None:
+    data = scorecard_to_dict(_card())
+    target = data if section == "root" else data[section]
+    target[field] = bad
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["model_id", "model_sha256", "rubric_version", "prompt_version", "schema_version"],
+)
+def test_provenance_strings_are_not_coerced(field: str) -> None:
+    data = scorecard_to_dict(_card())
+    data["provenance"][field] = None
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
 def test_a_non_citing_verdict_carrying_a_quote_fails_closed() -> None:
     # The exact fabricated-evidence tamper: flip the verdict to one that claims NOTHING while its
     # invented quote stays attached. "No evidence" + a quote is a contradiction, not a judgment —
@@ -91,6 +137,29 @@ def test_mismatched_evidence_and_quote_counts_fail_closed() -> None:
         scorecard_from_dict(data)
 
 
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("requirement_id", 7),
+        ("evidence_block_ids", [7]),
+        ("evidence_quotes", [None]),
+    ],
+)
+def test_scored_values_are_not_coerced(field: str, bad: object) -> None:
+    data = scorecard_to_dict(_card())
+    data["scored"][0][field] = bad
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_evidence_fields_must_be_lists_not_iterable_strings() -> None:
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["evidence_block_ids"] = "B"
+    data["scored"][0]["evidence_quotes"] = "Q"
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
 def test_negative_coverage_counts_fail_closed() -> None:
     data = scorecard_to_dict(_card())
     data["coverage"][
@@ -105,6 +174,23 @@ def test_out_of_range_percent_fails_closed(percent: float) -> None:
     # A coverage % outside 0..100 is impossible in code; a stored one is tampered (INV-2/9).
     data = scorecard_to_dict(_card())
     data["coverage"]["percent"] = percent
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_coverage_counts_must_match_the_scored_requirements() -> None:
+    data = scorecard_to_dict(_card())
+    data["coverage"]["assessed"] = 2
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_unassessable_count_must_match_the_stored_verdicts() -> None:
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["verdict"] = "unassessable"
+    data["scored"][0]["evidence_block_ids"] = []
+    data["scored"][0]["evidence_quotes"] = []
+    data["needs_review"] = True
     with pytest.raises(CorruptScorecard):
         scorecard_from_dict(data)
 
