@@ -6,9 +6,12 @@ the request, so both the wiring (the once-inert grammar is now passed) and resol
 
 from __future__ import annotations
 
+import hashlib
+
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.application.use_cases.score_cv import PROMPT_VERSION, score_cv
 from ghirbal.application.use_cases.scoring_grammar import worst_case_output
+from ghirbal.application.use_cases.scoring_prompt import _TEMPLATE
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import BlockId, RequirementCategory, Verdict
@@ -101,6 +104,13 @@ def test_conforming_output_resolves_to_the_intended_scorecard() -> None:
     assert by_id["R1"].evidence_quotes == ("senior developer since 2019", "led a team of five")
     assert by_id["R2"].verdict is Verdict.UNSUPPORTED
     assert card.provenance.prompt_version == PROMPT_VERSION  # bumped to 3 by ADR-0022 (think first)
+
+
+def test_prompt_version_is_bound_to_the_asset_content() -> None:
+    # PROMPT_VERSION is a regime prefix + a hash of judge.v2.txt, so an edit to the prompt cannot
+    # keep an old version and silently break INV-6 comparability (red-team). Recompute it here.
+    expected = "3." + hashlib.sha256(_TEMPLATE.encode("utf-8")).hexdigest()[:8]
+    assert expected == PROMPT_VERSION
 
 
 def test_positive_without_anchor_downgrades_to_unassessable() -> None:

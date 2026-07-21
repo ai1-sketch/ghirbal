@@ -14,6 +14,7 @@ therefore structural (the KV prefix is reused, and the passes cannot drift apart
 
 from __future__ import annotations
 
+import hashlib
 from importlib.resources import files
 
 from ghirbal.domain.cv import Block, sanitize_untrusted
@@ -26,6 +27,14 @@ _NOTES_PLACEHOLDER = "{{NOTES}}"
 
 # Loaded once at import from the packaged asset (a fixed constant, not external I/O).
 _TEMPLATE = files("ghirbal").joinpath("resources/prompts/judge.v2.txt").read_text("utf-8")
+
+# The behavioral REGIME, bumped by hand when the prompt's design changes (ADR-0022 think-then-answer
+# was regime 3). Binding a short content hash of the asset means an edit that changes what the model
+# is ASKED, without a regime bump, still produces a DIFFERENT stamped version, so a scorecard can't
+# claim comparability with one produced under a materially different prompt (INV-6). Mirrors
+# rubric_version: a content hash a hand-maintained literal cannot silently drift from.
+_PROMPT_REGIME = "3"
+PROMPT_VERSION = f"{_PROMPT_REGIME}.{hashlib.sha256(_TEMPLATE.encode('utf-8')).hexdigest()[:8]}"
 
 
 def _sanitize(text: str) -> str:

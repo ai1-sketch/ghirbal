@@ -30,7 +30,11 @@ from ghirbal.application.use_cases.scoring_grammar import (
     build_grammar,
     worst_case_output,
 )
-from ghirbal.application.use_cases.scoring_prompt import build_answer_prompt, build_think_prompt
+from ghirbal.application.use_cases.scoring_prompt import (
+    PROMPT_VERSION,
+    build_answer_prompt,
+    build_think_prompt,
+)
 from ghirbal.domain.cv import Block, has_injection_markers
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Rubric
@@ -45,7 +49,10 @@ from ghirbal.domain.value_objects import (
 )
 
 SCHEMA_VERSION = "3"  # bumped: provenance now carries grounding too (INV-6 comparability)
-PROMPT_VERSION = "3"  # think-then-answer, verdict-coupled evidence (ADR-0022)
+# PROMPT_VERSION now lives with the asset it versions (scoring_prompt), derived from its content
+# hash so a silent prompt edit can't keep an old version (INV-6). Re-exported for callers/tests that
+# import it from here.
+__all__ = ["PROMPT_VERSION", "SCHEMA_VERSION", "score_cv"]
 
 # Reasoning budget. Measured on the real model: ~26 tokens per requirement for a one-line-per-
 # requirement pass, so this is a ~2x margin. Sizing it wrong is safe in BOTH directions: too small
