@@ -49,13 +49,14 @@ class SqliteRubricStore:
     def get(self, version: str) -> Rubric | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT approved, payload_json, jd_context, injection_suspected "
-                "FROM rubrics WHERE version = ?",
+                "SELECT approved, payload_json, jd_context FROM rubrics WHERE version = ?",
                 (version,),
             ).fetchone()
         if row is None:
             return None
-        return rubric_from_stored(version, bool(row[0]), str(row[1]), str(row[2]), bool(row[3]))
+        # injection_suspected is intentionally NOT read here — rubric_from_stored derives it from
+        # the hash-bound jd_context, so a tampered column can't silently drop the review trigger.
+        return rubric_from_stored(version, bool(row[0]), str(row[1]), str(row[2]))
 
     def approve(self, version: str) -> None:
         with self._lock:

@@ -77,3 +77,20 @@ def test_resave_keeps_prior_approval(store: RubricStore) -> None:
 
 def test_distinct_rubrics_get_distinct_versions(store: RubricStore) -> None:
     assert store.save(_rubric("python")) != store.save(_rubric("python", "sql"))
+
+
+def test_tampered_injection_suspected_column_is_re_derived_on_read(tmp_path: Path) -> None:
+    # injection_suspected is a pure function of the hash-bound jd_context, so it is DERIVED on read,
+    # never trusted from its own (un-hashed) column. A tampered/corrupt row that flips it 1->0 —
+    # silently dropping the roster-wide JD-injection review trigger — must be defeated (INV-4/9).
+    store = SqliteRubricStore(tmp_path / "tamper.db")
+    rubric = _rubric("python", jd="senior developer \u202e injected override")
+    assert rubric.injection_suspected is True  # the JD carries a Trojan-Source (RLO) override
+    version = store.save(rubric)
+    store._conn.execute(  # white-box: flip the un-hashed column to clear the review trigger
+        "UPDATE rubrics SET injection_suspected = 0 WHERE version = ?", (version,)
+    )
+    store._conn.commit()
+    fetched = store.get(version)
+    assert fetched is not None
+    assert fetched.injection_suspected is True  # re-derived from jd_context, tamper defeated

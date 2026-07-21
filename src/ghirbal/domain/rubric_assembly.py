@@ -67,7 +67,11 @@ def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") 
         jd_context=jd_context,
         # STRUCTURAL check only on the JD (not the natural-language one): the JD is recruiter-made
         # and its flag rides with the rubric to EVERY CV in the batch, so NL false positives here
-        # would flood the whole roster with review flags (red-team). A CV pasted into the JD box is
-        # already caught by the wrong-box classifier at /rubric/suggest (ADR-0022/0023).
+        # would flood the whole roster with review flags (red-team). CEILING (honest): a fluent-text
+        # injection pasted DIRECTLY into the JD box is therefore NOT flagged here — the JD is
+        # operator-authored (a weaker threat than candidate CVs), and INV-2 (no number reaches the
+        # model), INV-3 (re-fetched evidence), and ADR-0027 grounding remain the real defenses. The
+        # /rubric/suggest wrong-box classifier catches a CV-vs-JD mixup, not injection, and only on
+        # an optional assist click — it does NOT cover the direct-paste path.
         injection_suspected=has_injection_markers(jd_context) if jd_context else False,
     )

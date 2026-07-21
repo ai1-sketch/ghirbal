@@ -213,11 +213,13 @@ def looks_like_prompt_injection(text: str) -> bool:
 
 
 def input_injection_suspected(text: str) -> bool:
-    """Whether UNTRUSTED input (a CV or the JD) attacked the prompt — structural OR fluent-text.
+    """Whether UNTRUSTED CV input attacked the prompt — structural OR fluent-text.
 
-    The single detector the ingestion adapters and JD assembly use, so every untrusted-input path
-    flags alike (INV-7/INV-9). The model's own reasoning uses ``has_injection_markers`` (structural)
-    only — the natural-language check would false-positive on its normal verdict language.
+    The detector the CV ingestion adapters use, so every candidate-supplied path flags alike
+    (INV-7/INV-9). NOTE the asymmetry: JD assembly deliberately uses ``has_injection_markers``
+    (STRUCTURAL only), because a JD's flag rides to every CV and a fluent-text check there would
+    flood the roster (see ``rubric_assembly``); the model's own reasoning likewise uses the
+    structural check, as the natural-language one would false-positive on normal verdict language.
     """
     return has_injection_markers(text) or looks_like_prompt_injection(text)
 
