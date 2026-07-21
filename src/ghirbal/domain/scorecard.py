@@ -10,6 +10,7 @@ from ghirbal.domain.value_objects import (
     GroundingRegime,
     ProvenanceTrust,
     Verdict,
+    requires_evidence,
 )
 
 
@@ -40,6 +41,19 @@ class ScoredRequirement:
     evidence_block_ids: tuple[BlockId, ...]  # validated anchors only (INV-3)
     evidence_quotes: tuple[str, ...]  # the anchored block TEXTS — the applicant's claim (INV-3)
 
+    def __post_init__(self) -> None:
+        # The verdict<->evidence coupling, made unrepresentable (R-CODE-2): a "no evidence" verdict
+        # carrying a fabricated quote, a claim with nothing behind it, or quotes that don't match
+        # their anchors are all impossible states. score_cv._resolve already guarantees this for a
+        # freshly-scored card; here it becomes a type-level fact, so a tampered stored row fails
+        # closed to CorruptScorecard at the read boundary instead of being served (INV-3/4/9).
+        if len(self.evidence_quotes) != len(self.evidence_block_ids):
+            raise ValueError("each evidence block id must resolve to exactly one quote (INV-3)")
+        if requires_evidence(self.verdict) and not self.evidence_block_ids:
+            raise ValueError(f"{self.verdict.value} must cite at least one evidence block (INV-3)")
+        if not requires_evidence(self.verdict) and self.evidence_block_ids:
+            raise ValueError(f"{self.verdict.value} claims nothing, so carries no evidence (INV-3)")
+
 
 @dataclass(frozen=True)
 class Scorecard:
@@ -48,3 +62,19 @@ class Scorecard:
     coverage: Coverage
     provenance: Provenance
     needs_review: bool
+
+    def __post_init__(self) -> None:
+        # A card a coverage gap forces to review MUST carry needs_review (INV-4/5): a tampered row
+        # with needs_review=False while a must-have is unmet, coverage is unscored, or a verdict is
+        # unassessable would be a SILENT clean-pass — the exact auto-pass INV-5 forbids. injection /
+        # ungrounded only ever ADD a review, so this implication (not equality) holds for every
+        # freshly-scored card; here it becomes a type-level fact, so a tampered stored row fails
+        # closed to CorruptScorecard at the read boundary (R-CODE-2, INV-9) — the highest-severity
+        # sibling of the Coverage / ScoredRequirement guards, not an odd omission.
+        coverage_forces_review = (
+            self.coverage.must_have_gap
+            or self.coverage.percent is None
+            or any(s.verdict is Verdict.UNASSESSABLE for s in self.scored)
+        )
+        if coverage_forces_review and not self.needs_review:
+            raise ValueError("a coverage gap or unassessable verdict must set needs_review (INV-5)")

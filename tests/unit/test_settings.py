@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -57,3 +60,109 @@ def test_default_data_dir_is_absolute_never_cwd(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     assert _default_data_dir().is_absolute()
+
+
+def test_default_settings_still_constructs_with_a_local_absolute_data_dir() -> None:
+    # R-CFG-1: validating defaults must preserve the supported per-user app-data configuration.
+    assert Settings().data_dir.is_absolute()
+
+
+def test_app_port_outside_the_transport_range_is_rejected() -> None:
+    # R-CFG-1/R-SEC-2: an invalid bind port must fail at startup, not at server construction.
+    for port in (0, 70000):
+        with pytest.raises(ValidationError, match="R-CFG-1"):
+            Settings(port=port)
+
+
+def test_model_port_outside_the_transport_range_is_rejected() -> None:
+    # R-CFG-1/R-SEC-2: an invalid model port must fail before the supervisor starts its process.
+    for port in (-1, 65536):
+        with pytest.raises(ValidationError, match="R-CFG-1"):
+            Settings(model_port=port)
+
+
+def test_non_positive_cv_byte_limit_is_rejected() -> None:
+    # R-SEC-2: a broken upload budget must not turn every CV into a late review-row failure.
+    for limit in (-5, 0):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(max_cv_bytes=limit)
+
+
+def test_parse_timeout_must_be_finite_and_positive() -> None:
+    # R-SEC-2: zero/negative timeouts break parsing, while NaN/inf remove a real hard wall.
+    for timeout in (0.0, -1.0, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(parse_timeout_seconds=timeout)
+
+
+def test_non_positive_model_context_size_is_rejected() -> None:
+    # R-SEC-2: an unusable context budget must fail before model process construction.
+    for context_size in (-1, 0):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(model_context_size=context_size)
+
+
+def test_relative_data_dir_is_rejected() -> None:
+    # R-CFG-1: user data must never follow the process into an arbitrary working directory.
+    with pytest.raises(ValidationError, match="R-CFG-1"):
+        Settings(data_dir=Path("relative/Ghirbal"))
+
+
+def test_unc_data_dir_is_rejected() -> None:
+    # INV-1/R-DATA-3: SMB would move CV PII off-box and WAL is unsupported there.
+    for data_dir in (Path(r"\\server\share\G"), Path("//server/share/G")):
+        with pytest.raises(ValidationError, match="local absolute path"):
+            Settings(data_dir=data_dir)
+
+
+def test_local_absolute_data_dir_is_accepted(tmp_path: Path) -> None:
+    # INV-1/R-DATA-3: an ordinary local absolute directory remains the supported storage target.
+    assert Settings(data_dir=tmp_path).data_dir == tmp_path
+
+
+def test_inference_url_rejects_a_non_http_scheme() -> None:
+    # INV-1: ftp://127.0.0.1:21 or file://127.0.0.1/etc pass the loopback host test yet are nonsense
+    # inference URLs — reject at startup, not confusingly at request time (Wave-5 re-audit).
+    for url in ("ftp://127.0.0.1:21", "file://127.0.0.1/etc"):
+        with pytest.raises(ValidationError, match="http/https"):
+            Settings(inference_url=url)
+
+
+def test_inference_url_rejects_port_zero() -> None:
+    # Port 0 means "any port" for a bind; it is not a valid CONNECT target (Wave-5 re-audit).
+    with pytest.raises(ValidationError, match="non-zero"):
+        Settings(inference_url="http://127.0.0.1:0")
+
+
+def test_https_inference_url_is_accepted() -> None:
+    assert (
+        Settings(inference_url="https://127.0.0.1:8080").inference_url == "https://127.0.0.1:8080"
+    )
+
+
+def test_port_and_model_port_must_differ_when_a_model_is_managed() -> None:
+    # When the managed llama-server runs (model_path set) both bind loopback; equal ports collide at
+    # bind time -> a clean startup error, not a late silent failure (R-CFG-1, R-RUN-2).
+    with pytest.raises(ValidationError, match="must differ"):
+        Settings(port=8756, model_port=8756, model_path="/models/gemma.gguf")
+
+
+def test_equal_ports_are_allowed_when_no_model_is_managed() -> None:
+    # No model_path -> model_port is never bound, so an equal value is harmless. Don't false-reject
+    # a working fake-backend / bring-your-own-server config (final holistic audit).
+    assert Settings(port=8756, model_port=8756).port == 8756
+
+
+def test_malformed_model_sha256_is_rejected() -> None:
+    # A typo'd digest must not be STAMPED as provenance (INV-6): a non-hex or wrong-length value
+    # fails at startup instead of recording a garbage hash (Wave-5 re-audit).
+    for sha in ("not-a-sha", "abc123", "z" * 64):
+        with pytest.raises(ValidationError, match="64 hex"):
+            Settings(inference_model_sha256=sha)
+
+
+def test_valid_and_empty_model_sha256_are_accepted() -> None:
+    # A real 64-hex digest (and the all-zero "no hash" sentinel, and empty) still normalize + pass.
+    assert Settings(inference_model_sha256="A" * 64).inference_model_sha256 == "a" * 64
+    assert Settings(inference_model_sha256="").inference_model_sha256 == ""
+    assert Settings(inference_model_sha256="0" * 64).inference_model_sha256 == "0" * 64

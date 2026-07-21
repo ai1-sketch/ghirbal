@@ -25,9 +25,16 @@ from ghirbal.application.use_cases.batch_score import (
     classify_band,
     score_batch,
 )
+from ghirbal.domain.errors import TooManyActiveJobs
 from ghirbal.domain.rubric import Rubric
 
 _MAX_TRACKED_JOBS = 64  # bound the in-memory tracker so a long-lived server can't grow unboundedly
+# Concurrent RUNNING jobs — the real resource bound. _MAX_TRACKED_JOBS only evicts FINISHED jobs, so
+# without this a caller (or abusive client) could start hundreds of live batches at once: hundreds
+# of threads, retained CV byte-batches, and in-flight model requests (R-RUN-1, R-SEC-2). This is a
+# RUNAWAY BACKSTOP, not a throughput knob — a single user against one sequential model realistically
+# has 1-2 in flight; 8 is a generous ceiling: never false-rejects normal use, still bounds runaway.
+_MAX_RUNNING_JOBS = 8
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +73,26 @@ class BatchJobRunner:
     def start(self, cvs: tuple[BatchCv, ...], rubric: Rubric) -> str:
         job_id = uuid.uuid4().hex
         with self._lock:
+            running = sum(1 for job in self._jobs.values() if job.status == JobStatus.RUNNING.value)
+            if running >= _MAX_RUNNING_JOBS:
+                raise TooManyActiveJobs(
+                    f"{running} batch jobs already running (max {_MAX_RUNNING_JOBS})"
+                )
             self._jobs[job_id] = _Job(
                 total=len(cvs), done=0, status=JobStatus.RUNNING.value, result=None
             )
             self._evict_oldest_finished()
-        threading.Thread(target=self._run, args=(job_id, cvs, rubric), daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(job_id, cvs, rubric), daemon=True).start()
+        except RuntimeError:
+            # The OS refused a new thread (resource exhaustion). The job is registered RUNNING but
+            # nothing will ever advance it -> the poller would spin on it forever (INV-4). Fail it
+            # closed to a terminal state so the poller sees a clean failure, not a silent hang.
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job.status = JobStatus.FAILED.value
+            logger.error("event=batch_thread_spawn_failed job_id=%s", job_id)
         return job_id
 
     def _evict_oldest_finished(self) -> None:

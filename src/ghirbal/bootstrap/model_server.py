@@ -20,6 +20,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,11 +42,25 @@ _MAX_LINE_LEN = (
     4096  # cap each captured line so a rare no-newline flood can't grow a slot unbounded
 )
 
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse to follow a redirect. A hostile responder on the model port could answer /health with
+    a 302 to an off-box host and turn our OWN on-box probe into an outbound (exfiltration) request —
+    the proxy-less opener alone doesn't stop that (INV-1). We only probe a loopback llama-server,
+    which answers directly (200/503) and never redirects, so refusing all redirects is free here."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        # urllib passes (req, fp, code, msg, headers, newurl); we ignore all and refuse — so it
+        # raises the 3xx as an HTTPError instead of following it off-box.
+        return None
+
+
 # The model server is always loopback (INV-1). urllib.request.urlopen consults the ambient
 # HTTP(S)_PROXY via the default opener, so on a machine with a system/corporate proxy these health
 # probes — and the model traffic they gate — would be routed off the device. A proxy-less opener
-# (ProxyHandler with no proxies) enforces the direct, on-box path regardless of the environment.
-_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# (empty ProxyHandler) PLUS a redirect refuser enforces the direct, on-box path regardless of the
+# environment: no proxy, and no responder-driven redirect off loopback either.
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def sha256_file(path: Path) -> str:
@@ -168,14 +183,29 @@ class LlamaServerSupervisor:
         return self._model_sha256
 
     def _port_already_serving(self) -> bool:
-        with (
-            contextlib.suppress(OSError),
-            _LOOPBACK_OPENER.open(  # noqa: S310 — loopback only, proxy-less (INV-1)
+        """True if ANYTHING already answers on our port — not only a fully-ready (200) server.
+
+        A foreign/stale server still LOADING answers /health with 503, not 200; the old 200-only
+        check let it pass, we spawned our child, it failed to bind, and only then did start() error.
+        Any HTTP response — success OR error status — means the port is taken, so refuse up front: a
+        foreign responder must never be adopted and stamped as our VERIFIED model (INV-6, R-RUN-2).
+
+        CEILING (documented, not silently covered): this closes the "foreign server already present"
+        cases. It does NOT close a sub-millisecond TOCTOU where a foreign process binds the port in
+        the gap AFTER this check and BEFORE our child binds it. Modern llama-server binds early and
+        exits on an in-use port — so our child would fail and _await_health reports the early exit —
+        but PROVING the /health responder is our child needs OS port-ownership or a live-verified
+        model-identity probe: a measurement, not a guess (ADR-0021, measure-before-you-trust).
+        """
+        try:
+            with _LOOPBACK_OPENER.open(  # noqa: S310 — loopback only, proxy-less (INV-1)
                 self.base_url + "/health", timeout=2
-            ) as resp,
-        ):
-            return resp.status == _HTTP_OK
-        return False
+            ):
+                return True  # a server responded with a success status
+        except urllib.error.HTTPError:
+            return True  # an error status (e.g. 503 "loading model") — a server still responded
+        except (urllib.error.URLError, OSError):
+            return False  # connection refused / nothing listening -> the port is free
 
     def _server_exe(self, backend: str) -> Path:
         return self._llama_dir / backend / "llama-server.exe"
