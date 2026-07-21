@@ -1,12 +1,13 @@
 """Forward-only, numbered, checksummed SQLite migrations (R-DATA-1).
 
 A repeated open is safe via the VERSION GATE (a migration whose number is already applied is
-skipped), NOT via statement idempotency: the v3/v4 ``ALTER TABLE ... ADD COLUMN`` statements are not
-idempotent — SQLite has no ``IF NOT EXISTS`` there — so concurrency-safety of an upgrade relies on
-serialized opens (``build_application`` opens the same file sequentially), not on the ALTERs. CREATE
-statements do use ``IF NOT EXISTS``. ``schema_meta`` is a single row; the database refuses to open
-under a build older than its schema; and a released migration is never edited — an edit is detected
-as a checksum mismatch on open.
+skipped), NOT via statement idempotency: the v3/v4 ``ALTER TABLE ... ADD COLUMN`` statements and the
+v5 table rebuild (``DROP``/``RENAME``) are not idempotent — so concurrency-safety of an upgrade
+relies on serialized opens (``build_application`` opens the same file sequentially), not on the DDL.
+The v1/v2 table CREATEs use ``IF NOT EXISTS``; v5's rebuild CREATE deliberately does not — it runs
+once under the version gate, and the atomic apply rolls a crash back to no stale ``rubrics_v5``.
+``schema_meta`` is a single row; the database refuses to open under a build older than its schema;
+and a released migration is never edited — an edit is detected as a checksum mismatch on open.
 """
 
 from __future__ import annotations
@@ -53,10 +54,37 @@ _MIGRATIONS: tuple[str, ...] = (
     # multi-device/multi-user is an adapter+config change later, not a schema rewrite. Pure ADD
     # COLUMN with a CONSTANT default and NO REFERENCES clause: legal + safe under foreign_keys=ON,
     # SQLite backfills every existing row with the default in-place. owner_key is operational
-    # routing metadata (like approved/created_at), never in any content hash or payload.
+    # routing metadata (like approved/created_at), never in any content hash or payload. NOTE: on
+    # the rubrics table the column alone does NOT owner-scope it -- its PK is the content-hash
+    # `version`, so a second owner's identical content would collide; v5 rebuilds it composite.
     """
     ALTER TABLE scorecards ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'local';
     ALTER TABLE rubrics    ADD COLUMN owner_key TEXT NOT NULL DEFAULT 'local';
+    """,
+    # v5 -- make the rubrics seam REAL (R-ARCH-12; Codex + correctness red-team). v4 tagged rows
+    # with owner_key, but the PK is the content-hash `version`; a second owner saving identical
+    # content collided on it, its INSERT OR IGNORE was dropped, and its owner-scoped get() then
+    # found nothing -- inert for rubrics. A composite PK can't be added in place, so REBUILD with
+    # PRIMARY KEY (owner_key, version). Each owner then owns its own approval row (INV-8); re-saving
+    # identical content within ONE owner stays idempotent (ADR-0016). No FK/view/trigger references
+    # rubrics, so the DROP is safe; scorecards need no rebuild (uuid PK, already collision-free).
+    """
+    CREATE TABLE rubrics_v5 (
+        version             TEXT    NOT NULL,
+        approved            INTEGER NOT NULL DEFAULT 0,
+        created_at          TEXT    NOT NULL,
+        payload_json        TEXT    NOT NULL,
+        jd_context          TEXT    NOT NULL DEFAULT '',
+        injection_suspected INTEGER NOT NULL DEFAULT 0,
+        owner_key           TEXT    NOT NULL DEFAULT 'local',
+        PRIMARY KEY (owner_key, version)
+    );
+    INSERT INTO rubrics_v5
+        (version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key)
+    SELECT version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key
+    FROM rubrics;
+    DROP TABLE rubrics;
+    ALTER TABLE rubrics_v5 RENAME TO rubrics;
     """,
 )
 

@@ -63,7 +63,7 @@ def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None
     conn = open_connection(db)  # runs apply_migrations
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
-    assert version == M.SCHEMA_VERSION == 4
+    assert version == M.SCHEMA_VERSION == 5
     cols = {row[1] for row in conn.execute("PRAGMA table_info(rubrics)")}
     assert {"jd_context", "injection_suspected"} <= cols
     # The pre-existing row survives and defaults to "no JD" — which is what it was scored with.
@@ -77,7 +77,7 @@ def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
     conn = open_connection(tmp_path / "fresh-v4.db")
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
-    assert version == M.SCHEMA_VERSION == 4
+    assert version == M.SCHEMA_VERSION == 5
     assert LOCAL_OWNER == "local"
     table_info = (
         conn.execute("PRAGMA table_info(scorecards)"),
@@ -126,9 +126,9 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
 
     # Simulate the crash: a v3 that adds the real columns and then hits a failing statement.
     broken_v3 = M._MIGRATIONS[2] + "\nALTER TABLE rubrics ADD COLUMN jd_context TEXT;"
-    monkeypatch.setattr(
-        M, "_MIGRATIONS", (M._MIGRATIONS[0], M._MIGRATIONS[1], broken_v3, M._MIGRATIONS[3])
-    )
+    patched = list(M._MIGRATIONS)  # length-robust: keeps v4/v5 so SCHEMA_VERSION still matches
+    patched[2] = broken_v3
+    monkeypatch.setattr(M, "_MIGRATIONS", tuple(patched))
     conn = sqlite3.connect(db)
     with pytest.raises(sqlite3.OperationalError):
         M.apply_migrations(conn)
@@ -140,7 +140,7 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     conn = open_connection(db)
     columns = {r[1] for r in conn.execute("PRAGMA table_info(rubrics)")}
     assert {"jd_context", "injection_suspected"} <= columns
-    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 4
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 5
     assert conn.execute("SELECT COUNT(*) FROM rubrics WHERE version = 'oldver'").fetchone()[0] == 1
     conn.close()
 

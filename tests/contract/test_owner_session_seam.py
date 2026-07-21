@@ -6,10 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from ghirbal.adapters.outbound.persistence.memory import (
-    InMemoryRubricStore,
-    InMemoryScorecardRepository,
-)
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.domain.errors import RubricNotFound
@@ -80,11 +76,26 @@ def test_rubric_owner_stamps_and_scopes_get_and_approve(tmp_path: Path) -> None:
     store_b.close()
 
 
-def test_memory_fakes_accept_owner_for_constructor_parity() -> None:
-    # Two fakes own separate maps, so they cannot prove cross-owner isolation; the shared SQLite
-    # integration tests above carry that proof. The parameter keeps adapter constructors swappable.
-    repo = InMemoryScorecardRepository(owner_key="owner-a")
-    store = InMemoryRubricStore(owner_key="owner-a")
+def test_two_owners_saving_identical_rubric_content_stay_isolated(tmp_path: Path) -> None:
+    # The content-hash `version` collides across owners. Before the v5 composite PK, owner B's save
+    # was silently dropped (INSERT OR IGNORE) and B could then neither get nor approve it (Codex +
+    # correctness red-team). Now each owner owns its own approval row for the same content (INV-8).
+    db_path = tmp_path / "rubrics.db"
+    store_a = SqliteRubricStore(db_path, owner_key="owner-a")
+    store_b = SqliteRubricStore(db_path, owner_key="owner-b")
+    rubric = _rubric()
 
-    assert repo.get("missing") is None
-    assert store.get("missing") is None
+    version = store_a.save(rubric)
+    assert store_b.save(rubric) == version  # identical content -> identical version, own row
+
+    store_a.approve(version)
+    # B's row is independent: it exists for B, is NOT auto-approved by A, and B can approve it.
+    b_before = store_b.get(version)
+    assert b_before is not None and b_before.approved is False
+    store_b.approve(version)
+    b_after = store_b.get(version)
+    assert b_after is not None and b_after.approved is True
+    a_still = store_a.get(version)  # A's approval is unaffected
+    assert a_still is not None and a_still.approved is True
+    store_a.close()
+    store_b.close()

@@ -13,8 +13,13 @@ unstable, leaks host identity, and does not represent an application owner.
 
 ## Decision
 SQLite schema v4 adds `owner_key TEXT NOT NULL DEFAULT 'local'` to `scorecards` and `rubrics` using
-only `ADD COLUMN`. SQLite backfills existing rows with the stable local owner. The migration has no
-foreign key, index, table rebuild, or `foreign_keys=OFF` interval.
+only `ADD COLUMN`; SQLite backfills existing rows with the stable local owner. Schema v5 then
+rebuilds `rubrics` with the composite primary key `(owner_key, version)` -- necessary because the
+table is keyed by the content-hash `version`, so `owner_key` alone could not isolate two owners that
+stored identical content (the second `INSERT OR IGNORE` collided on the key and was silently
+dropped). `scorecards` needs no rebuild: its UUID primary key never collides across owners. No
+foreign key, view, or trigger references `rubrics`, so its v5 `DROP`/rebuild is safe, and the whole
+upgrade is atomic (one transaction; a crash rolls back to no stale `rubrics_v5`).
 
 `LOCAL_OWNER = "local"` is defined once by the persistence connection adapter and injected by the
 composition root into both SQLite adapters. It is deliberately not a `Settings` field: ambient
@@ -33,17 +38,25 @@ owner's row is addressed.
   application identity nor a trustworthy routing signal.
 - Add owner fields to domain objects or port methods -- rejected because routing is an adapter
   concern and would modify frozen core interfaces (R-ARCH-1/10/12).
-- Rebuild the rubric table around a composite primary key now -- rejected as speculative multi-user
-  implementation rather than the required seam.
+- Ship only the `owner_key` column and defer the rubric composite key -- initially chosen, then
+  reversed after red-team review (Codex + correctness lens): the column alone left the rubrics seam
+  inert (a second owner's identical content collided on the content-hash primary key), so v5
+  completes it now, while the table is empty and the rebuild is risk-free, rather than under real
+  multi-owner data later. This is the seam R-ARCH-12 requires, not speculative multi-user machinery
+  (owner resolution, auth, and session->owner mapping remain deferred).
 
 ## Consequences
 The single local user keeps the same records across launches, and a future auth/shared-store
 adapter can inject a different key without changing scoring, serialization, hashes, use-cases, or
 ports.
 
-One asymmetry is intentionally recorded for that future work: `scorecards` uses a UUID primary key,
-so owners do not collide. `rubrics.version` is currently the sole primary key and is a content hash,
-so two future owners storing identical rubric content would collide. When authentication lands, a
-forward migration must rebuild `rubrics` with `(version, owner_key)` as its composite primary key;
-SQLite cannot alter a primary key in place. That rebuild is not needed or implemented for today's
-single stable owner.
+Both durable tables are now owner-isolated end to end: `scorecards` by its UUID primary key plus
+owner-scoped reads, `rubrics` by the v5 composite `(owner_key, version)` key plus owner-scoped
+reads/approval. A future auth/shared-store adapter injects a different key with no further schema
+change -- the seam is complete, not half-built.
+
+Each real upgrade first writes a `<db>.pre-v<N>.bak` SQLite backup next to the database (R-DATA-1).
+That file is a full copy and therefore carries CV PII; like the database it is local-only and never
+leaves the device (INV-1), but it persists on disk until removed. It is deliberately NOT auto-deleted
+-- a failed or re-attempted migration must be able to restore from it -- so operators handling
+sensitive data should delete stale `.pre-v*.bak` files once an upgrade is confirmed good.
