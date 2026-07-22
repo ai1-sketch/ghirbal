@@ -17,6 +17,7 @@ class GoldenMetrics:
     verdict_correct: int  # exact expected == predicted
     decision_correct: int  # supported-vs-not agrees (the decision that matters)
     unassessable: int
+    false_supported: int  # predicted `supported` where truth is NOT supported — the harmful error
     confusion: dict[tuple[str, str], int]  # (expected, predicted) -> count
 
     @property
@@ -31,14 +32,23 @@ class GoldenMetrics:
     def unassessable_rate(self) -> float:
         return self.unassessable / self.total if self.total else 0.0
 
+    @property
+    def false_supported_rate(self) -> float:
+        # The ONE direction that harms a candidate: a gap sold as a match (the ADR-0022 bug). The
+        # forgiving decision_accuracy averages it away, so it gets its own metric + hard gate.
+        return self.false_supported / self.total if self.total else 0.0
+
 
 def score(pairs: list[tuple[str, str]]) -> GoldenMetrics:
     """pairs = [(expected, predicted), ...]; `supported` is the decision boundary."""
     verdict_correct = sum(1 for exp, pred in pairs if exp == pred)
     decision_correct = sum(1 for exp, pred in pairs if (exp == _SUPPORTED) == (pred == _SUPPORTED))
     unassessable = sum(1 for _, pred in pairs if pred == "unassessable")
+    false_supported = sum(1 for exp, pred in pairs if pred == _SUPPORTED and exp != _SUPPORTED)
     confusion = dict(Counter(pairs))
-    return GoldenMetrics(len(pairs), verdict_correct, decision_correct, unassessable, confusion)
+    return GoldenMetrics(
+        len(pairs), verdict_correct, decision_correct, unassessable, false_supported, confusion
+    )
 
 
 def report(metrics: GoldenMetrics) -> str:
@@ -47,6 +57,8 @@ def report(metrics: GoldenMetrics) -> str:
         f"({metrics.decision_correct}/{metrics.total})",
         f"verdict_accuracy  = {metrics.verdict_accuracy:.0%} "
         f"({metrics.verdict_correct}/{metrics.total})",
+        f"false_supported   = {metrics.false_supported_rate:.0%} "
+        f"({metrics.false_supported}/{metrics.total})",
         f"unassessable_rate = {metrics.unassessable_rate:.0%}",
         "confusion (expected -> predicted):",
     ]

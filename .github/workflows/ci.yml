@@ -26,3 +26,8 @@ jobs:
         with:
           node-version: "22"
       - run: node --test "tests/js/**/*.test.mjs"         # front-end unit tests, zero deps (ADR-0018)
+      # The golden / classifier / entailment evals (`pytest -m golden|classifier|entailment`) are
+      # deliberately NOT run here: each needs a provisioned local model (a running llama-server / the
+      # NLI ONNX) that this offline CI runner has no GPU or model for. They are LOCAL / release-time
+      # gates (docs/RUNBOOK.md), run when a model, prompt, threshold, or rubric changes. Their PURE
+      # metric logic is still CI-covered via tests/golden/test_metrics.py.

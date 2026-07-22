@@ -30,6 +30,10 @@ _POSITIVE = {"supported", "partial", "contradicted"}  # verdicts that assert the
 # call; a not-supported gap the model calls `unassessable` still counts as the right decision.
 _MIN_DECISION_ACCURACY = 0.8
 _MAX_UNASSESSABLE_RATE = 0.5
+# The harmful error — a not-supported requirement called `supported` (the exact ADR-0022 bug) — is
+# gated on its own at ZERO, not averaged into decision_accuracy. The founder RAISES the others with
+# the real Gulf set, but this one stays at 0: a gap sold as a match is never an acceptable rate.
+_MAX_FALSE_SUPPORTED_RATE = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -109,6 +113,7 @@ def test_golden_set_quality() -> None:
     print("\n" + report(metrics))  # noqa: T201 — the eval report is the point of running it
     assert metrics.decision_accuracy >= _MIN_DECISION_ACCURACY, report(metrics)
     assert metrics.unassessable_rate <= _MAX_UNASSESSABLE_RATE, report(metrics)
+    assert metrics.false_supported_rate <= _MAX_FALSE_SUPPORTED_RATE, report(metrics)
 
 
 def test_founder_acceptance_case() -> None:
