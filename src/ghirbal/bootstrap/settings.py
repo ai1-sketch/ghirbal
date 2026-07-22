@@ -5,16 +5,16 @@ Precedence: built-in defaults < GHIRBAL_* environment. ``host`` is constrained t
 executable (R-CFG-1).
 
 ``extra="forbid"`` rejects an unknown **kwarg**, but NOT an unknown env var: pydantic-settings'
-env source only looks up fields we declare, so a mistyped ``GHIRBAL_*`` is silently ignored --
-the operator's only real path. This docstring used to claim "unknown keys are rejected" flatly,
-which was false exactly where it mattered. A setting whose absence must not pass unnoticed
-therefore needs its own validator; see ``_entailment_both_or_neither``.
+env source only looks up fields we declare, so a mistyped ``GHIRBAL_*`` would otherwise be silently
+ignored -- the operator's only real path. ``load_settings`` therefore validates the raw environment
+against the declared fields before Pydantic resolves their values.
 """
 
 from __future__ import annotations
 
 import math
 import os
+from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
@@ -244,5 +244,22 @@ class Settings(BaseSettings):
         return list(_BROWSER_HOSTS)
 
 
+def _reject_unknown_ghirbal_env(environment: Mapping[str, str]) -> None:
+    """Reject mistyped GHIRBAL_* variables at the raw config edge (R-CFG-1, INV-4)."""
+    accepted = {f"GHIRBAL_{name}".upper() for name in Settings.model_fields}
+    unknown = sorted(
+        key
+        for key in environment
+        if key.upper().startswith("GHIRBAL_") and key.upper() not in accepted
+    )
+    if not unknown:
+        return
+    raise ValueError(
+        f"unknown GHIRBAL_ environment variable(s): {', '.join(unknown)}; "
+        f"accepted names: {', '.join(sorted(accepted))} (R-CFG-1)"
+    )
+
+
 def load_settings() -> Settings:
+    _reject_unknown_ghirbal_env(os.environ)
     return Settings()

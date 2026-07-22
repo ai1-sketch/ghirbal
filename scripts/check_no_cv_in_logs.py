@@ -147,11 +147,16 @@ def scan_source(text: str, path: str) -> list[str]:
 def main() -> int:
     print(f"scanning for CV-in-log risks: {SRC}")
     offenders: list[str] = []
+    scanned = 0
     for path in sorted(SRC.rglob("*.py")):
+        scanned += 1
         try:
             offenders.extend(scan_source(path.read_text(encoding="utf-8"), str(path)))
         except (OSError, SyntaxError) as exc:  # unreadable/unparseable source fails closed
             offenders.append(f"{path}: cannot parse ({type(exc).__name__}) — fail closed")
+    if scanned == 0:
+        print(f"{SRC} not found or holds no .py — did it move?")
+        return 1
     for offender in offenders:
         print(offender)
     if offenders:

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ghirbal.bootstrap.settings import Settings, _default_data_dir
+from ghirbal.bootstrap.settings import Settings, _default_data_dir, load_settings
 
 
 def test_inference_sha_is_normalized_lower_and_stripped() -> None:
@@ -166,3 +166,25 @@ def test_valid_and_empty_model_sha256_are_accepted() -> None:
     assert Settings(inference_model_sha256="A" * 64).inference_model_sha256 == "a" * 64
     assert Settings(inference_model_sha256="").inference_model_sha256 == ""
     assert Settings(inference_model_sha256="0" * 64).inference_model_sha256 == "0" * 64
+
+
+def test_load_settings_rejects_an_unknown_ghirbal_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 023: a mistyped GHIRBAL_* var (here GHIRBAL_PROT, a typo of PORT) is otherwise SILENTLY
+    # ignored -- the app runs on the default port and nothing says so. load_settings must fail loud
+    # at the raw config edge, where a human is watching (R-CFG-1, INV-4).
+    monkeypatch.setenv("GHIRBAL_PROT", "9000")
+    with pytest.raises(ValueError, match="GHIRBAL_PROT"):
+        load_settings()
+
+
+def test_load_settings_accepts_valid_vars_and_folds_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # No false rejection: real field vars pass, and the unknown-var check folds case (Windows env is
+    # case-insensitive, mirroring pydantic-settings) so a lowercase name is still accepted.
+    monkeypatch.setenv("GHIRBAL_PORT", "8756")
+    monkeypatch.setenv("ghirbal_log_level", "DEBUG")
+    monkeypatch.setenv("GHIRBAL_DATA_DIR", str(tmp_path))
+    settings = load_settings()
+    assert settings.port == 8756
+    assert settings.log_level == "DEBUG"

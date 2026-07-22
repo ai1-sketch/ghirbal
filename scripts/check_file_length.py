@@ -45,7 +45,11 @@ def _tracked_files() -> list[tuple[Path, Path]]:
 
 def main() -> int:
     offenders: list[tuple[Path, int]] = []
-    for path, relpath in _tracked_files():
+    tracked_files = _tracked_files()
+    if not tracked_files:
+        print("no tracked files found — git and filesystem fallback produced nothing")
+        return 1
+    for path, relpath in tracked_files:
         if path.suffix not in EXTS or any(part in EXCLUDE_DIRS for part in relpath.parts):
             continue
         try:

@@ -68,14 +68,16 @@ PATTERN = re.compile("|".join(PATTERNS), re.IGNORECASE)
 def main() -> int:
     print(f"scanning prompts dir: {PROMPTS_DIR}")
     if not PROMPTS_DIR.exists():
-        print("no prompts dir yet — nothing to check")
-        return 0
+        print(f"prompts dir not found: {PROMPTS_DIR} — did it move?")
+        return 1
 
     offenders: list[str] = []
+    scanned = 0
     for path in sorted(PROMPTS_DIR.rglob("*")):
         if not path.is_file():
             continue
         raw = path.read_bytes()
+        scanned += 1
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -85,6 +87,9 @@ def main() -> int:
             if PATTERN.search(line):
                 offenders.append(f"{path}:{lineno}: {line.strip()}")
 
+    if scanned == 0:
+        print(f"no prompt files scanned under {PROMPTS_DIR} — did the prompt assets move?")
+        return 1
     for offender in offenders:
         print(offender)
     if offenders:

@@ -6,6 +6,8 @@ import importlib.util
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check_no_cv_in_logs.py"
 
 
@@ -17,7 +19,8 @@ def _load() -> ModuleType:
     return module
 
 
-scan_source = _load().scan_source
+_MOD = _load()
+scan_source = _MOD.scan_source
 
 
 def test_clean_lazy_percent_call_passes() -> None:
@@ -77,3 +80,17 @@ def test_flags_captured_child_output_ring() -> None:
         'logger.warning("out=%s", self._output)',
     ):
         assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+
+
+def test_main_fails_closed_when_it_scans_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 025: if src/ghirbal is renamed/moved, rglob yields nothing; a naive guard returns 0 (green)
+    # having verified NOTHING -- re-creating the toothless check it exists to be. Fail closed, like
+    # check_core_purity (INV-4: no silent green).
+    monkeypatch.setattr(_MOD, "SRC", tmp_path / "gone_src")
+    assert _MOD.main() == 1
+
+
+def test_main_passes_on_the_real_source_tree() -> None:
+    assert _MOD.main() == 0  # the shipped src/ghirbal has no CV-in-log risk

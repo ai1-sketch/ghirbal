@@ -44,12 +44,15 @@ def test_verified_is_not_a_settings_field() -> None:
 
 
 def test_env_cannot_forge_verified(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Even with the env var set AND a plausible operator hash, the manual path (supervisor_hashed
-    # False) can only reach ASSERTED — env can never mint VERIFIED provenance (INV-6).
+    # "sha verified" is deliberately not a Settings field, so env can never mint VERIFIED (INV-6).
+    # As of 023, load_settings REJECTS any unknown GHIRBAL_* var outright, so the forge attempt via
+    # GHIRBAL_INFERENCE_SHA256_VERIFIED now fails CLOSED at startup — a stronger guarantee than the
+    # previous silent-ignore (it can't even boot). The manual-path -> ASSERTED semantics is covered
+    # by test_operator_supplied_sha_is_only_asserted.
     monkeypatch.setenv("GHIRBAL_INFERENCE_SHA256_VERIFIED", "true")
     monkeypatch.setenv("GHIRBAL_INFERENCE_MODEL_SHA256", "a" * 64)
-    settings = load_settings()
-    assert _sha_trust(settings, supervisor_hashed=False) is ProvenanceTrust.ASSERTED
+    with pytest.raises(ValueError, match="GHIRBAL_INFERENCE_SHA256_VERIFIED"):
+        load_settings()
 
 
 def test_pinned_model_sha_selects_its_manifest_quantization() -> None:
