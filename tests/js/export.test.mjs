@@ -11,7 +11,7 @@ import { percentText } from "../../src/ghirbal/adapters/inbound/http/static/js/v
 const scored = (over) => ({
   filename: "cv.txt",
   cv_id: "cv.txt#0",
-  band: "strong",
+  band: "no_gap",
   error: null,
   summary: { percent: 90, needs_review: false, must_have_gap: false },
   ...over,

@@ -141,11 +141,11 @@ class BatchJobRunner:
                 job.status = JobStatus.DONE.value
             tallies = Counter(classify_band(item).value for item in result.items)
             logger.info(
-                "event=batch_finish job_id=%s total=%s strong=%s needs_review=%s "
+                "event=batch_finish job_id=%s total=%s no_gap=%s needs_review=%s "
                 "must_have_gap=%s unreadable=%s duration_ms=%s",
                 job_id,
                 len(result.items),
-                tallies.get(Band.STRONG.value, 0),
+                tallies.get(Band.NO_GAP.value, 0),
                 tallies.get(Band.NEEDS_REVIEW.value, 0),
                 tallies.get(Band.MUST_HAVE_GAP.value, 0),
                 tallies.get(Band.UNREADABLE.value, 0),

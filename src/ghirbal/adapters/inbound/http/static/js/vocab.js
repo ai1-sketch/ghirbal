@@ -15,7 +15,7 @@ export const BAND_AR = {
   must_have_gap: "نقص في متطلب إلزامي",
   needs_review: "بحاجة مراجعة",
   unreadable: "غير مقروء",
-  strong: "مطابقة قوية",
+  no_gap: "بلا نقص إلزاميّ",
 };
 
 // Requirement categories in display order (mandatory first). The `key`s mirror the server's
@@ -41,7 +41,7 @@ export const SOURCE_AR = {
 export const SECTIONS = [
   { title: "نقص في متطلب إلزامي", cls: "band-gap", bands: ["must_have_gap"] },
   { title: "بحاجة مراجعة", cls: "band-review", bands: ["needs_review", "unreadable"] },
-  { title: "مطابقة قوية", cls: "band-strong", bands: ["strong"] },
+  { title: "بلا نقص إلزاميّ", cls: "band-no-gap", bands: ["no_gap"] },
 ];
 
 export const CSV_HEADERS = ["الملف", "المعرّف", "الفئة", "التغطية", "بحاجة مراجعة", "نقص إلزامي", "ملاحظة"];

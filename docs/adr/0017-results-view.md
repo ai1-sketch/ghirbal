@@ -13,9 +13,11 @@ roster — never a shortlist that erases the rest (INV-5). Designed by the team 
 
 1. **Band ladder (`classify_band`, one pure function, application layer).** `must_have_gap` implies `needs_review` in
    the domain, so bands are a **priority ladder** — first match wins, every candidate lands in exactly one band:
-   `error → UNREADABLE · must_have_gap → MUST_HAVE_GAP · needs_review → NEEDS_REVIEW · else → STRONG`.
+   `error → UNREADABLE · must_have_gap → MUST_HAVE_GAP · needs_review → NEEDS_REVIEW · else → NO_GAP`.
+   The last band is a neutral, factual label ("no mandatory gap", 013) — never "strong": a 0.1%
+   fit is not a strong match, and the band states what is true, not how good it is (evidence-first).
    Exposed as `BatchItemOut.band`; the client never re-derives it (no JS/Py drift, R-CODE-9). The UI renders **3
-   sections** — نقص إلزامي → بحاجة مراجعة → مطابقة قوية — with UNREADABLE shown **inside** needs-review under a distinct
+   sections** — نقص إلزامي → بحاجة مراجعة → بلا نقص إلزاميّ — with UNREADABLE shown **inside** needs-review under a distinct
    chip (a fail-closed state, INV-4; never hidden, INV-5). Empty sections still render with a count of 0 (honesty).
 
 2. **Evidence on demand (S3).** The roster shows the filename + code-computed % only. Clicking a row **lazily** fetches

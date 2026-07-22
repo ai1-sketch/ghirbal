@@ -150,19 +150,19 @@ def _item(summary: BandSummary | None, error: str | None = None) -> BatchItem:
 
 
 def test_classify_band_priority_ladder() -> None:
-    assert classify_band(_item(BandSummary(90.0, False, False))) is Band.STRONG
+    assert classify_band(_item(BandSummary(90.0, False, False))) is Band.NO_GAP
     assert classify_band(_item(BandSummary(None, True, False))) is Band.NEEDS_REVIEW
     # must_have_gap implies needs_review, so a gap is checked FIRST or its band is always empty:
     assert classify_band(_item(BandSummary(40.0, True, True))) is Band.MUST_HAVE_GAP
     assert classify_band(_item(None, error="unreadable")) is Band.UNREADABLE
-    assert classify_band(_item(None)) is Band.NEEDS_REVIEW  # defensive: never STRONG (INV-4)
+    assert classify_band(_item(None)) is Band.NEEDS_REVIEW  # defensive: never NO_GAP (INV-4)
 
 
-def test_zero_coverage_is_never_strong() -> None:
+def test_zero_coverage_is_never_no_gap() -> None:
     # A nice-only rubric has no must_have_gap to catch a zero-fit candidate, so a 0%-coverage
-    # candidate (met NOTHING, no review flag) must NOT be labeled a "strong match" (red-team).
+    # candidate (met NOTHING, no review flag) must NOT land in the no-gap band (red-team).
     assert classify_band(_item(BandSummary(0.0, False, False))) is Band.NEEDS_REVIEW
-    assert classify_band(_item(BandSummary(0.1, False, False))) is Band.STRONG  # any real fit is OK
+    assert classify_band(_item(BandSummary(0.1, False, False))) is Band.NO_GAP  # any real fit is OK
 
 
 def test_classify_band_is_total_over_every_combination() -> None:

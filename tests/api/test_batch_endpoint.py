@@ -70,7 +70,7 @@ def test_batch_scores_all_and_polls_to_done() -> None:
     assert len(done["items"]) == 2
     assert all(i["scorecard_id"] is not None and i["error"] is None for i in done["items"])
     # a clean, fully-supported must-have -> the strong band, with the summary carried in the payload
-    assert all(i["band"] == "strong" for i in done["items"])
+    assert all(i["band"] == "no_gap" for i in done["items"])
     assert all(i["summary"]["percent"] == 100.0 for i in done["items"])
 
 

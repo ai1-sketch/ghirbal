@@ -73,7 +73,11 @@ class Band(Enum):
     UNREADABLE = "unreadable"  # the CV couldn't be read — a fail-closed review row (INV-4)
     MUST_HAVE_GAP = "must_have_gap"  # a mandatory requirement not clearly met — look here first
     NEEDS_REVIEW = "needs_review"  # injection-suspected / percent None / an unassessable
-    STRONG = "strong"  # clean by construction: real percent, no gap, no review flag
+    # A neutral, FACTUAL band, not a quality verdict (013): scored with positive coverage, no
+    # mandatory gap, and nothing flagged. It never asserts "strong" — 0.1% would read as a "strong
+    # match" and editorialise the human's decision. The label states what IS true, not how good it
+    # is (ADR-0017, evidence-first: القرار لك).
+    NO_GAP = "no_gap"
 
 
 def classify_band(item: BatchItem) -> Band:
@@ -82,23 +86,23 @@ def classify_band(item: BatchItem) -> Band:
     ``must_have_gap`` implies ``needs_review`` in the domain, so it is checked FIRST or its band
     would always be empty. Total by construction: every item maps to one band, so no candidate is
     dropped from the roster or the export (INV-5). Fail-closed: an unscored/summary-less item (which
-    should not occur — a scored item always carries a summary) lands in needs-review, never strong.
+    should not occur — a scored item always carries a summary) lands in needs-review, never no-gap.
     """
     if item.error is not None:
         return Band.UNREADABLE
     if item.summary is None:
-        return Band.NEEDS_REVIEW  # defensive: never silently promote an unknown to STRONG (INV-4)
+        return Band.NEEDS_REVIEW  # defensive: never silently promote an unknown to NO_GAP (INV-4)
     if item.summary.must_have_gap:
         return Band.MUST_HAVE_GAP
     if item.summary.needs_review:
         return Band.NEEDS_REVIEW
-    # A 0%-coverage candidate met NOTHING — never a "strong match". This only bites a nice-only
-    # rubric (no must-haves, so must_have_gap can't catch a zero-fit candidate); the value 0.0 is a
-    # genuine computed coverage (not an INV-4 silent zero), but the STRONG label must not assert
-    # "strong" for a candidate the number shows meeting nothing (ADR-0017 x ADR-0022, red-team).
+    # A 0%-coverage candidate met NOTHING — it must not land in the no-gap band. This only bites a
+    # nice-only rubric (no must-haves, so must_have_gap can't catch a zero-fit candidate); the value
+    # 0.0 is a genuine computed coverage (not an INV-4 silent zero), but the no-gap band must not
+    # imply a clean fit for a candidate the number shows meeting nothing (ADR-0017 x ADR-0022).
     if item.summary.percent is None or item.summary.percent <= 0.0:
         return Band.NEEDS_REVIEW
-    return Band.STRONG
+    return Band.NO_GAP
 
 
 def score_batch(

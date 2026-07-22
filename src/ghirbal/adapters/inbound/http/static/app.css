@@ -95,7 +95,7 @@ input[type="file"] { display: block; margin: 0.2rem 0 0.6rem; font: inherit; }
 .band-empty { color: var(--muted); font-size: 0.9rem; margin: 0 0 0.4rem; }
 .band-gap .band-head { color: var(--gap); }
 .band-review .band-head { color: var(--amber); }
-.band-strong .band-head { color: var(--go); }
+.band-no-gap .band-head { color: var(--go); }
 
 .cv-item { margin-bottom: 0.4rem; }
 .cv-row {
