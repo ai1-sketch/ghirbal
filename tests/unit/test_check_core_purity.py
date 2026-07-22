@@ -26,6 +26,7 @@ def _load() -> ModuleType:
 
 _MOD = _load()
 foreign_imports = _MOD.foreign_imports
+forbidden_core_imports = _MOD.forbidden_core_imports
 
 
 def test_stdlib_ghirbal_and_relative_imports_are_pure() -> None:
@@ -66,6 +67,43 @@ def test_a_scan_of_nothing_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_pat
     gone = (tmp_path / "gone_domain", tmp_path / "gone_application")
     monkeypatch.setattr(_MOD, "_CORE_DIRS", gone)
     assert _MOD.main() == 1  # refuses to pass a scan of nothing (INV-4: no silent green)
+
+
+def test_network_and_subprocess_stdlib_is_forbidden_in_the_core() -> None:
+    # 026 (INV-1/R-ARCH-1): the no-network + no-subprocess promise is enforced STATICALLY at the
+    # source, not only at test time — the network/subprocess stdlib surface belongs in an adapter.
+    src = (
+        "import socket\n"
+        "import urllib.request\n"
+        "from urllib.request import urlopen\n"
+        "from urllib import request\n"
+        "from http import client\n"
+        "import subprocess\n"
+    )
+    assert forbidden_core_imports(src) == {"socket", "urllib.request", "http", "subprocess"}
+
+
+def test_pure_string_urllib_parse_is_allowed_in_the_core() -> None:
+    # urllib.parse is pure string manipulation (URL parsing), not networking — it must never be
+    # banned (it is used legitimately in bootstrap, and a future pure use in the core is fine).
+    for ok in (
+        "import urllib.parse\n",
+        "from urllib import parse\n",
+        "from urllib.parse import urlparse, quote\n",
+    ):
+        assert forbidden_core_imports(ok) == set(), f"should allow: {ok!r}"
+
+
+def test_main_fails_on_a_core_that_imports_the_network_surface(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # End-to-end: a core file dialing out fails the gate (INV-1), even though socket is stdlib.
+    core = tmp_path / "domain"
+    core.mkdir()
+    (core / "leak.py").write_text("import socket\n", encoding="utf-8")
+    monkeypatch.setattr(_MOD, "REPO_ROOT", tmp_path)  # so main()'s relative_to() resolves
+    monkeypatch.setattr(_MOD, "_CORE_DIRS", (core,))
+    assert _MOD.main() == 1
 
 
 def test_the_real_core_tree_passes() -> None:

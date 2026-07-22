@@ -1,19 +1,25 @@
 """Fail if any log call could carry CV/rubric/model content (R-PII-1 / R-OBS-1, ADR-0020).
 
 Defense-in-depth over the structural sink (``logging_config.SafeFormatter`` / ``NamespaceFilter``).
-Two AST checks over ``src/ghirbal``:
+Three AST checks over ``src/ghirbal``:
 
 1. A log message must be a plain literal with lazy ``%``-args — never an f-string, ``str.format()``,
    or a computed ``BinOp`` (concatenation / pre-``%``-format), all of which interpolate a value into
    the message at the call site (also the R-OBS-1 lazy-formatting rule).
 2. No log-call argument may reference a taint-denylisted identifier (CV text/bytes, prompt, grammar,
    model output, evidence quotes, DB payload, filename, cv_id, error string, or a captured child-log
-   ring). Derive a safe scalar (``ext``, ``size``, ``*_len``, an id) OUTSIDE the call and log that.
+   ring). Taint propagates through one or more direct aliases in the same module/function scope, but
+   not through reductions or derivations. Derive a safe scalar (``ext``, ``size``, ``*_len``, an id)
+   OUTSIDE the call and log that.
 3. A bare exception object — or ``str(exc)`` / ``repr(exc)`` — as a POSITIONAL arg is refused: the
    sink strips only ``exc_info=`` / ``logger.exception(...)``, NOT a ``%``-arg, so the exception
    message (which can carry third-party/model text) survives. Log ``type(exc).__name__``.
 
-The directory is resolved relative to this file (never the CWD).
+This is a structural bar-raiser over the sink's caps, not a guarantee. It does not follow content
+laundered through a helper's return value across functions, round-tripped through a container
+element, or interpolated into an f-string variable before logging. Nested functions are independent
+scopes and do not inherit enclosing taint. The directory is resolved relative to this file (never
+the CWD).
 """
 
 from __future__ import annotations
@@ -104,7 +110,8 @@ def _exception_arg_offense(arg: ast.expr) -> str | None:
     return None
 
 
-def _tainted_names(args: list[ast.expr]) -> list[str]:
+def _tainted_names(args: list[ast.expr], tainted_locals: set[str]) -> list[str]:
+    tainted = _DENYLIST | tainted_locals
     hits: list[str] = []
     for arg in args:
         for sub in ast.walk(arg):
@@ -113,34 +120,143 @@ def _tainted_names(args: list[ast.expr]) -> list[str]:
                 name = sub.id
             elif isinstance(sub, ast.Attribute):
                 name = sub.attr
-            if name in _DENYLIST:
+            if name in tainted:
                 hits.append(name)
     return hits
 
 
-def scan_source(text: str, path: str) -> list[str]:
+# AugAssign is included: ``q += premise`` folds denied content INTO q, so it must taint q too (a
+# ``q = ""; q += premise; log(q)`` sequence would otherwise launder past a plain-Assign-only model).
+_AssignmentNode = ast.Assign | ast.AnnAssign | ast.AugAssign
+
+
+class _ScopeCollector(ast.NodeVisitor):
+    """Collect assignments and calls without sharing local state across function bodies."""
+
+    def __init__(self) -> None:
+        self.scopes: list[tuple[list[_AssignmentNode], list[ast.Call]]] = [([], [])]
+        self._assignments, self._calls = self.scopes[0]
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self._assignments.append(node)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._assignments.append(node)
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self._assignments.append(node)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._calls.append(node)
+        self.generic_visit(node)
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        for type_param in node.type_params:
+            self.visit(type_param)
+
+        outer_scope = self._assignments, self._calls
+        self._assignments, self._calls = [], []
+        self.scopes.append((self._assignments, self._calls))
+        for statement in node.body:
+            self.visit(statement)
+        self._assignments, self._calls = outer_scope
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+
+def _is_direct_alias(value: ast.expr, tainted_locals: set[str]) -> bool:
+    if isinstance(value, ast.Name):
+        return value.id in _DENYLIST or value.id in tainted_locals
+    if isinstance(value, ast.Attribute):
+        return value.attr in _DENYLIST
+    return (
+        isinstance(value, ast.Subscript)
+        and isinstance(value.value, ast.Name)
+        and (value.value.id in _DENYLIST or value.value.id in tainted_locals)
+    )
+
+
+def _plain_unpack_names(target: ast.expr) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        return set()
+    return {name for element in target.elts for name in _plain_unpack_names(element)}
+
+
+def _assignment_taint(node: _AssignmentNode, tainted_locals: set[str]) -> set[str]:
+    if node.value is None or not _is_direct_alias(node.value, tainted_locals):
+        return set()
+    if isinstance(node, (ast.AnnAssign, ast.AugAssign)):  # both carry a single target
+        return {node.target.id} if isinstance(node.target, ast.Name) else set()
+
+    direct_names = {target.id for target in node.targets if isinstance(target, ast.Name)}
+    if not isinstance(node.value, ast.Name):
+        return direct_names
+    unpacked_names = {
+        name
+        for target in node.targets
+        if isinstance(target, (ast.Tuple, ast.List))
+        for name in _plain_unpack_names(target)
+    }
+    return direct_names | unpacked_names
+
+
+def _tainted_locals(assignments: list[_AssignmentNode]) -> set[str]:
+    tainted: set[str] = set()
+    while True:
+        discovered = {name for node in assignments for name in _assignment_taint(node, tainted)}
+        if discovered <= tainted:
+            return tainted
+        tainted.update(discovered)
+
+
+def _log_call_offenses(node: ast.Call, path: str, tainted_locals: set[str]) -> list[str]:
+    if not isinstance(node.func, ast.Attribute):
+        return []
+    if node.func.attr not in _LOG_METHODS or not _receiver_is_logger(node.func.value):
+        return []
+
+    loc = f"{path}:{node.lineno}"
+    msg_index = 1 if node.func.attr == "log" else 0
     offenders: list[str] = []
-    for node in ast.walk(ast.parse(text)):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-            continue
-        if node.func.attr not in _LOG_METHODS or not _receiver_is_logger(node.func.value):
-            continue
-        loc = f"{path}:{node.lineno}"
-        msg_index = 1 if node.func.attr == "log" else 0
-        if len(node.args) > msg_index:
-            offense = _message_offense(node.args[msg_index])
-            if offense is not None:
-                offenders.append(f"{loc}: {offense}")
-        offenders.extend(  # the %-args AFTER the message (exc_info=/stack_info= are kwargs, exempt)
-            f"{loc}: {off}"
-            for arg in node.args[msg_index + 1 :]
-            if (off := _exception_arg_offense(arg)) is not None
-        )
-        values = [*node.args, *(kw.value for kw in node.keywords)]
-        offenders.extend(
-            f"{loc}: log arg references tainted '{name}' (R-PII-1)"
-            for name in _tainted_names(values)
-        )
+    if len(node.args) > msg_index:
+        offense = _message_offense(node.args[msg_index])
+        if offense is not None:
+            offenders.append(f"{loc}: {offense}")
+    offenders.extend(
+        f"{loc}: {offense}"
+        for arg in node.args[msg_index + 1 :]
+        if (offense := _exception_arg_offense(arg)) is not None
+    )
+    values = [*node.args, *(keyword.value for keyword in node.keywords)]
+    offenders.extend(
+        f"{loc}: log arg references tainted '{name}' (R-PII-1)"
+        for name in _tainted_names(values, tainted_locals)
+    )
+    return offenders
+
+
+def scan_source(text: str, path: str) -> list[str]:
+    collector = _ScopeCollector()
+    collector.visit(ast.parse(text))
+    offenders: list[str] = []
+    for assignments, calls in collector.scopes:
+        tainted_locals = _tainted_locals(assignments)
+        for call in calls:
+            offenders.extend(_log_call_offenses(call, path, tainted_locals))
     return offenders
 
 
