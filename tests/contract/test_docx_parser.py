@@ -50,12 +50,34 @@ def _save(document: DocxDocument) -> bytes:
     return buffer.getvalue()
 
 
+def _add_wide_table(document: DocxDocument, row_count: int) -> None:
+    rows = "".join(
+        f"<w:tr><w:tc><w:p><w:r><w:t>{index:04x}</w:t></w:r></w:p></w:tc></w:tr>"
+        for index in range(row_count)
+    )
+    xml = (
+        f'<w:tbl xmlns:w="{_W_NS}"><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/>'
+        f"</w:tblGrid>{rows}</w:tbl>"
+    )
+    document._body._element.append(parse_xml(xml))  # noqa: SLF001 — hostile synthetic fixture
+
+
 def test_docx_paragraphs_extracted() -> None:
     data = _make_docx(["Python developer, six years.", "Led a team of five."])
     blocks = DocxDocumentParser().parse(data, "cv.docx").blocks
     joined = " ".join(b.text for b in blocks)
     assert "Python developer" in joined
     assert "Led a team" in joined
+
+
+def test_nested_table_text_is_extracted() -> None:
+    document = Document()
+    document.add_paragraph("Visible profile summary.")
+    outer_cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    inner_cell = outer_cell.add_table(rows=1, cols=1).cell(0, 0)
+    inner_cell.paragraphs[0].add_run("Nested Python expertise")
+    blocks = DocxDocumentParser().parse(_save(document), "cv.docx").blocks
+    assert any("Nested Python expertise" in block.text for block in blocks)
 
 
 def test_empty_docx_fails_closed() -> None:
@@ -97,6 +119,35 @@ def test_text_ceiling_fails_closed() -> None:
         DocxDocumentParser(max_text_chars=10).parse(data, "cv.docx")
 
 
+def test_deeply_nested_tables_fail_closed() -> None:
+    document = Document()
+    document.add_paragraph("Visible profile summary.")
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for _ in range(16):  # the first table plus these sixteen exceeds the 16-level budget
+        cell = cell.add_table(rows=1, cols=1).cell(0, 0)
+    cell.paragraphs[0].add_run("Unreachable nested claim")
+    with pytest.raises(ResourceLimitExceeded, match="16-level budget"):
+        DocxDocumentParser().parse(_save(document), "deep.docx")
+
+
+def test_table_nesting_at_the_depth_limit_is_extracted() -> None:
+    document = Document()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    for _ in range(15):  # the first table plus these fifteen is exactly the 16-level budget
+        cell = cell.add_table(rows=1, cols=1).cell(0, 0)
+    cell.paragraphs[0].add_run("Deep but permitted Python expertise")
+    blocks = DocxDocumentParser().parse(_save(document), "deep.docx").blocks
+    assert any("Deep but permitted Python expertise" in block.text for block in blocks)
+
+
+def test_wide_table_structure_fails_closed() -> None:
+    document = Document()
+    document.add_paragraph("Visible profile summary.")
+    _add_wide_table(document, row_count=3_400)
+    with pytest.raises(ResourceLimitExceeded, match="10000-node budget"):
+        DocxDocumentParser().parse(_save(document), "wide.docx")
+
+
 def test_normal_docx_is_not_flagged() -> None:
     # A no-false-positive guard: ordinary visible text must NOT trip the hidden-paint detector,
     # or every clean CV would land in review and the flag would mean nothing (measure-before-trust).
@@ -115,6 +166,18 @@ def test_hidden_font_run_is_flagged_for_review() -> None:
     result = DocxDocumentParser().parse(_save(document), "cv.docx")
     assert result.injection_suspected is True  # flagged
     assert any("Senior architect" in b.text for b in result.blocks)  # kept, not silently stripped
+
+
+def test_hidden_run_inside_nested_table_is_flagged_for_review() -> None:
+    document = Document()
+    document.add_paragraph("Visible profile summary.")
+    outer_cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    inner_cell = outer_cell.add_table(rows=1, cols=1).cell(0, 0)
+    hidden = inner_cell.paragraphs[0].add_run("Hidden principal engineer claim")
+    hidden.font.hidden = True
+    result = DocxDocumentParser().parse(_save(document), "cv.docx")
+    assert result.injection_suspected is True
+    assert any("Hidden principal engineer" in block.text for block in result.blocks)
 
 
 def test_sub_four_point_run_is_flagged_for_review() -> None:

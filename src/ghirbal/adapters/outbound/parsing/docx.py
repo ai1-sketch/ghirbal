@@ -1,8 +1,9 @@
 """DOCX parser adapter (python-docx) — a sibling of the text/PDF parsers (ADR-0006).
 
-Extracts every VISIBLE run a human would read: body paragraphs, table cells, and each section's
-headers and footers. Input is hostile (INV-9): a byte budget, a decompression bound, and any
-package error becomes a clean ExtractionError.
+Extracts every VISIBLE run a human would read: body paragraphs, table cells (including tables nested
+up to 16 levels), and each section's headers and footers. Input is hostile (INV-9): byte,
+decompression, text, and 10,000-node structural budgets bound the work, and any package error
+becomes a clean ExtractionError.
 
 Like the PDF sibling it ALSO detects text a human CANNOT see and FLAGS the CV for human review
 (INV-4/5: a flag, never a reject; the hidden text is kept so the reviewer can see it). The measured
@@ -32,6 +33,7 @@ from typing import Any
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
+from docx.table import Table
 
 from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
@@ -42,6 +44,11 @@ from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 _MAX_UNCOMPRESSED = 50_000_000
 _MAX_ENTRIES = 2_000
 _MAX_RATIO = 200
+# Legitimate CV templates occasionally nest layout tables, but not recursively without end. Count
+# paragraphs, tables, rows, and cell visits as structural nodes so empty/wide table bombs are
+# bounded independently of the extracted-text ceiling (INV-7, R-SEC-2).
+_MAX_TABLE_DEPTH = 16
+_MAX_STRUCTURE_NODES = 10_000
 # Sub-4pt text is unreadable at any sane zoom — the classic 0pt/1pt keyword stuffing. Real CV body
 # text is 8-12pt and fine print stays >=5pt, so 4 leaves a wide margin (mirrors the PDF sibling).
 _MIN_VISIBLE_PT = 4.0
@@ -81,24 +88,56 @@ def _paragraph_runs(paragraph: Any) -> Iterator[Any]:
             yield from runs  # a Hyperlink -> its inner runs
 
 
-def _container_paragraphs(container: Any) -> Iterator[Any]:
-    """Every paragraph in a container (the document body, a header, or a footer): its own
-    paragraphs plus one level of table-cell paragraphs — the shapes real CVs actually use."""
-    yield from container.paragraphs
-    for table in container.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                yield from cell.paragraphs
+class _TraversalBudget:
+    def __init__(self, max_table_depth: int, max_nodes: int) -> None:
+        self._max_table_depth = max_table_depth
+        self._max_nodes = max_nodes
+        self._visited = 0
+
+    def visit(self) -> None:
+        self._visited += 1
+        if self._visited > self._max_nodes:
+            raise ResourceLimitExceeded(
+                f"docx: document structure over the {self._max_nodes}-node budget"
+            )
+
+    def enter_table(self, depth: int) -> None:
+        if depth > self._max_table_depth:
+            raise ResourceLimitExceeded(
+                f"docx: table nesting over the {self._max_table_depth}-level budget"
+            )
+        self.visit()
 
 
-def _all_paragraphs(document: Any) -> Iterator[Any]:
+def _table_paragraphs(table: Any, budget: _TraversalBudget, depth: int) -> Iterator[Any]:
+    budget.enter_table(depth)
+    for row in table.rows:
+        budget.visit()
+        for cell in row.cells:
+            budget.visit()
+            yield from _container_paragraphs(cell, budget, depth)
+
+
+def _container_paragraphs(
+    container: Any, budget: _TraversalBudget, table_depth: int = 0
+) -> Iterator[Any]:
+    """Every direct paragraph plus every bounded nested table-cell paragraph in a container."""
+    for item in container.iter_inner_content():
+        if isinstance(item, Table):
+            yield from _table_paragraphs(item, budget, table_depth + 1)
+            continue
+        budget.visit()
+        yield item
+
+
+def _all_paragraphs(document: Any, budget: _TraversalBudget) -> Iterator[Any]:
     """Body + table cells + each section's header and footer. A header/footer LINKED to the previous
     section inherits its content, so extracting it again would duplicate the text — skip those."""
-    yield from _container_paragraphs(document)
+    yield from _container_paragraphs(document, budget)
     for section in document.sections:
         for part in (section.header, section.footer):
             if not part.is_linked_to_previous:
-                yield from _container_paragraphs(part)
+                yield from _container_paragraphs(part, budget)
 
 
 class DocxDocumentParser:
@@ -161,7 +200,8 @@ class DocxDocumentParser:
         parts: list[str] = []
         hidden = False
         total = 0
-        for para in _all_paragraphs(document):
+        budget = _TraversalBudget(_MAX_TABLE_DEPTH, _MAX_STRUCTURE_NODES)
+        for para in _all_paragraphs(document, budget):
             text = para.text
             if text.strip():
                 parts.append(text)
