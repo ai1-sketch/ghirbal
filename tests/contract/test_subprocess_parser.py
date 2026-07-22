@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from ghirbal.adapters.outbound.parsing import subprocess_parser as sp
 from ghirbal.adapters.outbound.parsing.subprocess_parser import SubprocessDocumentParser
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
 from ghirbal.domain.cv import ParseResult
@@ -43,3 +44,25 @@ def test_hanging_parse_is_killed() -> None:
 def test_crashing_parse_fails_closed() -> None:
     with pytest.raises(ExtractionError):
         SubprocessDocumentParser(_CrashingParser(), timeout_seconds=5.0).parse(b"x", "cv.pdf")
+
+
+def test_hanging_parse_is_bounded_not_an_open_ended_join() -> None:
+    # The old cleanup did an UNBOUNDED proc.join() after terminate(); a native-hung child that
+    # ignored the signal would hang the "hard timeout" forever. Prove the whole call returns far
+    # under the inner's 30s sleep: timeout plus a small terminate/kill grace, never open-ended.
+    parser = SubprocessDocumentParser(_HangingParser(), timeout_seconds=0.3)
+    started = time.monotonic()
+    with pytest.raises(ResourceLimitExceeded):
+        parser.parse(b"x", "cv.pdf")
+    assert time.monotonic() - started < 10.0  # nowhere near the inner's 30s
+
+
+def test_a_failed_start_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A spawn/pickle/OS failure at start() must fail CLOSED to a review row (ExtractionError), not
+    # crash the request or leak the pipe it already opened (INV-4).
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise OSError("cannot spawn a parser process")
+
+    monkeypatch.setattr(sp._CTX, "Process", _boom)  # noqa: SLF001 -- exercise the start-failure path
+    with pytest.raises(ExtractionError):
+        SubprocessDocumentParser(TextDocumentParser(), timeout_seconds=1.0).parse(b"x", "cv.pdf")

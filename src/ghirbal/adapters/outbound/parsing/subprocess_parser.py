@@ -10,6 +10,7 @@ document-authored object graph (INV-7). A hang or crash becomes a fail-closed re
 
 from __future__ import annotations
 
+import logging
 import multiprocessing as mp
 from typing import TYPE_CHECKING
 
@@ -18,10 +19,16 @@ from ghirbal.domain.errors import ExtractionError, GhirbalError, ResourceLimitEx
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
+    from multiprocessing.process import BaseProcess
 
     from ghirbal.application.ports.document import DocumentParser
 
+logger = logging.getLogger(__name__)
+
 _CTX = mp.get_context("spawn")  # deterministic across platforms; no inherited state in the child
+# terminate()/kill() normally reaps in milliseconds; a quarter-second per stage absorbs scheduler/AV
+# jitter while bounding worst-case cleanup after the deadline to ~0.5s (never an unbounded join).
+_TERMINATION_GRACE_SECONDS = 0.25
 
 
 def _worker(conn: Connection, inner: DocumentParser, data: bytes, filename: str) -> None:
@@ -35,6 +42,28 @@ def _worker(conn: Connection, inner: DocumentParser, data: bytes, filename: str)
         conn.close()
 
 
+def _stop(proc: BaseProcess) -> None:
+    """Bounded, escalating stop — NEVER an unbounded join (INV-4). A native-hung child that ignores
+    terminate() must not hang the very hard-timeout this module exists to provide: terminate() ->
+    join(grace) -> kill() -> join(grace); if it STILL will not die, stop waiting and log (the parse
+    already fails closed to a review row). Process-TREE containment is deferred on purpose: our
+    parsers (PyMuPDF/lxml) spawn no children, so there is no tree to contain — add a Windows Job
+    Object / POSIX process group (reusing bootstrap/_winjob) only if a forking parser is introduced.
+    """
+    if not proc.is_alive():
+        proc.join(timeout=0)
+        return
+    proc.terminate()
+    proc.join(timeout=_TERMINATION_GRACE_SECONDS)
+    if not proc.is_alive():
+        return
+    logger.warning("event=parser_terminate_escalated")
+    proc.kill()
+    proc.join(timeout=_TERMINATION_GRACE_SECONDS)
+    if proc.is_alive():  # an unkillable native state — do not block forever; the parse fails closed
+        logger.error("event=parser_process_unreaped")
+
+
 class SubprocessDocumentParser:
     def __init__(self, inner: DocumentParser, *, timeout_seconds: float) -> None:
         # No default: the single source is Settings.parse_timeout_seconds, always injected by the
@@ -44,8 +73,13 @@ class SubprocessDocumentParser:
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         parent_conn, child_conn = _CTX.Pipe(duplex=False)
-        proc = _CTX.Process(target=_worker, args=(child_conn, self._inner, data, filename))
-        proc.start()
+        try:
+            proc = _CTX.Process(target=_worker, args=(child_conn, self._inner, data, filename))
+            proc.start()
+        except Exception as exc:  # noqa: BLE001 -- a spawn/pickle/OS start failure must not leak the
+            parent_conn.close()  # pipe handles it opened; fail closed to a review row (INV-4).
+            child_conn.close()
+            raise ExtractionError(f"{filename}: parser could not start") from exc
         child_conn.close()  # the parent keeps only its own end
         try:
             if not parent_conn.poll(self._timeout):  # nothing yet -> the child is hung
@@ -55,9 +89,7 @@ class SubprocessDocumentParser:
             except EOFError as exc:  # the child died (segfault) without sending
                 raise ExtractionError(f"{filename}: parser crashed") from exc
         finally:
-            if proc.is_alive():
-                proc.terminate()
-            proc.join()
+            _stop(proc)  # bounded terminate/kill escalation, never an unbounded join (INV-4)
             parent_conn.close()
         return _resolve(message, filename)
 
