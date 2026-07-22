@@ -13,12 +13,15 @@ them. Direct-formatting vectors are caught, scanned across EVERY run that contri
 body, tables, headers/footers, AND runs nested in a ``<w:hyperlink>`` (which ``paragraph.runs``
 omits though ``paragraph.text`` includes them — a one-click evasion otherwise): the "hidden" font
 effect (``<w:vanish>``) and its forced-vanish twin (``<w:specVanish>``), plus sub-4pt stuffing.
-CEILINGS (documented, not silently covered): (1) white-on-white / same-as-background text COLOUR is
-not modelled — python-docx exposes no composited render to sample the way PyMuPDF does (ADR-0026);
-(2) vanish/specVanish INHERITED from a character/paragraph STYLE (not direct run formatting) is not
-resolved — the checks read direct formatting only, and walking the full style/basedOn chain is a
-semantic pass we don't do here; (3) drawing-canvas text-box content is not extracted. All are known
-gaps, honestly stated, not pretended away.
+Direct explicit RGB near-white text is also caught when its resolved direct run/paragraph/cell
+shading (or page background) has the same low contrast; a contrasting dark fill stays clean.
+CEILINGS (documented, not silently covered): (1) arbitrary non-white same-colour text, theme/unset/
+style-inherited run colour, and highlight/theme/pattern/style-inherited or drawing-composited
+backgrounds are not resolved; an encountered ambiguous background fails toward NOT flagging; (2)
+vanish/specVanish INHERITED from a character/paragraph STYLE (not direct run formatting) is not
+resolved — walking the full style/basedOn chain is a semantic pass we don't do here; (3)
+drawing-canvas text-box content is not extracted. All are known gaps, honestly stated, not
+pretended away.
 """
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # ^ python-docx ships no type stubs; its use is confined to this adapter (R-ARCH-1).
@@ -31,6 +34,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from docx import Document
+from docx.enum.dml import MSO_COLOR_TYPE
+from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -52,6 +57,130 @@ _MAX_STRUCTURE_NODES = 10_000
 # Sub-4pt text is unreadable at any sane zoom — the classic 0pt/1pt keyword stuffing. Real CV body
 # text is 8-12pt and fine print stays >=5pt, so 4 leaves a wide margin (mirrors the PDF sibling).
 _MIN_VISIBLE_PT = 4.0
+# Mirror the PDF sibling's measured visibility floor exactly: summed RGB distance in the 0..765
+# range. Near-white is a signal only for an explicit RGB run; unset/theme colour is never guessed.
+_MIN_CONTRAST = 24
+_WHITE = (255, 255, 255)
+_HEX_RGB_LENGTH = 6
+_MAX_STYLE_DEPTH = 16
+
+
+def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    return sum(abs(x - y) for x, y in zip(a, b, strict=True))
+
+
+def _explicit_run_rgb(run: Any) -> tuple[int, int, int] | None:
+    colour = run.font.color
+    if colour.type != MSO_COLOR_TYPE.RGB:
+        return None  # unset/theme/auto colours are inherited or composited; never guess them white
+    rgb = colour.rgb
+    if rgb is None:
+        return None
+    return int(rgb[0]), int(rgb[1]), int(rgb[2])
+
+
+def _parse_rgb(value: str | None) -> tuple[int, int, int] | None:
+    if value is None or len(value) != _HEX_RGB_LENGTH:
+        return None
+    try:
+        raw = bytes.fromhex(value)
+    except ValueError:
+        return None
+    return raw[0], raw[1], raw[2]
+
+
+def _shading_rgb(shading: Any) -> tuple[int, int, int] | None:
+    if shading.get(qn("w:themeFill")) is not None:
+        return None  # resolving a theme plus tint/shade needs Word's compositing semantics
+    if shading.get(qn("w:val")) not in (None, "clear"):
+        return None  # patterned shading mixes foreground/background; a fill alone is insufficient
+    fill = shading.get(qn("w:fill"))
+    if fill is None or fill.lower() == "auto":
+        return None
+    return _parse_rgb(fill)
+
+
+def _style_chain_has_shading(style: Any, paths: tuple[str, ...]) -> bool:
+    visited: set[int] = set()
+    for _ in range(_MAX_STYLE_DEPTH):
+        if style is None:
+            return False
+        element = style._element  # noqa: SLF001 — style shading has no public composited API
+        key = id(element)
+        if key in visited:
+            return True  # malformed basedOn cycle is ambiguous, so abstain from a colour finding
+        visited.add(key)
+        if any(element.xpath(path) for path in paths):
+            return True
+        style = style.base_style
+    return style is not None  # an implausibly deep chain is likewise not safe to composite here
+
+
+def _style_background_is_ambiguous(run: Any) -> bool:
+    element = run._element  # noqa: SLF001 — style references are XML-only in python-docx
+    if element.xpath("./w:rPr/w:highlight"):
+        return True  # Word highlight is background paint, but not an RGB w:shd fill
+    styles = run.part.package.main_document_part.styles
+    sources: list[tuple[Any, WD_STYLE_TYPE, tuple[str, ...]]] = [
+        (
+            element.xpath("./w:rPr/w:rStyle"),
+            WD_STYLE_TYPE.CHARACTER,
+            ("./w:rPr/w:shd", "./w:rPr/w:highlight"),
+        ),
+        (
+            element.xpath("ancestor::w:p[1]/w:pPr/w:pStyle"),
+            WD_STYLE_TYPE.PARAGRAPH,
+            ("./w:rPr/w:shd", "./w:rPr/w:highlight", "./w:pPr/w:shd"),
+        ),
+    ]
+    if element.xpath("ancestor::w:tbl[1]"):
+        sources.append(
+            (
+                element.xpath("ancestor::w:tbl[1]/w:tblPr/w:tblStyle"),
+                WD_STYLE_TYPE.TABLE,
+                (".//w:shd",),
+            )
+        )
+    for references, style_type, paths in sources:
+        style_id = references[-1].get(qn("w:val")) if references else None
+        if _style_chain_has_shading(styles.get_by_id(style_id, style_type), paths):
+            return True
+    return False
+
+
+def _run_background_rgb(run: Any) -> tuple[int, int, int] | None:
+    """Nearest direct paint behind a run; ``None`` means present but not safely resolvable."""
+    element = run._element  # noqa: SLF001 — shading ancestry has no python-docx public API
+    for path in (
+        "./w:rPr/w:shd",
+        "ancestor::w:p[1]/w:pPr/w:shd",
+        "ancestor::w:tc[1]/w:tcPr/w:shd",
+    ):
+        shadings = element.xpath(path)
+        if not shadings:
+            continue
+        shading = shadings[-1]
+        if shading.get(qn("w:val")) == "nil":
+            continue  # an explicit no-fill exposes the next enclosing background
+        return _shading_rgb(shading)
+    document = run.part.package.main_document_part.element
+    backgrounds = document.xpath("./w:background")
+    if not backgrounds:
+        return _WHITE  # ordinary DOCX page/cell/paragraph default
+    background = backgrounds[-1]
+    if background.get(qn("w:themeColor")) is not None:
+        return None
+    return _parse_rgb(background.get(qn("w:color")))
+
+
+def _run_colour_hidden(run: Any) -> bool:
+    ink = _explicit_run_rgb(run)
+    if ink is None or _distance(ink, _WHITE) >= _MIN_CONTRAST:
+        return False
+    if _style_background_is_ambiguous(run):
+        return False  # a style may paint a contrasting background; precision wins over guessing
+    background = _run_background_rgb(run)
+    return background is not None and _distance(ink, background) < _MIN_CONTRAST
 
 
 def _run_hidden(run: Any) -> bool:
@@ -60,8 +189,9 @@ def _run_hidden(run: Any) -> bool:
     Zero-heuristic, direct-formatting vectors: Word's "Hidden" font effect (``<w:vanish>``) AND its
     forced-vanish twin (``<w:specVanish>``, which ``font.hidden`` is blind to — it maps only to
     ``<w:vanish>`` — and which, unlike vanish, cannot even be revealed via "Show Hidden Text"), plus
-    an explicitly-set sub-4pt size. ``font.hidden`` / ``font.size`` are ``None`` when unset (inherit
-    a normal style) — only a positive setting hides.
+    an explicitly-set sub-4pt size, and explicit near-white RGB ink without a contrasting resolved
+    background. ``font.hidden`` / ``font.size`` / theme-or-unset colour inherit styles — only a
+    positive direct setting hides. Ambiguous background paint is not guessed (precision ceiling).
     """
     if not run.text.strip():
         return False
@@ -71,7 +201,9 @@ def _run_hidden(run: Any) -> bool:
     if rpr is not None and rpr.find(qn("w:specVanish")) is not None:
         return True  # <w:specVanish> — forced-vanish twin font.hidden can't see
     size = run.font.size  # None => inherits a normal style size; only an explicit tiny size hides
-    return size is not None and size.pt < _MIN_VISIBLE_PT
+    if size is not None and size.pt < _MIN_VISIBLE_PT:
+        return True
+    return _run_colour_hidden(run)
 
 
 def _paragraph_runs(paragraph: Any) -> Iterator[Any]:

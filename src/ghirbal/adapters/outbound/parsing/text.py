@@ -28,18 +28,22 @@ _BOMS = (
 )
 
 # Is a legacy single-byte file cp1256-Arabic or cp1252-Western? A genuine Arabic file contains
-# Arabic WORDS — runs of 3+ consecutive Arabic letters. A Western file misread as cp1256 shows only
-# ISOLATED Arabic letters: cp1256 maps ~53 accented Latin bytes (the uppercase 0xC0-0xDF, á ä å ñ ß
-# …) into the Arabic block, but scattered between ASCII, so real orthographies top out at a 2-run.
+# Arabic WORDS — runs of 3+ consecutive Arabic-script code points. A Western file misread as cp1256
+# shows only ISOLATED/paired Arabic code points: cp1256 maps ~53 accented Latin bytes (the uppercase
+# 0xC0-0xDF, á ä å ñ ß …) into the Arabic block, but real orthographies top out at a 2-run.
 # So the presence of a 3+ run IS the discriminator. A fractional ratio is NOT: measured, it wrongly
 # rejects a genuine Arabic name inside an accented-Latin (e.g. Maghreb French) CV — the accents
 # dilute the Arabic below any threshold and mangle it, the mirror of the bug this file exists to
 # fix; and it does not help the Western case (an accented CV scores ratio 1.0 anyway). THRESHOLD 3
 # is measured, not tuned: raising it to 4 mangles the common Gulf names علي/عمر/نور; lowering it
-# reintroduces the European mangle. Known residual (pinned by tests, inherent to byte-level guesses,
-# NOT threshold-fixable): an isolated <=2-letter Arabic token in an otherwise-Latin CV, and a rare
-# 3-consecutive-uppercase-accent cluster, mis-decode — the ASCII body still scores. Validated on a
-# European + Gulf corpus in the red-team; re-check on real labelled CVs before ship (ADR-0026).
+# reintroduces the European mangle. A review-on-ambiguity variant was measured and rejected too:
+# both decodes are valid for every labelled case, while the 2-run that identifies a short Arabic
+# token also occurs in the legitimate cp1252 name Þór Sigríðsson; making the difference "material"
+# then misses the exact two-byte residual or flags accent-rich Western text. Known residual (pinned
+# by tests, inherent to byte-level guesses, NOT threshold-fixable): an isolated <=2-code-point
+# Arabic token in an otherwise-Latin CV, and a rare 3-consecutive-uppercase-accent cluster,
+# mis-decode — the ASCII body still scores. Validated on a European + Gulf corpus in the red-team
+# and re-pinned by a labelled four-class matrix (ADR-0026).
 _ARABIC_WORD = re.compile(r"[؀-ۿݐ-ݿ]{3,}")
 
 
@@ -51,6 +55,10 @@ def _decode(data: bytes, filename: str) -> str:
     default for Arabic) arrived as pure "�" garbage, scored ~0%, and raised no error at all:
     a silent wrong score on exactly our users' CVs (INV-4). Order: BOM, then UTF-8, then the
     legacy Windows code pages our market uses, else ExtractionError -> a review row.
+
+    The legacy 3-run gate deliberately does not review a lone <=2-code-point ambiguity: the same
+    byte shape occurs in legitimate accented-Latin names, so that would increase false review for
+    no reliable script decision. The ASCII CV body remains intact in this documented residual.
     """
     for bom, codec in _BOMS:
         if data.startswith(bom):

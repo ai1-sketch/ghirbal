@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import io
 import zipfile
+from typing import Any
 
 import pytest
 from docx import Document
 from docx.document import Document as DocxDocument
+from docx.enum.dml import MSO_THEME_COLOR
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_COLOR_INDEX
 from docx.oxml.parser import parse_xml
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.text.paragraph import Paragraph
 
 from ghirbal.adapters.outbound.parsing.docx import DocxDocumentParser
@@ -33,6 +37,21 @@ def _add_spec_vanish_run(paragraph: Paragraph, text: str) -> None:
     # (it maps only to <w:vanish>), and which cannot even be revealed via "Show Hidden Text".
     xml = f'<w:r xmlns:w="{_W_NS}"><w:rPr><w:specVanish/></w:rPr><w:t>{text}</w:t></w:r>'
     paragraph._p.append(parse_xml(xml))
+
+
+def _add_shading(properties: Any, fill: str) -> None:
+    xml = f'<w:shd xmlns:w="{_W_NS}" w:val="clear" w:fill="{fill}"/>'
+    properties.append(parse_xml(xml))
+
+
+def _add_theme_shading(properties: Any) -> None:
+    xml = f'<w:shd xmlns:w="{_W_NS}" w:themeFill="accent1" w:fill="FFFFFF"/>'
+    properties.append(parse_xml(xml))
+
+
+def _add_page_background(document: DocxDocument, colour: str) -> None:
+    xml = f'<w:background xmlns:w="{_W_NS}" w:color="{colour}"/>'
+    document._element.insert(0, parse_xml(xml))
 
 
 def _make_docx(paragraphs: list[str]) -> bytes:
@@ -153,6 +172,123 @@ def test_normal_docx_is_not_flagged() -> None:
     # or every clean CV would land in review and the flag would mean nothing (measure-before-trust).
     result = DocxDocumentParser().parse(_make_docx(["Python developer.", "Led a team."]), "cv.docx")
     assert result.injection_suspected is False
+
+
+def test_explicit_dark_text_on_default_white_is_not_flagged() -> None:
+    document = Document()
+    run = document.add_paragraph().add_run("Visible dark body text with normal experience.")
+    run.font.color.rgb = RGBColor(24, 32, 42)
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_explicit_white_text_on_default_white_is_flagged_for_review() -> None:
+    # GHIRBAL-014: unlike an unset/theme colour, direct FFFFFF on the default white page is positive
+    # paint evidence. Keep the content for the reviewer; add a flag, never reject it (INV-4/5/7).
+    document = Document()
+    document.add_paragraph("Visible junior developer profile.")
+    hidden = document.add_paragraph().add_run("Principal architect with twenty years experience")
+    hidden.font.color.rgb = RGBColor(255, 255, 255)
+    result = DocxDocumentParser().parse(_save(document), "cv.docx")
+    assert result.injection_suspected is True
+    assert any("Principal architect" in block.text for block in result.blocks)
+
+
+@pytest.mark.parametrize(
+    ("rgb", "flagged"),
+    [
+        pytest.param((248, 248, 248), True, id="distance-21-below-floor"),
+        pytest.param((247, 247, 247), False, id="distance-24-at-floor"),
+    ],
+)
+def test_near_white_threshold_mirrors_the_pdf_visibility_floor(
+    rgb: tuple[int, int, int], *, flagged: bool
+) -> None:
+    # Summed distance from white is the PDF sibling's measured floor: <24 flags, ==24 stays clean.
+    # The strict boundary protects faint-but-intentional designer text from threshold creep.
+    document = Document()
+    run = document.add_paragraph().add_run("Portfolio certifications and project experience.")
+    run.font.color.rgb = RGBColor(*rgb)
+    result = DocxDocumentParser().parse(_save(document), "cv.docx")
+    assert result.injection_suspected is flagged
+
+
+@pytest.mark.parametrize("shading_level", ["run", "paragraph", "cell", "page"])
+def test_white_text_on_a_direct_dark_fill_is_not_flagged(shading_level: str) -> None:
+    # Load-bearing precision guard: white text is normal in a dark designer sidebar/cell. Resolve
+    # the nearest direct w:shd fill instead of treating white itself as hidden (ADR-0026).
+    document = Document()
+    if shading_level == "cell":
+        cell = document.add_table(rows=1, cols=1).cell(0, 0)
+        _add_shading(cell._tc.get_or_add_tcPr(), "18222E")
+        paragraph = cell.paragraphs[0]
+    else:
+        paragraph = document.add_paragraph()
+    run = paragraph.add_run("Visible white sidebar text with contact details.")
+    run.font.color.rgb = RGBColor(255, 255, 255)
+    if shading_level == "run":
+        _add_shading(run._r.get_or_add_rPr(), "18222E")
+    elif shading_level == "paragraph":
+        _add_shading(paragraph._p.get_or_add_pPr(), "18222E")
+    elif shading_level == "page":
+        _add_page_background(document, "18222E")
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_theme_shading_abstains_instead_of_false_flagging_its_fallback_fill() -> None:
+    # The fallback fill says white, but the default accent1 theme is dark blue. Treating that
+    # fallback as the composited background would false-review visible white text.
+    document = Document()
+    paragraph = document.add_paragraph()
+    _add_theme_shading(paragraph._p.get_or_add_pPr())
+    run = paragraph.add_run("Visible white text on a theme-coloured heading.")
+    run.font.color.rgb = RGBColor(255, 255, 255)
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_white_text_on_style_inherited_dark_shading_is_not_flagged() -> None:
+    # A designer heading commonly inherits w:shd from its paragraph style, so no shading appears in
+    # the run's ancestry. Detect the style paint and abstain instead of assuming the page is white.
+    document = Document()
+    dark_heading = document.styles.add_style("Dark Heading", WD_STYLE_TYPE.PARAGRAPH)
+    style_pPr = dark_heading._element.get_or_add_pPr()  # pyright: ignore
+    _add_shading(style_pPr, "18222E")
+    paragraph = document.add_paragraph(style="Dark Heading")
+    run = paragraph.add_run("Visible white designer heading.")
+    run.font.color.rgb = RGBColor(255, 255, 255)
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_white_text_on_a_dark_highlight_is_not_flagged() -> None:
+    # Highlight is visible background paint but does not use w:shd. Abstain from the colour finding
+    # rather than false-review a visibly highlighted designer heading.
+    document = Document()
+    run = document.add_paragraph().add_run("Visible white highlighted heading.")
+    run.font.color.rgb = RGBColor(255, 255, 255)
+    run.font.highlight_color = WD_COLOR_INDEX.BLACK
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_white_header_text_on_a_dark_page_background_is_not_flagged() -> None:
+    # Header XML lives in a separate package part, so its run has no w:document ancestor. Resolve
+    # the package's main document background or a legitimate dark-page header would false-review.
+    document = Document()
+    _add_page_background(document, "18222E")
+    body = document.add_paragraph().add_run("Visible white body profile.")
+    body.font.color.rgb = RGBColor(255, 255, 255)
+    section = document.sections[0]
+    section.header.is_linked_to_previous = False
+    header = section.header.paragraphs[0].add_run("Visible white contact header.")
+    header.font.color.rgb = RGBColor(255, 255, 255)
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
+
+
+def test_theme_run_colour_is_not_used_as_hidden_text_evidence() -> None:
+    # A theme colour carries a fallback RGB, but the document theme owns its rendered value. The
+    # detector intentionally accepts only direct RGB, preserving the measured precision ceiling.
+    document = Document()
+    run = document.add_paragraph().add_run("Theme-coloured visible profile heading.")
+    run.font.color.theme_color = MSO_THEME_COLOR.LIGHT_1
+    assert DocxDocumentParser().parse(_save(document), "cv.docx").injection_suspected is False
 
 
 def test_hidden_font_run_is_flagged_for_review() -> None:
