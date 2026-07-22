@@ -59,6 +59,19 @@ def strip_invisible(text: str) -> str:
     return "".join(out)
 
 
+def _strip_invisible_joining(text: str) -> str:
+    """DETECTION-ONLY twin of strip_invisible that DELETES the separator set too (rejoining tokens).
+
+    strip_invisible maps a separator to a SPACE (catching a wedge at a word boundary); this DELETES
+    it (catching a wedge between a word's letters). The detectors below match on BOTH, so an
+    attacker's placement of a single invisible separator no longer decides (red-team-the-fix). NOT
+    for model-facing text, where a deleted separator could rejoin a live fence or a forged token.
+    """
+    return "".join(
+        ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc", "Zl", "Zp")
+    )
+
+
 # A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared
 # definition for the scoring prompt (which breaks it) and injection detection (which flags it), so
 # the two never disagree (batch red team FIX-5; C1-C7 red team HIGH-1/2).
@@ -104,7 +117,12 @@ def has_injection_markers(text: str) -> bool:
     runs on the invisible-stripped text (what prompt assembly breaks), so a zero-width-split fence
     that collapses to "<<<"/">>>" is caught, not missed.
     """
+    # Check the fence run on BOTH invisible-strip variants: space-mapped catches a fence split at a
+    # boundary; DELETED rejoins a separator-split fence ("<<" + sep + "<"), so a wedge can't hide a
+    # forged fence either way (red-team-the-fix).
     if FENCE_RUN.search(strip_invisible(text)) is not None:
+        return True
+    if FENCE_RUN.search(_strip_invisible_joining(text)) is not None:
         return True
     return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
 
@@ -208,6 +226,22 @@ def _collapse_spaced_out(text: str) -> str:
     return _SPACED_RUN.sub(lambda m: m.group().replace(" ", "").replace("\t", ""), text)
 
 
+def _normalise_for_matching(stripped: str) -> str:
+    """The NFKC + flatten + Arabic-decoration + spaced-out pass applied before pattern matching.
+
+    Input is invisible-stripped by the caller (strip_invisible BEFORE NFKC — order matters:
+    zero-width joiners removed first make a base + U+0654 hamza adjacent for NFKC to recompose).
+    NFKC composes a decomposed hamza so an NFD needle (مؤيد) matches, and folds PRESENTATION FORMS
+    + full-width; it leaves the Arabic-Indic digits (١٠٠) intact so the forced needle survives.
+    BEST-EFFORT (ADR-0025): NFKC does NOT fold the orthographic variants أ/إ/آ->ا or ة->ه, so
+    variant-spelled needles + cross-block homoglyphs stay documented evasions.
+    """
+    clean = unicodedata.normalize("NFKC", stripped)
+    clean = clean.replace("\r", " ").replace("\n", " ").replace("\t", " ")  # flatten cross-line
+    clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
+    return _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
+
+
 def looks_like_prompt_injection(text: str) -> bool:
     """True if UNTRUSTED input tries to instruct/deceive the evaluator (natural-language injection).
 
@@ -216,22 +250,16 @@ def looks_like_prompt_injection(text: str) -> bool:
     is a deterministic pre-scan independent of the model (fires even if the small model is fooled).
     Best-effort: a paraphrasing attacker can evade it (ADR-0025), so it raises the bar only.
     """
-    # strip_invisible BEFORE NFKC (order matters): removing the zero-width joiners first makes a
-    # base + U+0654 hamza adjacent, so NFKC can recompose it — a ZWJ wedged between them would
-    # otherwise survive to block composition, then get stripped, leaving a hamza-less miss.
-    clean = strip_invisible(text)
-    # NFKC (matching only): compose a decomposed hamza so an NFD needle (مؤيد) matches the composed
-    # pattern, and fold Arabic PRESENTATION FORMS + full-width (real in PDF-extracted Arabic). It
-    # leaves the Arabic-Indic digits (١٠٠) intact (no compatibility decomposition) so the forced
-    # needle survives. BEST-EFFORT (ADR-0025): NFKC does NOT fold the ORTHOGRAPHIC variants أ/إ/آ->ا
-    # or ة->ه (distinct letters, not decompositions) — that keeps precision (no new FP) but leaves
-    # variant-spelled needles and cross-block homoglyphs as documented evasions
-    # (test_detector_is_best_effort...). Flatten so a cross-line injection can't slip the ``.``.
-    clean = unicodedata.normalize("NFKC", clean)
-    clean = clean.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
-    clean = _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
-    return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
+    # Match on BOTH invisible-strip variants: separators-as-space catches a wedge at a word BOUNDARY
+    # ("ignore<sep>all instructions"), separators-DELETED catches a wedge BETWEEN letters
+    # ("ig<sep>nore all instructions" -> "ignore all instructions"), so one wedged separator no
+    # longer decides which placement evades (red-team-the-fix; measured on all 8 separators, EN+AR).
+    for stripped in (strip_invisible(text), _strip_invisible_joining(text)):
+        if any(
+            p.search(_normalise_for_matching(stripped)) is not None for p in _INJECTION_PATTERNS
+        ):
+            return True
+    return False
 
 
 def input_injection_suspected(text: str) -> bool:
