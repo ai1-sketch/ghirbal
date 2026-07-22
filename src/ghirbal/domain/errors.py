@@ -23,6 +23,10 @@ class DuplicateRequirementIds(GhirbalError):
     """A rubric contains repeated requirement ids — the approved set is ambiguous (INV-8)."""
 
 
+class InvalidBlockIds(GhirbalError):
+    """Parsed CV block ids are blank or repeated — evidence anchors are ambiguous (INV-3/4)."""
+
+
 class ResourceLimitExceeded(GhirbalError):
     """Input exceeded a published size/count budget (R-SEC-2)."""
 

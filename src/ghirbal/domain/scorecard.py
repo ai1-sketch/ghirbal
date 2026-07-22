@@ -20,9 +20,9 @@ class Provenance:
 
     ``model_trust`` says whether ``model_sha256`` was VERIFIED against the served bytes or merely
     asserted — so an unverifiable hash can never masquerade as a proven one (structural, not a doc).
-    ``grounding`` says whether the ADR-0027 evidence check was RUNNING — so a scorecard the checker
-    never saw can never be mistaken for one it examined and passed. Both record a regime, not a
-    guarantee.
+    ``grounding`` records whether the ADR-0027 evidence check was unavailable, active without an
+    execution error, or degraded by one. A scorecard the checker never saw cannot be mistaken for
+    one it examined cleanly. Both provenance fields record a regime, not a guarantee.
     """
 
     model_id: str

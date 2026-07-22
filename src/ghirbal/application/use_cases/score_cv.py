@@ -21,7 +21,7 @@ from ghirbal.application.ports.inference import (
     InferenceResult,
     StopReason,
 )
-from ghirbal.application.use_cases.grounding import ungrounded_requirement_ids
+from ghirbal.application.use_cases.grounding import GroundingFindings, grounding_findings
 from ghirbal.application.use_cases.scoring_grammar import (
     KEY_REQUIREMENT_ID,
     KEY_REQUIREMENTS,
@@ -36,7 +36,7 @@ from ghirbal.application.use_cases.scoring_prompt import (
     build_think_prompt,
 )
 from ghirbal.domain.cv import Block, has_injection_markers
-from ghirbal.domain.errors import RubricNotApproved
+from ghirbal.domain.errors import InvalidBlockIds, RubricNotApproved
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import (
@@ -151,6 +151,15 @@ def _max_tokens(rubric: Rubric, blocks: tuple[Block, ...]) -> int:
     return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + 128
 
 
+def _validate_block_ids(blocks: tuple[Block, ...]) -> None:
+    """Reject anchors that cannot identify exactly one source block (INV-3/4)."""
+    block_ids = [block.id for block in blocks]
+    if any(not block_id.strip() for block_id in block_ids):
+        raise InvalidBlockIds("block ids must be non-empty")
+    if len(set(block_ids)) != len(block_ids):
+        raise InvalidBlockIds("block ids must be unique")
+
+
 def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
     """The model's judgments — or NOTHING if the answer cannot be trusted as whole (INV-4).
 
@@ -254,6 +263,16 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
     return _Outcome(_judgments(answer, rubric), answer, laundered_reasoning=laundered)
 
 
+def _grounding_regime(
+    checker: EntailmentChecker | None, findings: GroundingFindings
+) -> GroundingRegime:
+    if checker is None:
+        return GroundingRegime.UNAVAILABLE
+    if findings.errored_requirement_ids:
+        return GroundingRegime.DEGRADED
+    return GroundingRegime.ACTIVE
+
+
 def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts needs_review folds in
     cv_id: str,
     blocks: tuple[Block, ...],
@@ -267,6 +286,7 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
         logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
         raise RubricNotApproved(rubric.version)
 
+    _validate_block_ids(blocks)
     blocks_by_id = {b.id: b.text for b in blocks}
     outcome = _judge(rubric, blocks, backend)
     result = outcome.result
@@ -288,10 +308,13 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
     # The one thing an injection can still steal is a flipped verdict, so ask a model with no
     # instruction surface whether each claim's own cited text entails it (ADR-0027). It only ever
     # ADDS a review: verdicts and the number are untouched (INV-2), and no checker => a no-op.
-    ungrounded = ungrounded_requirement_ids(scored, rubric, entailment)
+    grounding = grounding_findings(scored, rubric, entailment)
+    ungrounded = grounding.ungrounded_requirement_ids
+    grounding_errors = grounding.errored_requirement_ids
     needs_review = (
         injection_suspected  # a DETECTED prompt attack → review (best-effort; evadable, ADR-0025)
         or bool(ungrounded)  # a claim its own evidence does not support (ADR-0027)
+        or bool(grounding_errors)  # a claiming verdict the checker could not verify (INV-4)
         or coverage.percent is None
         or coverage.must_have_gap
         or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
@@ -301,13 +324,14 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
         # (INV-4). Reasons as flags/counts; never the CV text or the offending injection payload.
         logger.warning(
             "event=needs_review rubric_version=%s injection=%s percent_none=%s "
-            "must_have_gap=%s unassessable=%s ungrounded=%s",
+            "must_have_gap=%s unassessable=%s ungrounded=%s grounding_errors=%s",
             rubric.version,
             injection_suspected,
             coverage.percent is None,
             coverage.must_have_gap,
             coverage.unassessable,
             len(ungrounded),  # a COUNT: never the requirement text or the CV's words (R-PII-1)
+            len(grounding_errors),
         )
     provenance = Provenance(
         model_id=result.model_id,
@@ -317,10 +341,8 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
         schema_version=SCHEMA_VERSION,
         model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
         # The checker OBJECT's presence, never a config value — an in-process fact env cannot
-        # forge, exactly as `verified` is (INV-6, red-team). Records that the check RAN, not
-        # that any given claim was proven: quantities are declined and faults answer UNKNOWN.
-        grounding=(
-            GroundingRegime.ACTIVE if entailment is not None else GroundingRegime.UNAVAILABLE
-        ),
+        # forge, exactly as `verified` is (INV-6, red-team). Records whether claiming checks ran
+        # without an execution error; deliberate UNKNOWN abstentions do not degrade the regime.
+        grounding=_grounding_regime(entailment, grounding),
     )
     return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)

@@ -121,10 +121,10 @@ class OnnxEntailmentChecker:
         # evidence), never the hypothesis (the human's rubric claim). longest_first would silently
         # clip a long claim to a partial one the premise trivially entails — a false "grounded". The
         # fail-safe is STRUCTURAL, not a monotonicity claim about NLI: grounding only ever ADDS a
-        # review (it fires on NOT_ENTAILED; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
+        # review (NOT_ENTAILED/ERROR fire; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
         # can remove a review that would otherwise fire. A pathological >512-token hypothesis can't
-        # be truncated here, so encode() (below, inside the try) raises -> UNKNOWN, never a
-        # partial-claim verdict.
+        # be truncated here, so encode() (below, inside the try) raises -> ERROR, never a verdict on
+        # a partial claim; the error signal makes the claiming requirement reach review.
         self._tokenizer.enable_truncation(max_length=_MAX_TOKENS, strategy="only_first")
 
     def check(self, request: EntailmentRequest) -> EntailmentResult:
@@ -135,10 +135,10 @@ class OnnxEntailmentChecker:
         except Exception as exc:  # noqa: BLE001 — a checker fault must not fail a scoring run
             # The TYPE only, deliberately: `logger.exception` would attach the traceback, and a
             # tokenizer that echoes its input in the message would put CV text in the log
-            # (R-PII-1). A supplementary check that fails leaves the claim unanswered, never a
-            # silent pass -- UNKNOWN adds no review, and the CV's own review triggers still stand.
+            # (R-PII-1). ERROR leaves the claim unanswered and explicitly routes it to review;
+            # unlike a deliberate UNKNOWN abstention, backend failure cannot silently pass.
             logger.error("event=entailment_failed error=%s", type(exc).__name__)
-            return EntailmentResult(Entailment.UNKNOWN)
+            return EntailmentResult(Entailment.ERROR)
         entailment = float(probabilities[_ENTAILMENT])
         if entailment < _LOW:
             return EntailmentResult(Entailment.NOT_ENTAILED, confidence=1.0 - entailment)

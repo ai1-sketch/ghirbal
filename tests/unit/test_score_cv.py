@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
+from ghirbal.application.ports.inference import InferenceRequest, InferenceResult
 from ghirbal.application.use_cases.score_cv import score_cv
 from ghirbal.domain.cv import Block
-from ghirbal.domain.errors import RubricNotApproved
+from ghirbal.domain.errors import InvalidBlockIds, RubricNotApproved
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import BlockId, RequirementCategory, Verdict
 
@@ -32,9 +33,34 @@ def _backend(payload: dict[str, Any]) -> FakeInferenceBackend:
     return FakeInferenceBackend(canned_text=json.dumps(payload))
 
 
+class _CountingBackend(FakeInferenceBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def infer(self, request: InferenceRequest) -> InferenceResult:
+        self.calls += 1
+        return super().infer(request)
+
+
 def test_unapproved_rubric_refuses_to_score() -> None:
     with pytest.raises(RubricNotApproved):
         score_cv("cv1", _BLOCKS, _rubric(approved=False), FakeInferenceBackend())
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        (Block(BlockId("B1"), "first"), Block(BlockId("B1"), "second")),
+        (Block(BlockId(""), "unaddressable"),),
+    ],
+    ids=["duplicate", "empty"],
+)
+def test_invalid_block_ids_fail_closed_before_inference(blocks: tuple[Block, ...]) -> None:
+    backend = _CountingBackend()
+    with pytest.raises(InvalidBlockIds):
+        score_cv("cv1", blocks, _rubric(), backend)
+    assert backend.calls == 0  # no prompt pass saw ambiguous/unaddressable block ids (INV-3/4)
 
 
 def test_repeated_block_id_is_deduped_in_evidence() -> None:

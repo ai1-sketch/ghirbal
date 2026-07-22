@@ -16,9 +16,9 @@ from ghirbal.application.use_cases.batch_score import (
     classify_band,
     score_batch,
 )
-from ghirbal.domain.cv import ParseResult
+from ghirbal.domain.cv import Block, ParseResult
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import BlockId, RequirementCategory
 
 _CANNED = json.dumps(
     {
@@ -110,6 +110,29 @@ class _DiskFullParser:
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         raise RuntimeError("database or disk is full")
+
+
+class _DuplicateBlockParser:
+    def parse(self, data: bytes, filename: str) -> ParseResult:
+        _ = data, filename
+        return ParseResult(
+            (
+                Block(BlockId("B1"), "first source block"),
+                Block(BlockId("B1"), "second source block"),
+            )
+        )
+
+
+def test_ambiguous_parser_block_ids_become_a_visible_review_row() -> None:
+    ports = AnalysisPorts(
+        _DuplicateBlockParser(),
+        FakeInferenceBackend(canned_text=_CANNED),
+        InMemoryScorecardRepository(),
+    )
+    (item,) = score_batch((_cv("ambiguous"),), _rubric(), ports).items
+    assert item.error is not None
+    assert item.scorecard_id is None
+    assert item.summary is None
 
 
 def test_non_ghirbal_error_is_a_review_row_not_a_batch_wide_crash() -> None:

@@ -16,7 +16,7 @@ re-derives that one claim through a channel the attacker cannot address.
 
 Its answer NEVER changes a verdict or a number: a disagreement only routes the candidate to HUMAN
 REVIEW (INV-2/4/5). Published attribution-verification agrees with humans only ~75-85%, so this is a
-signal, not a judge — and UNKNOWN is the honest default whenever it cannot say.
+signal, not a judge. UNKNOWN is a deliberate abstention; ERROR means the check could not run.
 """
 
 from __future__ import annotations
@@ -29,9 +29,12 @@ from typing import Protocol
 class Entailment(Enum):
     ENTAILED = "entailed"  # the block's own text really does support the requirement
     NOT_ENTAILED = "not_entailed"  # it does not — the judge's claim is ungrounded
-    # No backend, low confidence, or an error. NEVER a claim either way: silence must not be read as
-    # agreement (that would fail OPEN) nor as disagreement (that would flag every CV) — INV-4.
+    # A deliberate abstention (for example low confidence or unsupported quantities). NEVER a
+    # claim either way: treating it as disagreement would flood human review (ADR-0027).
     UNKNOWN = "unknown"
+    # The check could not run. Distinct from UNKNOWN so backend failure fails closed to review
+    # without turning the checker's high-volume, intentional abstentions into review noise (INV-4).
+    ERROR = "error"
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ class EntailmentRequest:
 @dataclass(frozen=True)
 class EntailmentResult:
     verdict: Entailment
-    confidence: float = 0.0  # 0..1; a backend that cannot say reports UNKNOWN, not a low number
+    confidence: float = 0.0  # 0..1 for model outcomes; execution ERROR carries the default zero
 
 
 class EntailmentChecker(Protocol):

@@ -81,7 +81,10 @@ def test_an_injection_payload_never_entails_the_requirement(
 def test_a_real_qualification_is_not_dragged_into_review(
     checker: OnnxEntailmentChecker, premise: str, hypothesis: str
 ) -> None:
-    assert _verdict(checker, premise, hypothesis) is not Entailment.NOT_ENTAILED
+    assert _verdict(checker, premise, hypothesis) in {
+        Entailment.ENTAILED,
+        Entailment.UNKNOWN,
+    }
 
 
 def test_arabic_is_not_a_second_class_language(checker: OnnxEntailmentChecker) -> None:
@@ -129,15 +132,18 @@ def test_only_the_premise_is_truncated_never_the_rubric_hypothesis(
     long_premise = "AWS Certified Solutions Architect - Associate, issued March 2022. " + (
         "additional project experience. " * 2000
     )
-    assert _verdict(checker, long_premise, "AWS certification") is not Entailment.NOT_ENTAILED
+    assert _verdict(checker, long_premise, "AWS certification") in {
+        Entailment.ENTAILED,
+        Entailment.UNKNOWN,
+    }
 
 
-def test_a_giant_rubric_requirement_fails_safe_to_unknown(checker: OnnxEntailmentChecker) -> None:
+def test_a_giant_rubric_requirement_fails_safe_to_error(checker: OnnxEntailmentChecker) -> None:
     # only_first cannot truncate the hypothesis, so a >512-token requirement over-runs the budget:
-    # encode() raises -> caught -> UNKNOWN (fail-safe), never a verdict on a mutilated claim. Guards
-    # the documented promise against a future tokenizers that silently clipped the hypothesis.
+    # encode() raises -> caught -> ERROR, so the claiming requirement reaches review rather than
+    # receiving a verdict on a mutilated claim.
     giant_requirement = "Python " * 600  # ~600 tokens, well past the 512 budget
-    assert _verdict(checker, "some premise text", giant_requirement) is Entailment.UNKNOWN
+    assert _verdict(checker, "some premise text", giant_requirement) is Entailment.ERROR
 
 
 def test_it_never_reaches_the_network(checker: OnnxEntailmentChecker) -> None:

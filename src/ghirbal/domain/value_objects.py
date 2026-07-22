@@ -28,16 +28,18 @@ class GroundingRegime(Enum):
     """Whether the ADR-0027 grounding check was RUNNING when this scorecard was produced.
 
     It records the REGIME, never a guarantee — the distinction is the whole point. ``ACTIVE`` says a
-    checker was wired and every claiming verdict was put to it; it does NOT say every claim was
-    verified. A requirement asking for an amount ("5+ years", "خمس سنوات") is always declined by
-    that check, and any fault answers UNKNOWN. Reading ACTIVE as "this claim was proven" would be
-    exactly the over-claim ``ProvenanceTrust`` exists to prevent, so it must not be read that way.
+    checker was wired, every claiming verdict was put to it, and none of those checks errored; it
+    does NOT say every claim was verified. A requirement asking for an amount ("5+ years",
+    "خمس سنوات") is deliberately declined as UNKNOWN. ``DEGRADED`` says at least one claiming
+    verdict could not be checked. Reading ACTIVE as "this claim was proven" would be exactly the
+    over-claim ``ProvenanceTrust`` exists to prevent, so it must not be read that way.
 
     Its purpose is narrow and real: without it, a scorecard from an install that never had the
     checker is indistinguishable from one the checker examined and passed (INV-6 comparability).
     """
 
-    ACTIVE = "active"  # a checker was wired; claiming verdicts were put to it (ADR-0027)
+    ACTIVE = "active"  # checker wired; no claiming check errored (UNKNOWN abstentions are allowed)
+    DEGRADED = "degraded"  # checker wired; at least one claiming check could not run (INV-4/6)
     UNAVAILABLE = "unavailable"  # no checker configured — the check never ran
 
 
