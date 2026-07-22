@@ -22,7 +22,8 @@ class Provenance:
     asserted — so an unverifiable hash can never masquerade as a proven one (structural, not a doc).
     ``grounding`` records whether the ADR-0027 evidence check was unavailable, active without an
     execution error, or degraded by one. A scorecard the checker never saw cannot be mistaken for
-    one it examined cleanly. Both provenance fields record a regime, not a guarantee.
+    one it examined cleanly. Both provenance fields record a regime, not a guarantee. The remaining
+    strings identify the exact inference, extraction, and input configuration named by INV-6.
     """
 
     model_id: str
@@ -32,6 +33,10 @@ class Provenance:
     schema_version: str
     model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
     grounding: GroundingRegime = GroundingRegime.UNAVAILABLE
+    model_quantization: str = "unknown"
+    llama_cpp_build: str = "unknown"
+    extractor: str = "unknown"
+    input_hash: str = "unknown"
 
 
 @dataclass(frozen=True)

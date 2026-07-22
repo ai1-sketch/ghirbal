@@ -4,7 +4,7 @@ The model runs in a separate local process (llama.cpp's `llama-server`); this
 adapter is only the client. It talks to **loopback** — nothing leaves the device
 (INV-1). A GBNF grammar (built upstream) constrains the output to valid block ids
 and verdict enums; the model never emits a score (INV-2). Every result carries the
-model's id + sha256 as provenance (INV-6). Any transport or protocol failure
+model/runtime identity as provenance (INV-6). Any transport or protocol failure
 becomes a typed, fail-closed error (INV-4) — never a raw crash.
 """
 
@@ -47,6 +47,8 @@ class LlamaCppBackend:
         model_sha256: str,
         *,
         trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED,
+        model_quantization: str = "unknown",
+        llama_cpp_build: str = "unknown",
         transport: httpx.BaseTransport | None = None,  # a test MockTransport; the client is ours
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
@@ -61,6 +63,10 @@ class LlamaCppBackend:
         # How far to trust that hash (decided by the composition root, which knows whether the app
         # hashed the served bytes itself). Defaults to the least-trusting state (INV-6).
         self._trust = trust
+        # Configuration facts are injected once by bootstrap, like model id/hash. They never need
+        # a per-inference properties round trip, and an uninformed caller records only unknown.
+        self._model_quantization = model_quantization
+        self._llama_cpp_build = llama_cpp_build
         # trust_env=False is load-bearing for INV-1, not a default: httpx otherwise reads
         # HTTP(S)_PROXY from the environment and would route this loopback POST — the whole CV
         # prompt — through a corporate/system proxy, off the device. The client is ALWAYS built here
@@ -92,6 +98,8 @@ class LlamaCppBackend:
             model_sha256=self._model_sha256,
             model_trust=self._trust,
             stop_reason=_stop_reason(data),
+            model_quantization=self._model_quantization,
+            llama_cpp_build=self._llama_cpp_build,
         )
 
     def health(self) -> bool:

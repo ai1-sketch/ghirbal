@@ -17,6 +17,8 @@ from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 
 _SUPPORTED = (".txt", ".md")
 
+_EXTRACTOR = "text/1"
+
 # BOM -> codec. A BOM-less utf-16/32 is NOT guessed: it is vanishingly rare, and guessing risks
 # turning a real CV into garbage -- the very bug this function exists to stop.
 _BOMS = (
@@ -116,4 +118,4 @@ class TextDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
-        return ParseResult(blocks, input_injection_suspected(text))
+        return ParseResult(blocks, input_injection_suspected(text), _EXTRACTOR)

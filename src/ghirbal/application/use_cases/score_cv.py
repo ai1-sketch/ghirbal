@@ -48,7 +48,7 @@ from ghirbal.domain.value_objects import (
     requires_evidence,
 )
 
-SCHEMA_VERSION = "3"  # bumped: provenance now carries grounding too (INV-6 comparability)
+SCHEMA_VERSION = "4"  # provenance now includes every verdict-moving input named by INV-6
 # PROMPT_VERSION now lives with the asset it versions (scoring_prompt), derived from its content
 # hash so a silent prompt edit can't keep an old version (INV-6). Re-exported for callers/tests that
 # import it from here.
@@ -273,7 +273,7 @@ def _grounding_regime(
     return GroundingRegime.ACTIVE
 
 
-def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts needs_review folds in
+def score_cv(  # noqa: PLR0913 — orchestration carries ports, review facts, and input provenance
     cv_id: str,
     blocks: tuple[Block, ...],
     rubric: Rubric,
@@ -281,6 +281,8 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
     *,
     injection_suspected: bool = False,
     entailment: EntailmentChecker | None = None,
+    extractor: str = "unknown",
+    input_hash: str = "unknown",
 ) -> Scorecard:
     if not rubric.approved:
         logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
@@ -344,5 +346,9 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
         # forge, exactly as `verified` is (INV-6, red-team). Records whether claiming checks ran
         # without an execution error; deliberate UNKNOWN abstentions do not degrade the regime.
         grounding=_grounding_regime(entailment, grounding),
+        model_quantization=result.model_quantization,
+        llama_cpp_build=result.llama_cpp_build,
+        extractor=extractor,
+        input_hash=input_hash,
     )
     return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)

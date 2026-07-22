@@ -79,6 +79,12 @@ _JS_IGNORES = {
     "rubric_version",
     "prompt_version",
     "schema_version",
+    # Server-only like the rest of provenance: the INV-6 audit record's inference/extraction/input
+    # identity, stamped for durable comparability, not rendered in the UI (GHIRBAL-001).
+    "model_quantization",
+    "llama_cpp_build",
+    "extractor",
+    "input_hash",
     "approved",
 }
 

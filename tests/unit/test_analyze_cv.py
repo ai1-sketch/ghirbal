@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -60,6 +61,10 @@ def test_analyze_text_cv_end_to_end() -> None:
     card = analyze_cv(request, TextDocumentParser(), backend)
     assert card.coverage.percent == 100.0  # B1 is the first paragraph — a valid anchor
     assert card.needs_review is False
+    assert card.provenance.extractor == "text/1"
+    expected_hash = hashlib.sha256(data).hexdigest()
+    assert card.provenance.input_hash == expected_hash
+    assert analyze_cv(request, TextDocumentParser(), backend).provenance.input_hash == expected_hash
 
 
 def test_unsupported_format_is_rejected() -> None:

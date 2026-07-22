@@ -20,7 +20,8 @@ from ghirbal.domain.value_objects import (
     Verdict,
 )
 
-# Version of THIS payload shape (distinct from the DB migration version).
+# Version of THIS payload shape (distinct from the DB migration version). The four additive
+# provenance strings do NOT bump it: old payload-v1 rows omit them and read as unknown (R-DATA-2).
 SERDE_SCHEMA_VERSION = "1"
 _MAX_PERCENT = 100.0
 
@@ -43,6 +44,10 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
             "schema_version": card.provenance.schema_version,
             "model_trust": card.provenance.model_trust.value,
             "grounding": card.provenance.grounding.value,
+            "model_quantization": card.provenance.model_quantization,
+            "llama_cpp_build": card.provenance.llama_cpp_build,
+            "extractor": card.provenance.extractor,
+            "input_hash": card.provenance.input_hash,
         },
         "scored": [
             {
@@ -104,6 +109,12 @@ def _parse(data: dict[str, Any]) -> Scorecard:
         grounding=GroundingRegime(
             _optional_str(prov, "grounding", GroundingRegime.UNAVAILABLE.value)
         ),
+        # Additive provenance fields keep payload-v1 rows readable (R-DATA-2). Missing means the
+        # old row never recorded the fact; present-but-malformed still fails closed as corruption.
+        model_quantization=_optional_str(prov, "model_quantization", "unknown"),
+        llama_cpp_build=_optional_str(prov, "llama_cpp_build", "unknown"),
+        extractor=_optional_str(prov, "extractor", "unknown"),
+        input_hash=_optional_str(prov, "input_hash", "unknown"),
     )
     return Scorecard(
         _req_str(data, "cv_id"), scored, coverage, provenance, _req_bool(data, "needs_review")

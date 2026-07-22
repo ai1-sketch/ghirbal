@@ -6,6 +6,7 @@ import io
 import zipfile
 from typing import Any
 
+import docx
 import pytest
 from docx import Document
 from docx.document import Document as DocxDocument
@@ -83,10 +84,12 @@ def _add_wide_table(document: DocxDocument, row_count: int) -> None:
 
 def test_docx_paragraphs_extracted() -> None:
     data = _make_docx(["Python developer, six years.", "Led a team of five."])
-    blocks = DocxDocumentParser().parse(data, "cv.docx").blocks
+    result = DocxDocumentParser().parse(data, "cv.docx")
+    blocks = result.blocks
     joined = " ".join(b.text for b in blocks)
     assert "Python developer" in joined
     assert "Led a team" in joined
+    assert result.extractor == f"python-docx/{docx.__version__}"
 
 
 def test_nested_table_text_is_extracted() -> None:

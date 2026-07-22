@@ -34,6 +34,7 @@ def test_normal_parse_passes_through() -> None:
         b"Python developer\n\nLed a team", "cv.txt"
     )
     assert [b.text for b in result.blocks] == ["Python developer", "Led a team"]
+    assert result.extractor == "text/1"
 
 
 def test_hanging_parse_is_killed() -> None:

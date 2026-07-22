@@ -167,6 +167,10 @@ class ProvenanceOut(BaseModel):
     schema_version: str
     model_trust: ProvenanceTrust  # verified | asserted | unverified — never claim more than proven
     grounding: GroundingRegime  # active | unavailable — whether the check RAN, not a guarantee
+    model_quantization: str
+    llama_cpp_build: str
+    extractor: str
+    input_hash: str
 
 
 class ScorecardOut(BaseModel):
@@ -197,6 +201,10 @@ def to_response(scorecard_id: str, card: Scorecard) -> ScorecardOut:
             schema_version=card.provenance.schema_version,
             model_trust=card.provenance.model_trust,
             grounding=card.provenance.grounding,
+            model_quantization=card.provenance.model_quantization,
+            llama_cpp_build=card.provenance.llama_cpp_build,
+            extractor=card.provenance.extractor,
+            input_hash=card.provenance.input_hash,
         ),
         scored=[
             ScoredRequirementOut(

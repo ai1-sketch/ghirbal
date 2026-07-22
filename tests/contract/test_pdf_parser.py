@@ -21,10 +21,12 @@ def _make_pdf(text: str) -> bytes:
 
 def test_pdf_text_layer_is_extracted() -> None:
     data = _make_pdf("Python developer, six years.\n\nLed a team of five.")
-    blocks = PdfDocumentParser().parse(data, "cv.pdf").blocks
+    result = PdfDocumentParser().parse(data, "cv.pdf")
+    blocks = result.blocks
     joined = " ".join(b.text for b in blocks)
     assert "Python developer" in joined
     assert "Led a team" in joined
+    assert result.extractor == f"pymupdf/{pymupdf.__version__}"
 
 
 def test_pdf_without_text_fails_closed() -> None:

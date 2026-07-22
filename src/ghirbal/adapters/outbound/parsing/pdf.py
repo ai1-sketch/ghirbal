@@ -46,6 +46,7 @@ _RGB = 3
 # Bound the bg-sample raster (~120 MB): a ~KB PDF can declare a MediaBox that would rasterise to
 # gigabytes. Far above any real CV page (an A4 is ~0.5 M px); a page over it fails CLOSED to review.
 _MAX_SAMPLE_PIXELS = 40_000_000
+_EXTRACTOR = f"pymupdf/{pymupdf.__version__}"
 
 
 def _span_rgb(span: dict[str, Any]) -> tuple[int, int, int]:
@@ -129,7 +130,7 @@ class PdfDocumentParser:
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted (scanned PDF not yet supported)")
-        return ParseResult(blocks, hidden or input_injection_suspected(text))
+        return ParseResult(blocks, hidden or input_injection_suspected(text), _EXTRACTOR)
 
     def _read(self, data: bytes) -> tuple[str, bool]:
         doc = pymupdf.open(stream=data, filetype="pdf")

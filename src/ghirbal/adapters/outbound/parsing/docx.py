@@ -33,6 +33,7 @@ import zipfile
 from collections.abc import Iterator
 from typing import Any
 
+import docx
 from docx import Document
 from docx.enum.dml import MSO_COLOR_TYPE
 from docx.enum.style import WD_STYLE_TYPE
@@ -63,6 +64,7 @@ _MIN_CONTRAST = 24
 _WHITE = (255, 255, 255)
 _HEX_RGB_LENGTH = 6
 _MAX_STYLE_DEPTH = 16
+_EXTRACTOR = f"python-docx/{docx.__version__}"
 
 
 def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
@@ -303,7 +305,7 @@ class DocxDocumentParser:
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
         # hidden paint OR a structural/fluent injection marker -> flag for review, mirroring PDF.
-        return ParseResult(blocks, hidden or input_injection_suspected(text))
+        return ParseResult(blocks, hidden or input_injection_suspected(text), _EXTRACTOR)
 
     def _guard_zip(self, data: bytes) -> None:
         # Bound decompression BEFORE python-docx inflates it. ZipInfo.file_size is attacker-

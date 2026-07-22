@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from fastapi.testclient import TestClient
@@ -57,6 +58,9 @@ def test_analyze_then_fetch_round_trip() -> None:
     data = resp.json()
     assert data["coverage"]["percent"] == 100.0
     assert data["needs_review"] is False
+    assert data["provenance"]["schema_version"] == "4"
+    assert data["provenance"]["extractor"] == "text/1"
+    assert data["provenance"]["input_hash"] == hashlib.sha256(_CV.encode("utf-8")).hexdigest()
 
     fetched = client.get(f"/scorecard/{data['scorecard_id']}")
     assert fetched.status_code == 200

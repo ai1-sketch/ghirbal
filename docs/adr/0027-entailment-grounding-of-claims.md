@@ -144,9 +144,11 @@ per-CV signal remains `needs_review`, which grounding already feeds). Sourced fr
 install genuinely never ran the check. An unknown value is `CorruptScorecard`, never optimistically
 upgraded.
 
-The dissent's queue argument stands and is recorded here as real work: four things INV-6 explicitly
-names — quant, llama.cpp build, extractor version, input hash — are still unstamped, and all four
-genuinely move verdicts.
+**Follow-up (2026-07-22): completed.** The four remaining verdict-moving inputs named by INV-6 are
+now stamped: model quantization and llama.cpp build from inference configuration, parser identity +
+version from ParseResult, and the SHA-256 of the exact uploaded bytes at the extraction seam.
+Provenance SCHEMA_VERSION is now 4 for comparability. The stored-JSON serde version remains 1:
+old rows omit these additive fields and read them as unknown, preserving R-DATA-2 readability.
 
 ## Guards
 

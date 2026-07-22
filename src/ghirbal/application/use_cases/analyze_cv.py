@@ -6,6 +6,7 @@ behind its own port, so the parser or the model can be swapped independently.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 from ghirbal.application.ports.document import DocumentParser
@@ -39,4 +40,6 @@ def analyze_cv(
         backend,
         injection_suspected=result.injection_suspected,
         entailment=entailment,
+        extractor=result.extractor,
+        input_hash=hashlib.sha256(request.data).hexdigest(),
     )

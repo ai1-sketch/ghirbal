@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
+from ghirbal.adapters.outbound.persistence.serde import SERDE_SCHEMA_VERSION
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.domain.errors import CorruptScorecard
@@ -38,6 +40,28 @@ def test_save_then_get_round_trips(repo: ScorecardRepository) -> None:
     original = _sample()
     scorecard_id = repo.save(original)
     assert repo.get(scorecard_id) == original  # immutable, exact round-trip (R-DATA-2)
+
+
+def test_sqlite_reads_a_pre_provenance_expansion_payload(tmp_path: Path) -> None:
+    repo = SqliteScorecardRepository(tmp_path / "old-scorecard.db")
+    original = _sample()
+    scorecard_id = repo.save(original)
+    row = repo._conn.execute(
+        "SELECT schema_version, payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
+    ).fetchone()
+    assert row is not None
+    schema_version, raw = row
+    payload = json.loads(raw)
+    for field in ("model_quantization", "llama_cpp_build", "extractor", "input_hash"):
+        del payload["provenance"][field]
+    repo._conn.execute(
+        "UPDATE scorecards SET payload_json = ? WHERE id = ?",
+        (json.dumps(payload), scorecard_id),
+    )
+    repo._conn.commit()
+
+    assert schema_version == int(SERDE_SCHEMA_VERSION) == 1
+    assert repo.get(scorecard_id) == original
 
 
 def test_get_missing_returns_none(repo: ScorecardRepository) -> None:

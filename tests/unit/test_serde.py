@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from ghirbal.adapters.outbound.persistence.serde import scorecard_from_dict, scorecard_to_dict
@@ -16,7 +18,18 @@ def _card(*, percent: float | None = 80.0) -> Scorecard:
         scored=(ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("Python dev",)),),
         coverage=Coverage(percent=percent, assessed=1, unassessable=0, must_have_gap=False),
         # VERIFIED (not the default) so the round-trip actually proves model_trust survives.
-        provenance=Provenance("m", "0" * 64, "v1", "2", "1", ProvenanceTrust.VERIFIED),
+        provenance=Provenance(
+            "m",
+            "0" * 64,
+            "v1",
+            "2",
+            "1",
+            ProvenanceTrust.VERIFIED,
+            model_quantization="QAT-Q4-test",
+            llama_cpp_build="b10015-test",
+            extractor="text/1",
+            input_hash="f" * 64,
+        ),
         # An unscored card (percent=None) MUST be review — the Scorecard invariant forbids a clean
         # pass over a coverage gap (INV-5), so this fixture cannot assert that illegal state.
         needs_review=percent is None,
@@ -25,8 +38,32 @@ def _card(*, percent: float | None = 80.0) -> Scorecard:
 
 def test_round_trip_preserves_every_field() -> None:
     card = _card()
-    assert scorecard_from_dict(scorecard_to_dict(card)) == card
+    restored = scorecard_from_dict(scorecard_to_dict(card))
+    assert restored == card
+    assert restored.provenance.model_quantization == "QAT-Q4-test"
+    assert restored.provenance.llama_cpp_build == "b10015-test"
+    assert restored.provenance.extractor == "text/1"
+    assert restored.provenance.input_hash == "f" * 64
     assert scorecard_from_dict(scorecard_to_dict(_card(percent=None))).coverage.percent is None
+
+
+def test_old_payload_without_new_provenance_fields_reads_without_data_loss() -> None:
+    card = _card()
+    data = scorecard_to_dict(card)
+    data["provenance"]["schema_version"] = "3"
+    for field in ("model_quantization", "llama_cpp_build", "extractor", "input_hash"):
+        del data["provenance"][field]
+
+    restored = scorecard_from_dict(data)
+    expected_provenance = replace(
+        card.provenance,
+        schema_version="3",
+        model_quantization="unknown",
+        llama_cpp_build="unknown",
+        extractor="unknown",
+        input_hash="unknown",
+    )
+    assert restored == replace(card, provenance=expected_provenance)
 
 
 def test_absent_model_trust_reads_as_unverified() -> None:
@@ -98,7 +135,17 @@ def test_review_flags_are_not_coerced(section: str, field: str, bad: object) -> 
 
 @pytest.mark.parametrize(
     "field",
-    ["model_id", "model_sha256", "rubric_version", "prompt_version", "schema_version"],
+    [
+        "model_id",
+        "model_sha256",
+        "rubric_version",
+        "prompt_version",
+        "schema_version",
+        "model_quantization",
+        "llama_cpp_build",
+        "extractor",
+        "input_hash",
+    ],
 )
 def test_provenance_strings_are_not_coerced(field: str) -> None:
     data = scorecard_to_dict(_card())

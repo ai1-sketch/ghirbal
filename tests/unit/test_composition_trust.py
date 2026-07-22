@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from ghirbal.bootstrap.composition import _sha_trust
+from ghirbal.bootstrap.composition import _llama_cpp_build, _model_quantization, _sha_trust
 from ghirbal.bootstrap.settings import Settings, load_settings
 from ghirbal.domain.value_objects import ZERO_SHA256, ProvenanceTrust
 
@@ -50,3 +50,17 @@ def test_env_cannot_forge_verified(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GHIRBAL_INFERENCE_MODEL_SHA256", "a" * 64)
     settings = load_settings()
     assert _sha_trust(settings, supervisor_hashed=False) is ProvenanceTrust.ASSERTED
+
+
+def test_pinned_model_sha_selects_its_manifest_quantization() -> None:
+    settings = Settings(
+        inference_model_sha256=("cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a")
+    )
+    assert _model_quantization(settings) == "QAT-Q4 (UD-Q4_K_XL)"
+    assert _model_quantization(Settings(inference_model_sha256="a" * 64)) == "unknown"
+
+
+def test_only_managed_versioned_llama_directory_stamps_a_build() -> None:
+    settings = Settings(llama_dir="C:/Ghirbal/llama/b10015")
+    assert _llama_cpp_build(settings, supervisor_hashed=True) == "b10015"
+    assert _llama_cpp_build(settings, supervisor_hashed=False) == "unknown"

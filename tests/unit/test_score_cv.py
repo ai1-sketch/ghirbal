@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -41,6 +42,15 @@ class _CountingBackend(FakeInferenceBackend):
     def infer(self, request: InferenceRequest) -> InferenceResult:
         self.calls += 1
         return super().infer(request)
+
+
+class _ProvenanceBackend(FakeInferenceBackend):
+    def infer(self, request: InferenceRequest) -> InferenceResult:
+        return replace(
+            super().infer(request),
+            model_quantization="QAT-Q4-test",
+            llama_cpp_build="b10015-test",
+        )
 
 
 def test_unapproved_rubric_refuses_to_score() -> None:
@@ -109,6 +119,28 @@ def test_happy_path_full_coverage() -> None:
     assert r1.evidence_quotes == (
         "Python for 6 years",
     )  # the actual claim text, not the id (INV-3)
+
+
+def test_scorecard_stamps_complete_provenance() -> None:
+    payload = {
+        "requirements": [
+            {"requirement_id": "r1", "verdict": "supported", "support_block_ids": ["B1"]},
+            {"requirement_id": "r2", "verdict": "supported", "support_block_ids": ["B2"]},
+        ]
+    }
+    card = score_cv(
+        "cv1",
+        _BLOCKS,
+        _rubric(),
+        _ProvenanceBackend(canned_text=json.dumps(payload)),
+        extractor="text/1",
+        input_hash="f" * 64,
+    )
+    assert card.provenance.schema_version == "4"
+    assert card.provenance.model_quantization == "QAT-Q4-test"
+    assert card.provenance.llama_cpp_build == "b10015-test"
+    assert card.provenance.extractor == "text/1"
+    assert card.provenance.input_hash == "f" * 64
 
 
 def test_positive_verdict_without_valid_anchor_is_downgraded() -> None:

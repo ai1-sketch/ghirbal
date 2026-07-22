@@ -31,6 +31,13 @@ from ghirbal.domain.value_objects import ZERO_SHA256, ProvenanceTrust
 
 logger = logging.getLogger(__name__)
 
+_UNKNOWN_PROVENANCE = "unknown"
+# setup_model.py remains the manifest source of truth. Keying the fact by the content hash makes a
+# future/unrecognized model degrade to unknown instead of inheriting this model's quantization.
+_MODEL_QUANTIZATION_BY_SHA256 = {
+    "cd4526493dccbfd6791bee8822e37e30340074d1d4d9aada52ce09afefd6a33a": "QAT-Q4 (UD-Q4_K_XL)"
+}
+
 
 @dataclass(frozen=True)
 class Application:
@@ -48,6 +55,22 @@ def _sha_trust(settings: Settings, *, supervisor_hashed: bool) -> ProvenanceTrus
     if settings.inference_model_sha256 in ("", ZERO_SHA256):
         return ProvenanceTrust.UNVERIFIED
     return ProvenanceTrust.ASSERTED
+
+
+def _model_quantization(settings: Settings) -> str:
+    return _MODEL_QUANTIZATION_BY_SHA256.get(settings.inference_model_sha256, _UNKNOWN_PROVENANCE)
+
+
+def _llama_cpp_build(settings: Settings, *, supervisor_hashed: bool) -> str:
+    # supervisor_hashed is also the in-process signal that __main__ started the managed server.
+    # setup_model installs each build under llama/<version>; a manual inference URL has no such
+    # trustworthy runtime fact and therefore stays unknown.
+    if not supervisor_hashed or not settings.llama_dir:
+        return _UNKNOWN_PROVENANCE
+    build = Path(settings.llama_dir).name
+    if not build.startswith("b") or not build[1:].isdigit():
+        return _UNKNOWN_PROVENANCE
+    return build
 
 
 def build_application(
@@ -78,6 +101,8 @@ def build_application(
             settings.inference_model_id,
             settings.inference_model_sha256,
             trust=_sha_trust(settings, supervisor_hashed=supervisor_hashed),
+            model_quantization=_model_quantization(settings),
+            llama_cpp_build=_llama_cpp_build(settings, supervisor_hashed=supervisor_hashed),
         )
     else:
         backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake

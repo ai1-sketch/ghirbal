@@ -254,10 +254,11 @@ class Block:
 
 @dataclass(frozen=True)
 class ParseResult:
-    """A parsed document: its blocks + whether the raw input carried injection markers (INV-7)."""
+    """Parsed blocks, input-integrity flag, and the extractor identity used (INV-6/7)."""
 
     blocks: tuple[Block, ...]
     injection_suspected: bool = False
+    extractor: str = "unknown"
 
 
 def segment_blocks(text: str) -> tuple[Block, ...]:
