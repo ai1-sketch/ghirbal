@@ -2,8 +2,9 @@
 
 A repeated open is safe via the VERSION GATE (a migration whose number is already applied is
 skipped), NOT via statement idempotency: the v3/v4 ``ALTER TABLE ... ADD COLUMN`` statements and the
-v5/v6 table rebuilds (``DROP``/``RENAME``) are not idempotent — so concurrency-safety of an upgrade
-relies on serialized opens (``build_application`` opens the same file sequentially), not on the DDL.
+v5/v6 table rebuilds (``DROP``/``RENAME``) are not idempotent — so the apply takes its write lock up
+front (``BEGIN IMMEDIATE``) and re-reads the version under it; a racing second open serializes on
+the lock, finds the work already done, and returns cleanly.
 The v1/v2 table CREATEs use ``IF NOT EXISTS``; rebuild CREATEs deliberately do not — they run once
 under the version gate, and the atomic apply rolls a crash back without a stale replacement table.
 ``schema_meta`` is a single row; the database refuses to open under a build older than its schema;
@@ -128,14 +129,8 @@ def _statements(script: str) -> list[str]:
     return [statement.strip() for statement in script.split(";") if statement.strip()]
 
 
-def apply_migrations(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_meta ("
-        "  id INTEGER PRIMARY KEY CHECK (id = 0),"
-        "  version INTEGER NOT NULL,"
-        "  checksums TEXT NOT NULL DEFAULT ''"
-        ")"
-    )
+def _verified_stored_version(conn: sqlite3.Connection) -> int:
+    """Read the stored schema version, verifying every applied migration's checksum (R-DATA-1)."""
     row = conn.execute("SELECT version, checksums FROM schema_meta WHERE id = 0").fetchone()
     current = int(row[0]) if row else 0
     applied: list[str] = str(row[1]).split("\n") if row and row[1] else []
@@ -159,6 +154,18 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
                 f"migration v{index + 1} checksum mismatch — this database was built by another "
                 f"version. Restore from a backup, or move the database file aside to start fresh."
             )
+    return current
+
+
+def apply_migrations(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_meta ("
+        "  id INTEGER PRIMARY KEY CHECK (id = 0),"
+        "  version INTEGER NOT NULL,"
+        "  checksums TEXT NOT NULL DEFAULT ''"
+        ")"
+    )
+    current = _verified_stored_version(conn)
     if current == SCHEMA_VERSION:
         return  # up to date, every prior migration checksum-verified — nothing to apply
 
@@ -175,7 +182,23 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     prior_isolation = conn.isolation_level
     conn.isolation_level = None
     try:
-        conn.execute("BEGIN")
+        # RACE-PROOF: IMMEDIATE takes the write lock up front and the version is RE-READ under it,
+        # so two simultaneously-launching processes serialize here — the loser finds the winner's
+        # committed work instead of colliding mid-DDL (correct by construction, not by rollback).
+        # The re-read goes through the CHECKSUM-VERIFYING reader: trusting the rival's bare version
+        # number was the one success path that skipped verification (red-team) — every successful
+        # open must prove the schema it serves on was built by this build's migrations (R-DATA-1).
+        conn.execute("BEGIN IMMEDIATE")
+        recheck = _verified_stored_version(conn)
+        if recheck == SCHEMA_VERSION:
+            conn.execute("COMMIT")
+            return  # another process won the upgrade race — verified, nothing left to apply
+        if recheck != current:
+            # Any OTHER movement means the plan above is stale; refuse rather than apply it (INV-4).
+            raise RuntimeError(
+                f"database schema moved from v{current} to v{recheck} while an upgrade was "
+                "starting; close the other Ghirbal process and retry"
+            )
         for statement in pending:
             conn.execute(statement)
         conn.execute(

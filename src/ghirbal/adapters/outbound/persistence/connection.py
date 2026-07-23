@@ -10,13 +10,19 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from contextlib import closing
+import time
+from contextlib import closing, suppress
 from pathlib import Path
 
 from ghirbal.adapters.outbound.persistence.migrations import SCHEMA_VERSION, apply_migrations
 from ghirbal.domain.errors import GhirbalError
 
 _BUSY_TIMEOUT_MS = 5000  # wait, don't fail, on a brief write lock — suits a single-user local tool
+# The delete->WAL CONVERSION takes an exclusive pager lock that BYPASSES busy_timeout (measured:
+# it fails in ~0.4 ms while a normal write on the same connection waits out the full timeout), so
+# the WAL switch gets its own bounded manual retry with the SAME budget (red-team, two-process).
+_WAL_RETRY_BUDGET_MS = _BUSY_TIMEOUT_MS
+_WAL_RETRY_PAUSE_S = 0.05
 _BACKUP_MARGIN_BYTES = 16 * 1024 * 1024
 
 LOCAL_OWNER = "local"
@@ -91,11 +97,51 @@ def _preflight_upgrade(conn: sqlite3.Connection, db_path: Path) -> None:
         raise MigrationError(message) from exc
 
 
+def _switch_to_wal(conn: sqlite3.Connection) -> None:
+    """Enter WAL mode, riding out a racing first-open's exclusive conversion lock (R-DATA-1).
+
+    On a simultaneous first open of a delete-mode DB the losing process's conversion gets
+    SQLITE_BUSY in under a millisecond — the pager's exclusive-lock poll bypasses the busy
+    handler — and used to crash the loser with a raw "database is locked" (measured 3/12 runs,
+    red-team). Retry within the same budget the busy handler gets; a winner's finished conversion
+    makes the next attempt an instant no-op. Still locked after the budget -> a typed refusal.
+    """
+    deadline = time.monotonic() + _WAL_RETRY_BUDGET_MS / 1000
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc):
+                raise  # not the conversion race — surface the real failure untouched
+            if time.monotonic() >= deadline:
+                raise MigrationError(
+                    "another Ghirbal process is initializing the database; "
+                    "wait a moment and start again"
+                ) from exc
+            time.sleep(_WAL_RETRY_PAUSE_S)
+
+
 def open_connection(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False)
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
-    _preflight_upgrade(conn, db_path)
-    conn.execute("PRAGMA journal_mode = WAL")
-    apply_migrations(conn)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        # The preflight stays the FIRST schema-toucher: corruption must surface inside it, where it
+        # is wrapped as a typed MigrationError with recovery guidance — a pragma placed before it
+        # once surfaced the same corruption as a raw sqlite3.DatabaseError (gate regression).
+        _preflight_upgrade(conn, db_path)
+        # Durability policy (R-DATA-3), grouped: WAL journaling + FULL fsync-per-commit. FULL is
+        # SQLite's compiled default — set EXPLICITLY so a build/env change can't silently weaken it.
+        _switch_to_wal(conn)
+        conn.execute("PRAGMA synchronous = FULL")
+        apply_migrations(conn)
+    except Exception:
+        # A refused open must not LEAK the just-opened handle: on Windows it holds a file lock on
+        # the very database the error tells the user to move aside (R-DATA-1, INV-4). The close is
+        # best-effort cleanup — on a corrupt file it can itself raise, and that secondary failure
+        # must never MASK the typed refusal being propagated (INV-4).
+        with suppress(sqlite3.Error):
+            conn.close()
+        raise
     return conn

@@ -8,13 +8,20 @@ opens cleanly at version N+1 with its rows intact.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import traceback
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from ghirbal.adapters.outbound.persistence import migrations as M
-from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
+from ghirbal.adapters.outbound.persistence.connection import (
+    LOCAL_OWNER,
+    MigrationError,
+    open_connection,
+)
 from ghirbal.adapters.outbound.persistence.rubric_serde import requirements_to_dict
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
@@ -298,3 +305,77 @@ def test_a_versioned_db_missing_its_checksums_is_refused_not_upgraded_blindly(
     conn.close()
     with pytest.raises(RuntimeError, match="checksums are missing"):
         open_connection(db)
+
+
+def test_a_failed_open_does_not_leak_a_lock_on_the_database_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every refuse-to-open error tells the user to move the database file aside — so a failed open
+    # must CLOSE the connection it just opened, or on Windows the leaked handle holds a file lock
+    # that makes exactly that move impossible (R-DATA-1, INV-4). Force a real preflight refusal by
+    # reporting a full disk to the backup-headroom gate.
+    db = tmp_path / "old.db"
+    _freeze_at_v2(db)
+    real_usage = shutil.disk_usage(tmp_path)
+
+    def _no_free_space(_path: object) -> object:
+        return real_usage._replace(free=0)
+
+    monkeypatch.setattr(shutil, "disk_usage", _no_free_space)
+
+    with pytest.raises(MigrationError) as excinfo:
+        open_connection(db)
+    assert "free disk space and retry" in str(excinfo.value)
+
+    # PLATFORM-INDEPENDENT proof (red-team): the unlink below only detects the leak on Windows
+    # (POSIX unlinks open files happily — inert on the ubuntu CI). So FIND the failed open's own
+    # ``conn`` in the traceback frames — held alive by excinfo exactly as a logging caller would
+    # hold it — and prove it is genuinely CLOSED, everywhere.
+    conns = [
+        frame.f_locals["conn"]
+        for frame, _ in traceback.walk_tb(excinfo.tb)
+        if isinstance(frame.f_locals.get("conn"), sqlite3.Connection)
+    ]
+    assert conns, "open_connection's frame (with its conn local) not found in the traceback"
+    for conn in conns:
+        with pytest.raises(sqlite3.ProgrammingError):  # "Cannot operate on a closed database"
+            conn.execute("SELECT 1")
+
+    # And the recovery the error itself instructs stays possible (meaningful on Windows: a leaked
+    # handle would turn this into PermissionError).
+    db.unlink()
+    assert not db.exists()
+
+
+def test_losing_a_simultaneous_upgrade_race_is_a_clean_no_op(tmp_path: Path) -> None:
+    # Two simultaneously-launching processes both pre-read the same stale version. The apply takes
+    # BEGIN IMMEDIATE and RE-READS the version under that write lock, so the loser must find the
+    # winner's committed work and return cleanly — correct by construction, not "duplicate column
+    # -> rollback" by luck (R-DATA-1).
+    db = tmp_path / "raced.db"
+    _freeze_at_v2(db)
+
+    class RivalWinsAtLockTime(sqlite3.Connection):
+        """Completes the WHOLE upgrade on a rival connection at the moment this connection asks
+        for its migration transaction — i.e. after apply_migrations pre-read the stale version."""
+
+        raced = False
+
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql.startswith("BEGIN") and not self.raced:
+                self.raced = True
+                rival = sqlite3.connect(db)
+                M.apply_migrations(rival)
+                rival.close()
+            return super().execute(sql, parameters)
+
+    conn = sqlite3.connect(db, factory=RivalWinsAtLockTime)
+    M.apply_migrations(conn)  # the loser: must be a no-op, not a duplicate-column crash
+
+    assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone() == (
+        M.SCHEMA_VERSION,
+    )
+    assert conn.execute(
+        "SELECT approved, owner_key FROM rubrics WHERE version = 'oldver'"
+    ).fetchone() == (1, LOCAL_OWNER)
+    conn.close()
