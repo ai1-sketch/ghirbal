@@ -7,8 +7,13 @@ tell a heading from a requirement.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.application.use_cases.suggest_requirements import suggest_requirements
+
+_REPO = Path(__file__).resolve().parents[2]
+_PROMPTS = _REPO / "src" / "ghirbal" / "resources" / "prompts"
 
 
 class _Backend:
@@ -85,3 +90,11 @@ def test_the_jd_line_structure_is_preserved_for_the_model() -> None:
     assert backend.request is not None
     # flatten=False: the model needs the newlines to tell a heading from a requirement.
     assert "## a heading\n- a bullet" in backend.request.prompt
+
+
+def test_each_asset_has_its_placeholder_exactly_once() -> None:
+    # Mirrors the judge.v2 pin (test_scoring_prompt.py, ADR-0029): a dropped placeholder is a bare
+    # ValueError from str.split at REQUEST time; a duplicated one silently leaks the literal
+    # placeholder into the prompt. Pin the packaged assets so either fails in CI instead.
+    assert (_PROMPTS / "extract.v1.txt").read_text("utf-8").count("{{JOB_TEXT}}") == 1
+    assert (_PROMPTS / "classify_input.txt").read_text("utf-8").count("{{INPUT_TEXT}}") == 1

@@ -8,9 +8,14 @@ Marker convention: خيار_أ = a requirements list (proceed), خيار_ب = so
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.application.use_cases.classify_criteria import criteria_look_like_document
 from ghirbal.domain.errors import BackendUnavailable
+
+_REPO = Path(__file__).resolve().parents[2]
+_ASSET = _REPO / "src" / "ghirbal" / "resources" / "prompts" / "classify_criteria.txt"
 
 
 class _Backend:
@@ -67,3 +72,11 @@ def test_it_classifies_the_combined_must_and_nice_text() -> None:
     assert b.request is not None
     assert "a must line" in b.request.prompt
     assert "a nice line" in b.request.prompt
+
+
+def test_asset_has_the_placeholder_exactly_once() -> None:
+    # Mirrors the judge.v2 pin (test_scoring_prompt.py, ADR-0029): a dropped placeholder is a bare
+    # ValueError from str.split at REQUEST time; a duplicated one silently leaks the literal
+    # placeholder into the prompt. Pin the packaged asset so either fails in CI instead.
+    text = _ASSET.read_text("utf-8")
+    assert text.count("{{CRITERIA_TEXT}}") == 1
