@@ -1,9 +1,10 @@
 """The Py↔JS HTTP contract, pinned in CI (SSOT audit, phase 3).
 
-Route paths, batch job-status values, and response-DTO field names are inherently duplicated across
-the HTTP boundary: Python defines them, the no-build browser JS reads them by literal. There is no
-shared source to import, so these tests are the guard — a Python rename that the JS didn't follow
-(or vice-versa) fails HERE, not silently in the browser. They read the real JS source files.
+Route paths (and the HTTP method each call site uses), batch job-status values, and request/response
+DTO field names are inherently duplicated across the HTTP boundary: Python defines them, the
+no-build browser JS reads them by literal. There is no shared source to import, so these tests are
+the guard — a Python rename that the JS didn't follow (or vice-versa) fails HERE, not silently in
+the browser. They read the real JS source files.
 """
 
 from __future__ import annotations
@@ -51,6 +52,34 @@ def test_js_calls_only_real_server_routes() -> None:
         assert any(path in route for route in real), (
             f"JS uses path piece '{path}', absent from every server route"
         )
+
+
+# api.js is the ONE fetch site: postJson sends method "POST"; getJson passes no method option, so
+# fetch defaults to GET. A new helper (a DELETE, say) must be added here to be pinned.
+_METHOD_BY_HELPER = {"getJson": "GET", "postJson": "POST"}
+
+
+def test_js_calls_use_the_method_the_server_route_serves() -> None:
+    # The path test above cannot see a fetch switched from POST to GET (or vice-versa) — that
+    # passed CI and 405/422'd at runtime. Pin the METHOD per call site too. The character after the
+    # path literal tells its role: `,`/`)` -> the literal IS the whole path (exact route match
+    # required); `+` -> a concatenated prefix of a parameterized route ("/rubric/" + v +
+    # "/approve"), the same prefix tolerance the path test grants those pieces.
+    app = _app()
+    real = {
+        (method, getattr(route, "path", ""))
+        for route in app.routes  # type: ignore[attr-defined]
+        for method in getattr(route, "methods", None) or ()
+    }
+    calls = re.findall(r'\b(getJson|postJson)\(\s*"(/[^"]*)"\s*([,)+])', _JS_SOURCE)
+    assert calls, "no JS call sites found — the helpers or the regex moved"
+    for helper, path, next_char in calls:
+        method = _METHOD_BY_HELPER[helper]
+        if next_char == "+":
+            ok = any(m == method and r.startswith(path) for m, r in real)
+        else:
+            ok = (method, path) in real
+        assert ok, f"JS calls {method} '{path}', which no server route serves with that method"
 
 
 def test_js_job_status_values_are_defined_by_the_enum() -> None:
@@ -118,4 +147,42 @@ def test_js_reads_every_response_field_or_it_is_an_explicit_exception() -> None:
     assert not missing, (
         "response field(s) neither read by the JS nor on the server-only allowlist "
         f"(rename drift?): {missing}"
+    )
+
+
+# Request fields the JS deliberately never sends — the server default (or the server-side decode)
+# applies. Anything here is an explicit, reviewed exception; everything else MUST appear in the JS
+# as an object-literal key, so a request-key typo/rename breaks CI instead of 422-ing at runtime.
+_JS_REQUEST_IGNORES = {
+    # The JS uploads every CV as raw bytes (content_b64) — never text — so the SERVER is the single
+    # decoder (ADR-0026); `content` exists for text-capable clients and the Python tests.
+    "content",
+}
+
+_REQUEST_DTOS = [
+    schemas.AnalyzeRequest,
+    schemas.BatchRequest,
+    schemas.BatchCvIn,
+    schemas.CreateRubricRequest,
+    schemas.SuggestRequirementsRequest,
+]
+
+
+def test_js_sends_every_request_field_or_it_is_an_explicit_exception() -> None:
+    # Mirror of the response test for the REQUEST direction: for each field of each request DTO,
+    # either the JS builds it as a payload key, or it is on the allowlist above. A server-side
+    # rename makes the NEW name absent from both -> fail (previously a silent runtime 422).
+    missing: list[str] = []
+    for dto in _REQUEST_DTOS:
+        assert issubclass(dto, pydantic.BaseModel)
+        for field in dto.model_fields:
+            # Require a KEY position (`field:` or `"field":`). The lookbehind rejects a property
+            # read before a ternary colon (`el.content ? el.content : ""` must not count as the JS
+            # sending `content`) — the request-side twin of the response test's dot-read precision.
+            escaped = re.escape(field)
+            in_js = re.search(rf'(?:"{escaped}"|(?<!\.)\b{escaped})\s*:', _JS_SOURCE) is not None
+            if not in_js and field not in _JS_REQUEST_IGNORES:
+                missing.append(f"{dto.__name__}.{field}")
+    assert not missing, (
+        f"request field(s) neither sent by the JS nor on the allowlist (rename drift?): {missing}"
     )
