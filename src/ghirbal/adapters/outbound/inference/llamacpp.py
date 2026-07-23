@@ -102,6 +102,15 @@ class LlamaCppBackend:
             llama_cpp_build=self._llama_cpp_build,
         )
 
+    def close(self) -> None:
+        # We built the client in __init__ (a test injects only a transport, never a Client), so we
+        # own its lifecycle. On the CONCRETE adapter only — the port carries no lifecycle, so the
+        # fakes stay plain; bootstrap, which knows the concretes, calls this (R-ARCH-3).
+        # KNOWN EDGE (red-team): infer()/health() AFTER close() raises httpx's raw RuntimeError,
+        # outside this module's typed-error contract — acceptable because bootstrap orders close()
+        # strictly after serving stops, so no request path can reach a closed client.
+        self._client.close()
+
     def health(self) -> bool:
         try:
             return self._client.get("/health").status_code == _HTTP_OK

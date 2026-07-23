@@ -7,6 +7,7 @@ nothing else constructs an adapter.
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,10 +40,32 @@ _MODEL_QUANTIZATION_BY_SHA256 = {
 }
 
 
+# What build_application constructed and therefore owns closing (R-ARCH-3). Concrete types on
+# purpose: close() is NOT on the ports — fakes carry no lifecycle — so only bootstrap, which knows
+# the concretes, can name what is closable.
+_Closable = SqliteScorecardRepository | SqliteRubricStore | LlamaCppBackend
+
+
 @dataclass(frozen=True)
 class Application:
     settings: Settings
     api: FastAPI
+    # In construction order; close() walks it in reverse — last opened, first closed.
+    closables: tuple[_Closable, ...] = ()
+
+    def close(self) -> None:
+        # Best-effort over ALL closables: one failing close (a disk I/O error on the sqlite WAL)
+        # must not abandon its siblings still open (red-team). The first failure re-raises AFTER
+        # the walk — attempted-everything, silenced-nothing (INV-4).
+        first: Exception | None = None
+        for closable in reversed(self.closables):
+            try:
+                closable.close()
+            except Exception as exc:  # noqa: BLE001 — keep closing the rest; re-raised below
+                if first is None:
+                    first = exc
+        if first is not None:
+            raise first
 
 
 def _sha_trust(settings: Settings, *, supervisor_hashed: bool) -> ProvenanceTrust:
@@ -95,8 +118,11 @@ def build_application(
     parser = RegistryDocumentParser(
         {".txt": text_parser, ".md": text_parser, ".pdf": pdf_parser, ".docx": docx_parser}
     )
+    # Everything constructed HERE gets closed by Application.close(), in reverse construction
+    # order. Only the concretes we build join the list — the fake backend holds no resources.
+    closables: list[_Closable] = []
     if settings.inference_url:
-        backend: InferenceBackend = LlamaCppBackend(
+        llamacpp = LlamaCppBackend(
             settings.inference_url,
             settings.inference_model_id,
             settings.inference_model_sha256,
@@ -104,38 +130,54 @@ def build_application(
             model_quantization=_model_quantization(settings),
             llama_cpp_build=_llama_cpp_build(settings, supervisor_hashed=supervisor_hashed),
         )
+        closables.append(llamacpp)
+        backend: InferenceBackend = llamacpp
     else:
         backend = FakeInferenceBackend()  # no model wired yet -> fail-closed fake
-    # ADR-0027: the check an injection cannot talk to. Unconfigured -> None -> a no-op; the
-    # 1.1 GB session is built once here, never per request.
-    entailment: EntailmentChecker | None = None
-    if settings.entailment_model_path and settings.entailment_tokenizer_path:
-        entailment = OnnxEntailmentChecker(
-            Path(settings.entailment_model_path), Path(settings.entailment_tokenizer_path)
+    try:
+        # ADR-0027: the check an injection cannot talk to. Unconfigured -> None -> a no-op; the
+        # 1.1 GB session is built once here, never per request.
+        entailment: EntailmentChecker | None = None
+        if settings.entailment_model_path and settings.entailment_tokenizer_path:
+            entailment = OnnxEntailmentChecker(
+                Path(settings.entailment_model_path), Path(settings.entailment_tokenizer_path)
+            )
+
+        # These two opens of the same file stay SEQUENTIAL — migration safety relies on serialized
+        # opens (R-DATA-1); collect them in that same order so close() unwinds it exactly.
+        repo = SqliteScorecardRepository(settings.db_path, owner_key=LOCAL_OWNER)
+        closables.append(repo)
+        rubric_store = SqliteRubricStore(settings.db_path, owner_key=LOCAL_OWNER)
+        closables.append(rubric_store)
+
+        # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid
+        # diagnosis.
+        logger.info(
+            "event=startup backend=%s model_id=%s grounding=%s log_level=%s host=%s port=%s",
+            type(backend).__name__,
+            settings.inference_model_id,
+            # Whether the ADR-0027 check is live is exactly the kind of thing an operator must be
+            # able to read back, not infer from their own env. A defense you cannot confirm is
+            # running is a defense you should not claim.
+            entailment is not None,
+            settings.log_level,
+            settings.host,
+            settings.port,
         )
-
-    repo = SqliteScorecardRepository(settings.db_path, owner_key=LOCAL_OWNER)
-    rubric_store = SqliteRubricStore(settings.db_path, owner_key=LOCAL_OWNER)
-
-    # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid diagnosis.
-    logger.info(
-        "event=startup backend=%s model_id=%s grounding=%s log_level=%s host=%s port=%s",
-        type(backend).__name__,
-        settings.inference_model_id,
-        # Whether the ADR-0027 check is live is exactly the kind of thing an operator must be able
-        # to read back, not infer from their own env. A defense you cannot confirm is running is a
-        # defense you should not claim.
-        entailment is not None,
-        settings.log_level,
-        settings.host,
-        settings.port,
-    )
-    api = create_app(
-        parser,
-        backend,
-        repo,
-        rubric_store,
-        entailment=entailment,
-        allowed_hosts=settings.allowed_hosts,
-    )
-    return Application(settings=settings, api=api)
+        api = create_app(
+            parser,
+            backend,
+            repo,
+            rubric_store,
+            entailment=entailment,
+            allowed_hosts=settings.allowed_hosts,
+        )
+        return Application(settings=settings, api=api, closables=tuple(closables))
+    except Exception:
+        # Partial construction must not leak what was already opened (a Windows file lock on the
+        # DB) — the mirror, one level up, of open_connection's own close-on-error (red-team).
+        # Suppressed: a failing cleanup close must not MASK the construction error being raised.
+        for already in reversed(closables):
+            with suppress(Exception):
+                already.close()
+        raise

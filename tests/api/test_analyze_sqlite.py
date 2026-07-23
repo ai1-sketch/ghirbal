@@ -50,3 +50,4 @@ def test_analyze_and_fetch_with_real_sqlite(tmp_path: Path) -> None:
     fetched = client.get(f"/scorecard/{resp.json()['scorecard_id']}")
     assert fetched.status_code == 200
     assert fetched.json()["coverage"]["percent"] == 100.0
+    repo.close()

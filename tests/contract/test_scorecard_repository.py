@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,13 @@ def _sample() -> Scorecard:
 
 
 @pytest.fixture(params=["memory", "sqlite"])
-def repo(request: pytest.FixtureRequest, tmp_path: Path) -> ScorecardRepository:
+def repo(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[ScorecardRepository]:
     if request.param == "memory":
-        return InMemoryScorecardRepository()
-    return SqliteScorecardRepository(tmp_path / "ghirbal.db")
+        yield InMemoryScorecardRepository()  # no lifecycle — close() is not on the port
+        return
+    sqlite_repo = SqliteScorecardRepository(tmp_path / "ghirbal.db")
+    yield sqlite_repo
+    sqlite_repo.close()
 
 
 def test_save_then_get_round_trips(repo: ScorecardRepository) -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import uvicorn
 
-from ghirbal.bootstrap.composition import build_application
+from ghirbal.bootstrap.composition import Application, build_application
 from ghirbal.bootstrap.logging_config import configure_logging
 from ghirbal.bootstrap.model_server import LlamaServerSupervisor
 from ghirbal.bootstrap.settings import Settings, load_settings
@@ -43,14 +43,23 @@ def main() -> None:
                 "inference_model_sha256": supervisor.model_sha256,
             }
         )
+    app: Application | None = None
     try:
         # supervisor_hashed is the ONLY source of VERIFIED provenance: we hashed the served bytes
         # ourselves. It's an argument, never a setting, so env can't forge it (INV-6, red-team).
         app = build_application(settings, supervisor_hashed=supervisor is not None)
         uvicorn.run(app.api, host=settings.host, port=settings.port, log_config=None)
     finally:
-        if supervisor is not None:
-            supervisor.stop()
+        # uvicorn has returned by here, so the composed adapters can release what they own
+        # (R-ARCH-3); then stop the model server we started. NESTED so a raising close() (disk
+        # I/O, a second Ctrl+C in this window) can NEVER skip supervisor.stop() — an orphaned
+        # llama-server holds the model port and blocks the next startup by design (red-team).
+        try:
+            if app is not None:
+                app.close()
+        finally:
+            if supervisor is not None:
+                supervisor.stop()
 
 
 if __name__ == "__main__":

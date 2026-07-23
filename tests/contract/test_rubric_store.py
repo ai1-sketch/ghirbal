@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -21,10 +22,13 @@ from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 
 @pytest.fixture(params=["memory", "sqlite"])
-def store(request: pytest.FixtureRequest, tmp_path: Path) -> RubricStore:
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[RubricStore]:
     if request.param == "memory":
-        return InMemoryRubricStore()
-    return SqliteRubricStore(tmp_path / "ghirbal.db")
+        yield InMemoryRubricStore()  # no lifecycle — close() is not on the port
+        return
+    sqlite_store = SqliteRubricStore(tmp_path / "ghirbal.db")
+    yield sqlite_store
+    sqlite_store.close()
 
 
 def _rubric(*texts: str, jd: str = "") -> Rubric:
