@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from ghirbal.adapters.inbound.http import app as app_module
 from ghirbal.adapters.inbound.http.app import create_app
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.parsing.text import TextDocumentParser
@@ -13,6 +12,7 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryRubricStore,
     InMemoryScorecardRepository,
 )
+from ghirbal.application.use_cases import assemble_rubric_submission as assemble_module
 from ghirbal.domain.limits import MAX_REQUIREMENTS
 
 
@@ -46,7 +46,7 @@ def test_over_limit_rubric_is_413_before_the_wrong_box_model(
     def _unexpected(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("over-limit rubric reached the model")
 
-    monkeypatch.setattr(app_module, "criteria_look_like_document", _unexpected)
+    monkeypatch.setattr(assemble_module, "criteria_look_like_document", _unexpected)
     must_have = "\n".join(f"requirement {index}" for index in range(MAX_REQUIREMENTS))
     resp = _client().post(
         "/rubric", json={"must_have_text": must_have, "nice_to_have_text": "one too many"}

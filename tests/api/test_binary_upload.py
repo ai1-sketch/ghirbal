@@ -13,8 +13,9 @@ from docx import Document
 from fastapi.testclient import TestClient
 from fpdf import FPDF
 
-from ghirbal.adapters.inbound.http import app as app_module
 from ghirbal.adapters.inbound.http.app import create_app
+from ghirbal.adapters.inbound.http.routes import batch as batch_routes
+from ghirbal.adapters.inbound.http.routes import common as common_routes
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BATCH_DECODED_BYTES,
     MAX_BODY_BYTES,
@@ -103,12 +104,12 @@ def test_batch_over_aggregate_budget_is_413_before_base64_decode(
 ) -> None:
     client = _client()
     version = _approved(client)
-    monkeypatch.setattr(app_module, "MAX_BATCH_DECODED_BYTES", 5)
+    monkeypatch.setattr(batch_routes, "MAX_BATCH_DECODED_BYTES", 5)
 
     def _unexpected_decode(*_args: object, **_kwargs: object) -> bytes:
         raise AssertionError("aggregate preflight decoded a CV")
 
-    monkeypatch.setattr(app_module.base64, "b64decode", _unexpected_decode)
+    monkeypatch.setattr(common_routes.base64, "b64decode", _unexpected_decode)
     cvs = [
         {"cv_id": "a", "filename": "a.txt", "content_b64": "eHl6"},
         {"cv_id": "b", "filename": "b.txt", "content_b64": "eHl6"},
@@ -122,7 +123,7 @@ def test_batch_allows_exactly_the_aggregate_decoded_budget(
 ) -> None:
     client = _client()
     version = _approved(client)
-    monkeypatch.setattr(app_module, "MAX_BATCH_DECODED_BYTES", 6)
+    monkeypatch.setattr(batch_routes, "MAX_BATCH_DECODED_BYTES", 6)
     cvs = [{"cv_id": "a", "filename": "a.txt", "content_b64": "UHl0aG9u"}]
     start = client.post("/batch", json={"rubric_version": version, "cvs": cvs})
     assert start.status_code == 200
