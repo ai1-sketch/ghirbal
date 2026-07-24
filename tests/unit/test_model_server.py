@@ -250,6 +250,17 @@ def test_early_exit_surfaces_the_captured_output(tmp_path: Path) -> None:
         sup._await_health()
 
 
+def test_is_alive_tracks_the_child_process_lifecycle(tmp_path: Path) -> None:
+    # The primitive a /health route or monitor uses to DETECT a mid-run death (F008/F070): False
+    # before start (no child), True while it runs, False once it has exited — without a real child.
+    sup = _supervisor(tmp_path, _free_port())
+    assert sup.is_alive() is False  # never started -> no process to be alive
+    sup._proc = types.SimpleNamespace(poll=lambda: None)  # type: ignore[assignment]
+    assert sup.is_alive() is True  # poll() is None -> still running
+    sup._proc = types.SimpleNamespace(poll=lambda: 0)  # type: ignore[assignment]
+    assert sup.is_alive() is False  # poll() returned an exit code -> dead
+
+
 def test_gpu_probe_nonzero_returncode_falls_back_to_cpu_with_a_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

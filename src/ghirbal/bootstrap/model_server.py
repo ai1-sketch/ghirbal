@@ -338,6 +338,18 @@ class LlamaServerSupervisor:
             f"{self._recent_output()}"
         )
 
+    def is_alive(self) -> bool:
+        """True while the supervised child is running (spawned and not yet exited).
+
+        The clean primitive a real /health route or a runtime monitor uses to DETECT a mid-run
+        death (F008/F070) instead of only discovering it on the next inference's fail-closed error.
+        No side effects, so it is safe to poll. Bounded auto-restart is deliberately NOT built here:
+        it needs a caller/monitor to trigger it, and start() re-hashes the model + re-probes the GPU
+        and blocks up to health_timeout — a heavy monitor thread this server-only wave must not own
+        (R-CODE-9). The /health wave calls this and can restart via stop()+start() when it is False.
+        """
+        return self._proc is not None and self._proc.poll() is None
+
     def stop(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             self._proc.terminate()

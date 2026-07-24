@@ -8,6 +8,7 @@ reported so the caller can poll done/total while the batch runs unattended.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -19,6 +20,15 @@ from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_and_store import analyze_and_store
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest
+from ghirbal.domain.errors import (
+    BackendTimeout,
+    BackendUnavailable,
+    ExtractionError,
+    InvalidBlockIds,
+    PersistenceError,
+    ResourceLimitExceeded,
+    UnsupportedFormat,
+)
 from ghirbal.domain.rubric import Rubric
 
 logger = logging.getLogger(__name__)
@@ -53,18 +63,52 @@ class BandSummary:
     must_have_gap: bool
 
 
+class BatchItemError(Enum):
+    """Why a CV became a review row instead of a scorecard — a coarse, PII-SAFE category the UI can
+    localise, NEVER the raw ``str(exc)`` shown as "could not read the CV" (F032/F036).
+
+    The category is what the item carries (as its wire value, like ``JobStatus`` on a job); the raw
+    exception text can hold CV content and stays out of the user-facing field (R-PII-1). One wire
+    string per cause so the browser can branch without re-deriving it (JS-contract style).
+    """
+
+    UNREADABLE = "unreadable"  # the CV file couldn't be parsed into blocks — look at the file
+    MODEL_UNAVAILABLE = "model_unavailable"  # the local model server could not be reached
+    TIMEOUT = "timeout"  # the model server did not answer in time
+    STORAGE = "storage"  # the scorecard could not be persisted
+    OTHER = "other"  # an unexpected failure — the exc_type is in the logs (PII-safe), not here
+
+
 @dataclass(frozen=True)
 class BatchItem:
     cv_id: str
     filename: str
     scorecard_id: str | None  # set when scored
-    error: str | None  # set when the CV couldn't be read — a first-class review row (INV-5)
+    # A BatchItemError value (not raw str(exc), R-PII-1) when the CV couldn't be scored — a
+    # first-class review row (INV-5). Carried as the wire string, the sibling of JobStatus on a job.
+    error: str | None
     summary: BandSummary | None  # set when scored; None on an error row (pairs with scorecard_id)
+
+
+class BatchOutcome(Enum):
+    """How a batch run ended — the runner maps this to a TERMINAL job state (INV-4). Decided in
+    ``score_batch``, where the loop lives; a projection of what happened, not a new judgment.
+
+    Every early stop is honest and bounded: the partial items already scored are kept (INV-5), and
+    the caller learns WHY the loop stopped instead of silently finishing DONE with fake rows.
+    """
+
+    COMPLETED = "completed"  # every CV was attempted (review rows included)
+    CANCELLED = "cancelled"  # a cooperative cancel was signalled between CVs (F001/F047)
+    MODEL_UNAVAILABLE = "model_unavailable"  # circuit breaker: repeated transport failures (F032)
 
 
 @dataclass(frozen=True)
 class BatchResult:
     items: tuple[BatchItem, ...]
+    # Why the loop ended. Defaults to COMPLETED so every existing caller/constructor is unchanged;
+    # the runner reads it to pick the terminal job state (done | cancelled | failed).
+    outcome: BatchOutcome = BatchOutcome.COMPLETED
 
 
 class Band(Enum):
@@ -105,19 +149,69 @@ def classify_band(item: BatchItem) -> Band:
     return Band.NO_GAP
 
 
+# The exceptions that mean "the CV file itself couldn't be turned into a scorecard" — a review row
+# the recruiter resolves by looking at the file, not a system fault (F036). ResourceLimitExceeded
+# is here too: an over-budget input is rejected per-CV, the same input-side outcome as a parse fail.
+_UNREADABLE_ERRORS = (ExtractionError, UnsupportedFormat, InvalidBlockIds, ResourceLimitExceeded)
+
+# The per-CV categories that mean the model server itself is failing (not this CV). Only THESE feed
+# the circuit breaker — a garbage response (InvalidBackendResponse -> OTHER) is the model answering,
+# not a dead server, so it never counts.
+_TRANSPORT_ERRORS = frozenset(
+    {BatchItemError.MODEL_UNAVAILABLE.value, BatchItemError.TIMEOUT.value}
+)
+# Stop after this many CONSECUTIVE transport failures: past this the server is DOWN, not flaky, and
+# every remaining CV would only parse-then-fail-infer into a fake row (F008/F032). Small on purpose
+# — a single blip resets the counter (see the loop), so one transient failure never trips it.
+_CIRCUIT_BREAKER_THRESHOLD = 3
+
+
+def _categorize(exc: Exception) -> BatchItemError:
+    """Map a per-CV failure to a coarse, PII-safe category — never the raw ``str(exc)`` (R-PII-1).
+
+    Order matters only for subclasses; these families are disjoint. An unrecognised error (a
+    non-GhirbalError, or a garbage backend response) is OTHER, never mis-labelled as unreadable.
+    """
+    if isinstance(exc, BackendTimeout):
+        return BatchItemError.TIMEOUT
+    if isinstance(exc, BackendUnavailable):
+        return BatchItemError.MODEL_UNAVAILABLE
+    if isinstance(exc, PersistenceError):
+        return BatchItemError.STORAGE
+    if isinstance(exc, _UNREADABLE_ERRORS):
+        return BatchItemError.UNREADABLE
+    return BatchItemError.OTHER
+
+
 def score_batch(
     cvs: tuple[BatchCv, ...],
     rubric: Rubric,
     ports: AnalysisPorts,
+    *,
+    cancel: threading.Event | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> BatchResult:
     total = len(cvs)
     items: list[BatchItem] = []
+    consecutive_transport_failures = 0
     for index, cv in enumerate(cvs):
-        items.append(_score_one(cv, rubric, ports, index))
+        # Check the cooperative cancel BETWEEN CVs (never mid-inference): the CVs already scored
+        # stay in the roster (INV-5) and the loop stops before starting the next one (F001/F047).
+        if cancel is not None and cancel.is_set():
+            logger.info("event=batch_cancelled done=%s total=%s", len(items), total)
+            return BatchResult(tuple(items), BatchOutcome.CANCELLED)
+        item = _score_one(cv, rubric, ports, index)
+        items.append(item)
         if on_progress is not None:
             on_progress(index + 1, total)
-    return BatchResult(tuple(items))
+        if item.error in _TRANSPORT_ERRORS:
+            consecutive_transport_failures += 1
+            if consecutive_transport_failures >= _CIRCUIT_BREAKER_THRESHOLD:
+                logger.error("event=batch_circuit_open done=%s total=%s", len(items), total)
+                return BatchResult(tuple(items), BatchOutcome.MODEL_UNAVAILABLE)
+        else:
+            consecutive_transport_failures = 0  # a success (or a non-transport row) resets the run
+    return BatchResult(tuple(items), BatchOutcome.COMPLETED)
 
 
 def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts, cv_index: int) -> BatchItem:
@@ -133,11 +227,15 @@ def _score_one(cv: BatchCv, rubric: Rubric, ports: AnalysisPorts, cv_index: int)
         # ANY per-CV failure (an unreadable CV, or a non-GhirbalError like a full-disk sqlite error)
         # becomes a review row, never a silent drop or a batch-wide crash (INV-4/5). Recorded, not
         # swallowed. BaseException (KeyboardInterrupt/SystemExit) still propagates.
+        category = _categorize(exc)
         ext = Path(cv.filename).suffix.lstrip(".").lower() or "other"  # PII-safe: no filename/cv_id
+        # Event name kept ("batch_item_unreadable", pinned by the log canary); `category` carries
+        # the precise cause and `exc_type` the detail — both PII-safe, so raw str(exc) never logs.
         logger.warning(
-            "event=batch_item_unreadable cv_index=%s ext=%s exc_type=%s",
+            "event=batch_item_unreadable cv_index=%s ext=%s exc_type=%s category=%s",
             cv_index,
             ext,
             type(exc).__name__,
+            category.value,
         )
-        return BatchItem(cv.cv_id, cv.filename, None, str(exc) or type(exc).__name__, None)
+        return BatchItem(cv.cv_id, cv.filename, None, category.value, None)
