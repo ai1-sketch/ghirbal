@@ -19,7 +19,7 @@ from importlib.resources import files
 
 from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.use_cases.wrongbox_classify import looks_like_wrong_box
-from ghirbal.domain.cv import sanitize_untrusted
+from ghirbal.domain.untrusted_text import sanitize_untrusted
 
 _PLACEHOLDER = "{{CRITERIA_TEXT}}"
 _TEMPLATE = (

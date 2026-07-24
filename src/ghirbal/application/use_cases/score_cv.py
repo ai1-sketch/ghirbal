@@ -36,10 +36,11 @@ from ghirbal.application.use_cases.scoring_prompt import (
     build_answer_prompt,
     build_think_prompt,
 )
-from ghirbal.domain.cv import Block, has_injection_markers
+from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import InvalidBlockIds, RubricNotApproved
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
+from ghirbal.domain.untrusted_text import has_injection_markers
 from ghirbal.domain.value_objects import (
     BlockId,
     GroundingRegime,

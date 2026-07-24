@@ -32,8 +32,8 @@ from ghirbal.application.ports.inference import (
     InferenceRequest,
     StopReason,
 )
-from ghirbal.domain.cv import strip_invisible
 from ghirbal.domain.errors import GhirbalError
+from ghirbal.domain.untrusted_text import strip_invisible
 
 logger = logging.getLogger(__name__)
 

@@ -11,9 +11,10 @@ from __future__ import annotations
 import codecs
 import re
 
-from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
+from ghirbal.domain.cv import ParseResult, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
+from ghirbal.domain.untrusted_text import input_injection_suspected
 
 _SUPPORTED = (".txt", ".md")
 

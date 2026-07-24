@@ -26,7 +26,7 @@ from ghirbal.application.ports.entailment import (
     EntailmentRequest,
     EntailmentResult,
 )
-from ghirbal.domain.cv import strip_arabic_decoration
+from ghirbal.domain.untrusted_text import strip_arabic_decoration
 
 logger = logging.getLogger(__name__)
 

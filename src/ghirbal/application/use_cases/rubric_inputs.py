@@ -25,10 +25,10 @@ the missing half, not the maths.
 
 from __future__ import annotations
 
-from ghirbal.domain.cv import strip_invisible
 from ghirbal.domain.errors import ResourceLimitExceeded
 from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric_assembly import RequirementDraft
+from ghirbal.domain.untrusted_text import strip_invisible
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 

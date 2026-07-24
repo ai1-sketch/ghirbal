@@ -41,9 +41,10 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table
 
-from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
+from ghirbal.domain.cv import ParseResult, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
+from ghirbal.domain.untrusted_text import input_injection_suspected
 
 # A DOCX is a zip; the byte budget bounds only the COMPRESSED input. Bound the decompression too, so
 # a zip-bomb (tiny compressed, huge inflated) can't OOM the process (INV-7, R-SEC-2).

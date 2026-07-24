@@ -11,10 +11,10 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from ghirbal.domain.cv import has_injection_markers
 from ghirbal.domain.errors import EmptyRubric, ResourceLimitExceeded
 from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric import Requirement, Rubric
+from ghirbal.domain.untrusted_text import has_injection_markers
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 

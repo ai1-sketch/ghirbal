@@ -17,8 +17,9 @@ from __future__ import annotations
 import hashlib
 from importlib.resources import files
 
-from ghirbal.domain.cv import Block, sanitize_untrusted
+from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Rubric
+from ghirbal.domain.untrusted_text import sanitize_untrusted
 
 _JD_PLACEHOLDER = "{{JD_CONTEXT}}"
 _REQ_PLACEHOLDER = "{{REQUIREMENTS}}"

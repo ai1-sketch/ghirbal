@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import pymupdf
 
-from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
+from ghirbal.domain.cv import ParseResult, segment_blocks
 from ghirbal.domain.errors import (
     ExtractionError,
     GhirbalError,
@@ -31,6 +31,7 @@ from ghirbal.domain.errors import (
     UnsupportedFormat,
 )
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
+from ghirbal.domain.untrusted_text import input_injection_suspected
 
 _MAX_PAGES = 200  # a real CV is a handful of pages; bound a page-bomb PDF (INV-7, R-SEC-2)
 

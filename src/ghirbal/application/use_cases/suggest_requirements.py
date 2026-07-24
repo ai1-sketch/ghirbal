@@ -22,7 +22,7 @@ from importlib.resources import files
 
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest, StopReason
 from ghirbal.application.use_cases.wrongbox_classify import looks_like_wrong_box
-from ghirbal.domain.cv import sanitize_untrusted
+from ghirbal.domain.untrusted_text import sanitize_untrusted
 
 logger = logging.getLogger(__name__)
 

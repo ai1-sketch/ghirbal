@@ -25,8 +25,9 @@ import pytest
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
 from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
-from ghirbal.domain.cv import input_injection_suspected, segment_blocks
+from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.rubric_assembly import assemble_rubric
+from ghirbal.domain.untrusted_text import input_injection_suspected
 from ghirbal.domain.value_objects import RequirementCategory
 
 from .metrics import AnchorObservation, anchor_precision, anchor_report, report, score

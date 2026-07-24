@@ -18,13 +18,13 @@ from ghirbal.application.use_cases.wrongbox_classify import (
     looks_like_wrong_box,
     parse_verdict,
 )
-from ghirbal.domain.cv import (
+from ghirbal.domain.errors import BackendUnavailable
+from ghirbal.domain.untrusted_text import (
     has_injection_markers,
     input_injection_suspected,
     sanitize_untrusted,
     strip_invisible,
 )
-from ghirbal.domain.errors import BackendUnavailable
 
 
 def test_strip_invisible_maps_line_separators_to_space_not_deletion() -> None:
