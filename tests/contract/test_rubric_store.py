@@ -128,6 +128,37 @@ def test_sqlite_save_verifies_that_a_row_really_exists(tmp_path: Path) -> None:
     store.close()
 
 
+def test_sqlite_get_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # get() must surface a storage fault as the typed PersistenceError, not a raw sqlite3 leak —
+    # the same port contract save() already honours (R-ARCH-2). Dropping the table forces the fault.
+    store = SqliteRubricStore(tmp_path / "gone.db")
+    version = store.save(_rubric("python"))
+    store._conn.execute("DROP TABLE rubrics")
+
+    with pytest.raises(PersistenceError) as error:
+        store.get(version)
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+    store.close()
+
+
+def test_sqlite_approve_rolls_back_and_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # approve() must not leak a raw sqlite3 exception (R-ARCH-2) and, like save(), must ROLL BACK a
+    # failed UPDATE so no open write transaction lingers (F059, R-DATA-3). RubricNotFound (the
+    # no-rows case) stays a domain outcome, not a persistence fault — it is unaffected.
+    store = SqliteRubricStore(tmp_path / "failed-approve.db")
+    version = store.save(_rubric("python"))
+    store._conn.executescript(
+        "CREATE TRIGGER reject_approve BEFORE UPDATE ON rubrics "
+        "BEGIN SELECT RAISE(ABORT, 'forced approval failure'); END;"
+    )
+
+    with pytest.raises(PersistenceError) as error:
+        store.approve(version)
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert store._conn.in_transaction is False  # rolled back — no dangling write transaction
+    store.close()
+
+
 def test_distinct_rubrics_get_distinct_versions(store: RubricStore) -> None:
     assert store.save(_rubric("python")) != store.save(_rubric("python", "sql"))
 

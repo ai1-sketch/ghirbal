@@ -64,11 +64,15 @@ class SqliteRubricStore:
 
     def get(self, version: str) -> Rubric | None:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT approved, payload_json, jd_context FROM rubrics "
-                "WHERE version = ? AND owner_key = ?",
-                (version, self._owner),
-            ).fetchone()
+            try:
+                row = self._conn.execute(
+                    "SELECT approved, payload_json, jd_context FROM rubrics "
+                    "WHERE version = ? AND owner_key = ?",
+                    (version, self._owner),
+                ).fetchone()
+            except sqlite3.Error as exc:
+                # R-ARCH-2: a storage fault on read is a typed PersistenceError, never a raw leak.
+                raise PersistenceError("rubric could not be read") from exc
         if row is None:
             return None
         # injection_suspected is intentionally NOT read here — rubric_from_stored derives it from
@@ -82,13 +86,19 @@ class SqliteRubricStore:
 
     def approve(self, version: str) -> None:
         with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE rubrics SET approved = 1 WHERE version = ? AND owner_key = ?",
-                (version, self._owner),
-            )
-            self._conn.commit()
+            try:
+                # commit-or-rollback (R-DATA-3), matching save(): a failed UPDATE never leaves an
+                # open write transaction holding the write lock against the scorecard connection.
+                with self._conn:
+                    cursor = self._conn.execute(
+                        "UPDATE rubrics SET approved = 1 WHERE version = ? AND owner_key = ?",
+                        (version, self._owner),
+                    )
+            except sqlite3.Error as exc:
+                # R-ARCH-2: the port never leaks a library exception.
+                raise PersistenceError("rubric approval could not be stored") from exc
         if cursor.rowcount == 0:
-            raise RubricNotFound(version)
+            raise RubricNotFound(version)  # not-found is a domain outcome, not a persistence fault
 
     def close(self) -> None:
         with self._lock:

@@ -100,6 +100,20 @@ def install_guards(api: FastAPI, host_set: set[str], csrf_token: str) -> None:
         return _secure(await call_next(request))
 
 
+# batch.js polls GET /batch/{id} at ~3.3 Hz for the *hours* a large batch runs (STATE.md), so a
+# per-poll INFO line would churn the 20 MB bounded log and evict the real signal that lives ONLY
+# there — the INV-4 needs_review WARNINGs, the INV-8 rubric_approved audit line (F064, R-OBS-1).
+# batch_start/batch_finish already record the job's lifecycle; a status poll is not a unit of
+# work, so its HAPPY path drops to DEBUG. Matched by prefix, not the "/batch/{id}" template: the
+# collection route is POST "/batch" (no trailing slash), so a batch START is never swept in.
+_STATUS_POLL_PREFIX = "/batch/"
+_FIRST_ERROR_STATUS = 400  # 2xx/3xx = success; >= 400 is a client/server error worth keeping
+
+
+def _is_status_poll(method: str, path: str) -> bool:
+    return method == "GET" and path.startswith(_STATUS_POLL_PREFIX)
+
+
 def install_request_logging(api: FastAPI) -> None:
     # Registered AFTER the guards so it observes the guards' early 403/413, mints the request_id
     # every downstream log line carries (ADR-0020), and reports the final status. One layer sits
@@ -128,7 +142,13 @@ def install_request_logging(api: FastAPI) -> None:
             # The outer body-cap middleware overrides the response with a 413; trust its stamped
             # status over the swallowed inner one (red-team F5).
             status = request.scope.get("ghirbal_body_limit_status", response.status_code)
-            logger.info(
+            # A SUCCESSFUL status poll is heartbeat, not a unit of work -> DEBUG, off the INFO log
+            # so it can't churn the bounded file; everything else — and any non-success poll (404
+            # on an unknown job, 5xx) — stays INFO because that IS a real event to keep (F064).
+            poll = _is_status_poll(request.method, request.url.path)
+            level = logging.DEBUG if poll and status < _FIRST_ERROR_STATUS else logging.INFO
+            logger.log(
+                level,
                 "event=request_done method=%s route=%s status=%s duration_ms=%s",
                 request.method,
                 request.url.path,

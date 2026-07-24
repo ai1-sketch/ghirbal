@@ -12,12 +12,16 @@ Source of truth for the pinned versions + hashes is MANIFEST below — bump it t
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import Any, BinaryIO
 
 # Provenance manifest. Gemma 4 E2B is Apache-2.0 + ungated; the GGUF is content-addressed on HF, so
 # its SHA-256 is stable. A mismatch here means a changed/corrupt file — treated as a hard error.
@@ -82,12 +86,138 @@ def _app_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "Ghirbal"
 
 
+# Download tuning (F063). The 2.6 GB GGUF crosses a recruiter's home link, so the fetch must
+# survive a stalled socket and a flaky line: a socket timeout (no infinite block), resume from the
+# .part via an HTTP Range header, bounded retries, and progress to stderr. Module-level so a test
+# can shrink them (e.g. zero the backoff) without touching the logic.
+_TIMEOUT_SECONDS = 30.0  # connect+read socket timeout; a hung TCP fails fast, never blocks forever
+_MAX_ATTEMPTS = 5  # resume-retries for a flaky connection before we fail clean
+_RETRY_BACKOFF_SECONDS = 2.0  # brief pause between resume attempts
+_PROGRESS_STEP = 25 * (1 << 20)  # emit progress at most every 25 MiB (stderr) so logs never flood
+_BYTES_PER_UNIT = 1024  # 1 KiB — the step for human-readable byte sizes
+
+
+class DownloadError(Exception):
+    """A network/download failure surfaced as a typed, actionable message — never a raw traceback.
+
+    Carries only the artifact name + reason (an HTTP status or a re-run hint), never the response
+    body or any model/CV bytes (R-PII-1). main() prints ``str(self)`` and exits 1 (fail-closed,
+    INV-4) instead of letting a URLError/OSError propagate as a stack trace at a non-technical user.
+    """
+
+
+def _human_bytes(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < _BYTES_PER_UNIT or unit == "GB":
+            return f"{size:.1f} {unit}"
+        size /= _BYTES_PER_UNIT
+    return f"{size:.1f} GB"  # unreachable (the loop always returns) — satisfies the type checker
+
+
+def _emit_progress(label: str, done: int, total: int | None) -> None:
+    if total:
+        pct = min(100, int(done * 100 / total))
+        line = f"  {label}: {_human_bytes(done)} / {_human_bytes(total)} ({pct}%)"
+    else:  # server sent no length — show the running total so silence never looks like a hang
+        line = f"  {label}: {_human_bytes(done)}"
+    print(f"\r{line}", end="", file=sys.stderr, flush=True)
+
+
+def _content_total(resp: Any, already: int) -> int | None:
+    """Total file size for the progress bar, or None when the server declines to say.
+
+    On a 206 the ``Content-Range: bytes A-B/T`` tail is the full size. Otherwise ``Content-Length``
+    is the REMAINING bytes (the whole file on a fresh 200), so add what is already on disk. A ``*``
+    total or a non-numeric header means unknown, and progress then shows a running byte count only.
+    """
+    content_range = resp.headers.get("Content-Range")
+    if content_range and "/" in content_range:
+        tail = content_range.rsplit("/", 1)[1].strip()
+        if tail.isdigit():
+            return int(tail)
+    length = resp.headers.get("Content-Length")
+    if length and length.isdigit():
+        return already + int(length)
+    return None
+
+
+def _stream(resp: Any, out: BinaryIO, done: int, total: int | None, label: str) -> int:
+    next_mark = done + _PROGRESS_STEP
+    while chunk := resp.read(1 << 20):
+        out.write(chunk)
+        done += len(chunk)
+        if done >= next_mark:
+            _emit_progress(label, done, total)
+            next_mark = done + _PROGRESS_STEP
+    return done
+
+
+def _attempt(url: str, dest: Path) -> None:
+    """One fetch pass: resume ``dest`` from its size via a Range request, then stream + verify.
+
+    A leftover ``.part`` (an interrupted prior download) is continued, not restarted — the 2.6 GB
+    model never re-downloads from byte zero. A 416 means the partial is already >= the full size, so
+    it is kept untouched for the caller's SHA check (a wrong-length file fails the hash and is
+    refetched next run). A 200 answering a Range means the server ignored it, so the partial resets.
+    """
+    resume_from = dest.stat().st_size if dest.exists() else 0
+    headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
+    req = urllib.request.Request(url, headers=headers)  # noqa: S310 — pinned https
+    try:
+        resp = urllib.request.urlopen(req, timeout=_TIMEOUT_SECONDS)  # noqa: S310 — pinned https
+    except urllib.error.HTTPError as exc:
+        # 416 = our .part is already >= the full size; keep it for the caller's SHA check
+        if exc.code == http.HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
+            return
+        raise
+    with resp:
+        status = getattr(resp, "status", http.HTTPStatus.OK)
+        append = resume_from > 0 and status == http.HTTPStatus.PARTIAL_CONTENT
+        already = resume_from if append else 0
+        total = _content_total(resp, already)
+        with dest.open("ab" if append else "wb") as out:  # append a 206, truncate a full-body 200
+            done = _stream(resp, out, already, total, dest.name)
+    _emit_progress(dest.name, done, total)
+    print("", file=sys.stderr)  # close the \r progress line with a newline
+
+
 def _download(url: str, dest: Path) -> None:
+    """Fetch ``url`` into ``dest`` — resume + retry a flaky link, fail clean on a dead one.
+
+    The written file may be a ``.part`` temp the caller then SHA-verifies, so this never claims a
+    success it cannot back: a permanent HTTP error (404, a stale manifest URL) fails at once with a
+    typed message, and transient errors (timeouts, resets, short reads) retry with resume up to
+    ``_MAX_ATTEMPTS`` before raising ``DownloadError`` (INV-4: no silent partial, no raw traceback).
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    print(f"  downloading {dest.name} ...")
-    with urllib.request.urlopen(url) as resp, dest.open("wb") as out:  # noqa: S310 — pinned https
-        while chunk := resp.read(1 << 20):
-            out.write(chunk)
+    print(f"  downloading {dest.name} ...", file=sys.stderr)
+    last: Exception | None = None
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        try:
+            _attempt(url, dest)
+            return
+        except urllib.error.HTTPError as exc:
+            # a 4xx (404 etc.) is permanent — do not retry; a 5xx is transient and falls through
+            if http.HTTPStatus.BAD_REQUEST <= exc.code < http.HTTPStatus.INTERNAL_SERVER_ERROR:
+                raise DownloadError(
+                    f"{dest.name}: the server rejected the download (HTTP {exc.code}); "
+                    "check your internet connection or that the manifest URL is still valid"
+                ) from exc
+            last = exc  # a 5xx is transient — fall through to a resume-retry
+        except (OSError, http.client.IncompleteRead) as exc:
+            last = exc  # timeout / connection reset / DNS / short read — all worth a resume-retry
+        if attempt < _MAX_ATTEMPTS:
+            print(
+                f"\n  {dest.name}: network error, retry {attempt}/{_MAX_ATTEMPTS - 1} "
+                "(resuming where it stopped) ...",
+                file=sys.stderr,
+            )
+            time.sleep(_RETRY_BACKOFF_SECONDS)
+    raise DownloadError(
+        f"{dest.name}: download failed after {_MAX_ATTEMPTS} attempts on an unreliable connection; "
+        "re-run this script — it resumes from where it stopped"
+    ) from last
 
 
 def _sha256(path: Path) -> str:
@@ -170,31 +300,50 @@ def main() -> int:
     llama_dir = root / "llama" / version
 
     print(f"target: {root}")
-    if not _fetch_verified(str(MANIFEST["url"]), model_path, str(MANIFEST["sha256"]), "model"):
-        return 1
-
     nli_files: dict[str, Path] = {}
-    for filename, (remote, sha) in NLI_MANIFEST["files"].items():  # type: ignore[attr-defined]
-        dest = models / filename
-        if not _fetch_verified(_NLI_URL.format(path=remote), dest, sha, f"nli/{remote}"):
+    try:
+        if not _fetch_verified(str(MANIFEST["url"]), model_path, str(MANIFEST["sha256"]), "model"):
             return 1
-        nli_files[remote] = dest
-
-    for build, expected in MANIFEST["llama_builds"].items():  # type: ignore[attr-defined]
-        if not _fetch_and_extract_build(llama_dir, version, build, str(expected)):
-            return 1
+        for filename, (remote, sha) in NLI_MANIFEST["files"].items():  # type: ignore[attr-defined]
+            dest = models / filename
+            if not _fetch_verified(_NLI_URL.format(path=remote), dest, sha, f"nli/{remote}"):
+                return 1
+            nli_files[remote] = dest
+        for build, expected in MANIFEST["llama_builds"].items():  # type: ignore[attr-defined]
+            if not _fetch_and_extract_build(llama_dir, version, build, str(expected)):
+                return 1
+    except DownloadError as exc:
+        # A dead link surfaces as one actionable line, never a stack trace at a non-technical user
+        # (F063, INV-4). The .part on disk is kept, so a re-run resumes instead of restarting.
+        print(f"\nsetup failed — {exc}", file=sys.stderr)
+        return 1
 
     # NOTE (accepted, single-user/offline): the model gets a runtime re-hash via
     # GHIRBAL_INFERENCE_MODEL_SHA256, but the extracted llama binaries + the NLI files are
     # trust-on-first-install (no runtime re-verify). An attacker who gains write access to the
     # app-data dir AFTER setup could swap them; app-data ACLs are the mitigation. See ADR-0021.
-    print("\nSetup complete. Run the whole product with one command:\n")
-    print(f"  set GHIRBAL_MODEL_PATH={model_path}")
-    print(f"  set GHIRBAL_LLAMA_DIR={llama_dir}")
-    print(f"  set GHIRBAL_INFERENCE_MODEL_SHA256={MANIFEST['sha256']}")
-    print(f"  set GHIRBAL_ENTAILMENT_MODEL_PATH={nli_files['onnx/model.onnx']}")
-    print(f"  set GHIRBAL_ENTAILMENT_TOKENIZER_PATH={nli_files['tokenizer.json']}")
-    print("  uv run python -m ghirbal")
+    #
+    # The setup->run handoff is the five GHIRBAL_* variables and nothing else. This is a
+    # deliberately config-file-free local tool (12-factor style): settings.py resolves defaults <
+    # GHIRBAL_* env only, with no file layer beneath env to write into — so setup hands the user
+    # copy-pasteable `setx` lines (a human step), never a machine file that nothing would read. Only
+    # the EXPECTED SHA is surfaced, never a "verified" flag: whether the app hashed the served bytes
+    # stays an in-process fact, never a handoff value (INV-6).
+    env = {
+        "GHIRBAL_MODEL_PATH": str(model_path),
+        "GHIRBAL_LLAMA_DIR": str(llama_dir),
+        "GHIRBAL_INFERENCE_MODEL_SHA256": str(MANIFEST["sha256"]),
+        "GHIRBAL_ENTAILMENT_MODEL_PATH": str(nli_files["onnx/model.onnx"]),
+        "GHIRBAL_ENTAILMENT_TOKENIZER_PATH": str(nli_files["tokenizer.json"]),
+    }
+    print("\nSetup complete. Persist these variables, then run the product in a NEW terminal:\n")
+    for name, value in env.items():
+        print(f'  setx {name} "{value}"')
+    print("\n  uv run python -m ghirbal")
+    print(
+        "\nsetx writes them to your user environment; open a NEW terminal for them to take effect. "
+        "For per-session or non-Windows setup, see docs/RUNBOOK.md."
+    )
     return 0
 
 

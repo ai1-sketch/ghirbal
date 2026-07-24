@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardReposi
 from ghirbal.adapters.outbound.persistence.serde import SERDE_SCHEMA_VERSION
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.application.ports.repository import ScorecardRepository
-from ghirbal.domain.errors import CorruptScorecard
+from ghirbal.domain.errors import CorruptScorecard, PersistenceError
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
 
@@ -100,6 +101,38 @@ def test_non_json_payload_fails_closed(tmp_path: Path) -> None:
     repo._conn.commit()
     with pytest.raises(CorruptScorecard):
         repo.get(scorecard_id)
+
+
+def test_sqlite_save_rolls_back_and_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A storage fault (disk full, locked DB) must cross the port as the typed PersistenceError the
+    # sibling rubric store raises, never a raw sqlite3.* exception (R-ARCH-2). And the failed write
+    # must ROLL BACK — no half-row, no connection left inside an open write transaction (F059,
+    # R-DATA-3). A BEFORE INSERT trigger stands in for the driver fault.
+    repo = SqliteScorecardRepository(tmp_path / "failed-save.db")
+    repo._conn.executescript(
+        "CREATE TRIGGER reject_scorecard BEFORE INSERT ON scorecards "
+        "BEGIN SELECT RAISE(ABORT, 'forced persistence failure'); END;"
+    )
+
+    with pytest.raises(PersistenceError) as error:
+        repo.save(_sample())
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert repo._conn.in_transaction is False  # rolled back — no dangling write transaction
+    assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (0,)
+    repo.close()
+
+
+def test_sqlite_get_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A read that hits a storage fault must also surface as PersistenceError, not a raw sqlite leak
+    # the /analyze handler would misclassify (R-ARCH-2). Dropping the table stands in for the fault.
+    repo = SqliteScorecardRepository(tmp_path / "gone.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute("DROP TABLE scorecards")
+
+    with pytest.raises(PersistenceError) as error:
+        repo.get(scorecard_id)
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+    repo.close()
 
 
 def test_unsupported_schema_version_fails_closed(tmp_path: Path) -> None:

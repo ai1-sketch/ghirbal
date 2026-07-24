@@ -24,7 +24,7 @@ A free, open-source (**AGPL-3.0**), fully **local & offline** tool that helps re
 
 ## Commands (once the repo is scaffolded — see CODING_STANDARDS.md Part VII)
 ```
-uv sync --frozen                 # install (frozen lockfile)
+uv sync --locked                 # install; --locked fails if uv.lock is stale (R-CI-4)
 ruff check . && ruff format .    # lint + format
 pyright                          # strict type check
 lint-imports                     # architecture (import-linter) — layer direction

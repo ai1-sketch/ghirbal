@@ -2,8 +2,9 @@
 
 Only bootstrap knows the concrete adapters, so only it can close them — close() is deliberately
 NOT on the ports, and the fakes carry no lifecycle. This proves the shutdown path is real: after
-close(), the sqlite connections are genuinely closed (a store call raises
-``sqlite3.ProgrammingError``), not merely dereferenced.
+close(), the sqlite connections are genuinely closed — a store call on a closed connection raises
+``sqlite3.ProgrammingError`` internally, which the port correctly wraps as a typed
+``PersistenceError`` (never leaking the library exception, R-ARCH-2), not merely dereferenced.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRep
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.bootstrap.composition import build_application
 from ghirbal.bootstrap.settings import Settings
+from ghirbal.domain.errors import PersistenceError
 
 
 def test_close_really_closes_both_sqlite_stores(tmp_path: Path) -> None:
@@ -29,9 +31,11 @@ def test_close_really_closes_both_sqlite_stores(tmp_path: Path) -> None:
 
     application.close()
 
-    with pytest.raises(sqlite3.ProgrammingError):  # closed for real, not just dropped
+    # A get() on the closed connection raises sqlite3.ProgrammingError internally; the port wraps it
+    # as a typed PersistenceError (R-ARCH-2) — proof the connection is closed for real, not dropped.
+    with pytest.raises(PersistenceError):
         repo.get("any-id")
-    with pytest.raises(sqlite3.ProgrammingError):
+    with pytest.raises(PersistenceError):
         rubric_store.get("any-version")
 
 
@@ -56,5 +60,5 @@ def test_one_failing_close_neither_abandons_siblings_nor_is_silenced(
     with pytest.raises(sqlite3.OperationalError):
         application.close()  # the failure is re-raised, never swallowed
 
-    with pytest.raises(sqlite3.ProgrammingError):  # ...but the sibling repo STILL got closed
+    with pytest.raises(PersistenceError):  # ...but the sibling repo STILL got closed (port-wrapped)
         repo.get("any-id")

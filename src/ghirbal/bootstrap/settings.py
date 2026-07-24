@@ -209,6 +209,28 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _managed_runtime_needs_llama_dir(self) -> Settings:
+        """A managed model runtime set without its llama-server builds is half-configured.
+
+        `model_path` is what __main__ uses to start + supervise a local llama-server; the supervisor
+        then finds the executable at `llama_dir / <backend> / llama-server.exe`. With `llama_dir`
+        empty that resolves to a CWD-relative `<backend>/llama-server.exe`, and the miss surfaces
+        only deep inside start() -- after it has probed the port and hashed the multi-GB GGUF -- as
+        a FileNotFoundError naming neither variable. Reject at startup instead (R-CFG-1, ADR-0021).
+
+        Directional, not both-or-neither (unlike _entailment_both_or_neither): `model_path` alone
+        gates the whole managed runtime, so a lone `llama_dir` starts no server and changes no
+        behaviour -- it is inert config, not the silent-wrong-behaviour shape INV-4 guards against.
+        """
+        if self.model_path and not self.llama_dir:
+            raise ValueError(
+                "model_path is set but llama_dir is empty: the managed llama-server needs both "
+                "(GHIRBAL_MODEL_PATH + GHIRBAL_LLAMA_DIR); set llama_dir to the directory holding "
+                "the cpu/ and vulkan/ llama-server.exe builds (R-CFG-1, ADR-0021)"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _entailment_both_or_neither(self) -> Settings:
         """Half-configuring the grounding check is an error, never a silent no-op (ADR-0027).
 

@@ -153,6 +153,36 @@ def test_equal_ports_are_allowed_when_no_model_is_managed() -> None:
     assert Settings(port=8756, model_port=8756).port == 8756
 
 
+def test_model_path_without_llama_dir_is_rejected() -> None:
+    # F012: model_path set enables the managed llama-server, whose exe lives at
+    # llama_dir/<backend>/llama-server.exe. With llama_dir empty the supervisor probes the port and
+    # hashes the multi-GB GGUF, THEN dies on a CWD-relative path naming neither variable. Half-
+    # configured must fail loud at startup, where a human is watching (R-CFG-1, INV-4, ADR-0021).
+    with pytest.raises(ValidationError, match="llama_dir is empty"):
+        Settings(model_path="/models/gemma.gguf")
+
+
+def test_managed_runtime_with_both_paths_is_accepted() -> None:
+    # The legitimate managed config: both set. Must NOT be false-rejected (default ports differ).
+    settings = Settings(model_path="/models/gemma.gguf", llama_dir="/opt/llama/b10015")
+    assert settings.model_path == "/models/gemma.gguf"
+    assert settings.llama_dir == "/opt/llama/b10015"
+
+
+def test_llama_dir_without_model_path_is_inert_not_rejected() -> None:
+    # Directional, NOT both-or-neither: model_path alone gates the managed runtime, so a lone
+    # llama_dir starts no server and changes no behaviour (composition._llama_cpp_build reads it
+    # only when the supervisor actually hashed a model). Rejecting it would false-break that
+    # provenance path; it is inert config, not the silent-wrong-behaviour shape INV-4 guards (F012).
+    assert Settings(llama_dir="C:/Ghirbal/llama/b10015").llama_dir == "C:/Ghirbal/llama/b10015"
+
+
+def test_bring_your_own_inference_url_is_not_rejected_by_the_runtime_check() -> None:
+    # Neither model_path nor llama_dir set -> the managed check is a no-op; a bring-your-own server
+    # via inference_url stays a legitimate config (F012: don't false-reject it).
+    assert Settings(inference_url="http://127.0.0.1:9000").model_path == ""
+
+
 def test_malformed_model_sha256_is_rejected() -> None:
     # A typo'd digest must not be STAMPED as provenance (INV-6): a non-hex or wrong-length value
     # fails at startup instead of recording a garbage hash (Wave-5 re-audit).

@@ -11,6 +11,7 @@ at a time (R-DATA-3), which suits a single-user local tool.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -22,7 +23,7 @@ from ghirbal.adapters.outbound.persistence.serde import (
     scorecard_from_json,
     scorecard_to_dict,
 )
-from ghirbal.domain.errors import CorruptScorecard
+from ghirbal.domain.errors import CorruptScorecard, PersistenceError
 from ghirbal.domain.scorecard import Scorecard
 
 _INSERT = (
@@ -43,29 +44,41 @@ class SqliteScorecardRepository:
         created_at = datetime.now(tz=UTC).isoformat()
         payload = json.dumps(scorecard_to_dict(scorecard))
         with self._lock:
-            self._conn.execute(
-                _INSERT,
-                (
-                    scorecard_id,
-                    scorecard.cv_id,
-                    created_at,
-                    int(SERDE_SCHEMA_VERSION),  # payload schema version, not the DB migration count
-                    int(scorecard.needs_review),
-                    scorecard.coverage.percent,
-                    payload,
-                    self._owner,
-                ),
-            )
-            self._conn.commit()
+            try:
+                # commit-or-rollback: a failed write never leaves an open transaction (R-DATA-3),
+                # matching the sibling SqliteRubricStore.save.
+                with self._conn:
+                    self._conn.execute(
+                        _INSERT,
+                        (
+                            scorecard_id,
+                            scorecard.cv_id,
+                            created_at,
+                            # payload schema version, not the DB migration count
+                            int(SERDE_SCHEMA_VERSION),
+                            int(scorecard.needs_review),
+                            scorecard.coverage.percent,
+                            payload,
+                            self._owner,
+                        ),
+                    )
+            except sqlite3.Error as exc:
+                # R-ARCH-2: the port never leaks a library exception — same typed category the
+                # sibling store maps to.
+                raise PersistenceError("scorecard could not be stored") from exc
         return scorecard_id
 
     def get(self, scorecard_id: str) -> Scorecard | None:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT schema_version, payload_json FROM scorecards "
-                "WHERE id = ? AND owner_key = ?",
-                (scorecard_id, self._owner),
-            ).fetchone()
+            try:
+                row = self._conn.execute(
+                    "SELECT schema_version, payload_json FROM scorecards "
+                    "WHERE id = ? AND owner_key = ?",
+                    (scorecard_id, self._owner),
+                ).fetchone()
+            except sqlite3.Error as exc:
+                # R-ARCH-2: a storage fault on read is a typed PersistenceError, never a raw leak.
+                raise PersistenceError("scorecard could not be read") from exc
         if row is None:
             return None
         schema_version, payload_json = row[0], row[1]

@@ -3,17 +3,37 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
+from ghirbal import __main__ as entry
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.value_objects import BlockId, RequirementCategory
 
 _SCORE_LOGGER = "ghirbal.application.use_cases.score_cv"
+
+
+@pytest.fixture
+def _isolate_root_logging() -> Iterator[None]:
+    # configure_logging() clears + replaces the root handlers; restore them so a main() test cannot
+    # leak its file/stream handlers into the rest of the suite (mirrors test_logging_config.py).
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    saved_raise = logging.raiseExceptions
+    try:
+        yield
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        logging.raiseExceptions = saved_raise
 
 
 def _rubric(*, approved: bool = True) -> Rubric:
@@ -47,3 +67,26 @@ def test_rubric_not_approved_logged(caplog: pytest.LogCaptureFixture) -> None:
     assert any(
         "event=rubric_not_approved rubric_version=vX" in r.getMessage() for r in caplog.records
     )
+
+
+def test_startup_failure_reaches_the_log_file_then_reraises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _isolate_root_logging: None
+) -> None:
+    # A fatal startup error must be diagnosable from the bounded local FILE, not only live stderr
+    # (F060): log event=startup_failed with the type + frames, never the message, then re-raise.
+    settings = Settings(data_dir=tmp_path)  # model_path empty -> no supervisor / llama-server
+    monkeypatch.setattr(entry, "load_settings", lambda: settings)
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("cv_secret_that_must_never_reach_the_log")
+
+    monkeypatch.setattr(entry, "build_application", _boom)  # fail after logging is installed
+
+    with pytest.raises(RuntimeError):
+        entry.main()  # must NOT swallow the error
+
+    log_text = settings.log_file.read_text(encoding="utf-8") if settings.log_file.exists() else ""
+    assert "event=startup_failed" in log_text  # the failure reached the file
+    assert "exc_type=RuntimeError" in log_text  # type + frames survive the SafeFormatter (R-PII-1)
+    assert "cv_secret_that_must_never_reach_the_log" not in log_text  # the message is stripped
+    assert "event=shutdown" in log_text  # the ended run is marked, not silent

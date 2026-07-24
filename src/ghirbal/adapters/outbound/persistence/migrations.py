@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from typing import NoReturn
 
 _MIGRATIONS: tuple[str, ...] = (
     # v1 — the scorecards table (append-only; the full card is a schema-versioned
@@ -129,6 +130,18 @@ def _statements(script: str) -> list[str]:
     return [statement.strip() for statement in script.split(";") if statement.strip()]
 
 
+def _refuse(message: str) -> NoReturn:
+    """Refuse to open, raising the ONE typed error every refuse-to-open path shares (R-CODE-3).
+
+    A caller catches a single MigrationError, never RuntimeError here vs MigrationError in the
+    preflight/WAL guards (R-ARCH-2). MigrationError is defined in connection.py, which imports THIS
+    module — a one-way edge — so it is referenced through a deferred import, not a module-level one.
+    """
+    from ghirbal.adapters.outbound.persistence.connection import MigrationError  # noqa: PLC0415
+
+    raise MigrationError(message)
+
+
 def _verified_stored_version(conn: sqlite3.Connection) -> int:
     """Read the stored schema version, verifying every applied migration's checksum (R-DATA-1)."""
     row = conn.execute("SELECT version, checksums FROM schema_meta WHERE id = 0").fetchone()
@@ -136,7 +149,7 @@ def _verified_stored_version(conn: sqlite3.Connection) -> int:
     applied: list[str] = str(row[1]).split("\n") if row and row[1] else []
 
     if current > SCHEMA_VERSION:
-        raise RuntimeError(
+        _refuse(
             f"database schema v{current} is newer than this build "
             f"(v{SCHEMA_VERSION}); refusing to open"
         )
@@ -144,13 +157,13 @@ def _verified_stored_version(conn: sqlite3.Connection) -> int:
         # A versioned DB whose checksums are missing/short cannot have its base schema verified.
         # Refuse rather than silently skip the tamper guard and upgrade an unknown shape (R-DATA-1).
         # Actionable: a refuse-to-open must not be a dead end for the operator's own data.
-        raise RuntimeError(
+        _refuse(
             f"database claims schema v{current} but its migration checksums are missing; it cannot "
             f"be verified. Restore from a backup, or move the database file aside to start fresh."
         )
     for index in range(current):
         if applied[index] != _checksum(_MIGRATIONS[index]):
-            raise RuntimeError(
+            _refuse(
                 f"migration v{index + 1} checksum mismatch — this database was built by another "
                 f"version. Restore from a backup, or move the database file aside to start fresh."
             )
@@ -195,7 +208,7 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
             return  # another process won the upgrade race — verified, nothing left to apply
         if recheck != current:
             # Any OTHER movement means the plan above is stale; refuse rather than apply it (INV-4).
-            raise RuntimeError(
+            _refuse(
                 f"database schema moved from v{current} to v{recheck} while an upgrade was "
                 "starting; close the other Ghirbal process and retry"
             )

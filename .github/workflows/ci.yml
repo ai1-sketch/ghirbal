@@ -6,13 +6,19 @@ on:
 # TODO (build-release): pin every action by full commit SHA before public release (R-CI-17).
 jobs:
   fast-checks:
-    runs-on: ubuntu-latest
+    # The product SHIPS to Windows (_winjob Job objects, subprocess-kill, cp1252 pipe decoding,
+    # LOCALAPPDATA data-dir) — so the gate runs on both OSes, not ubuntu alone (F082, R-CI-6).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - run: uv sync --frozen
+      - run: uv sync --locked  # verify uv.lock is up-to-date, THEN install it — drift fails (R-CI-4)
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pyright                              # R-CODE type gate (strict on src)
@@ -31,3 +37,26 @@ jobs:
       # NLI ONNX) that this offline CI runner has no GPU or model for. They are LOCAL / release-time
       # gates (docs/RUNBOOK.md), run when a model, prompt, threshold, or rubric changes. Their PURE
       # metric logic is still CI-covered via tests/golden/test_metrics.py.
+
+  # Supply-chain gates (F039, R-CI-8). ADVISORY today (`continue-on-error`): they RUN and surface
+  # findings but do NOT red the pipeline, because a newly-disclosed CVE in a pinned wheel must not
+  # block a green product before the pre-release hardening milestone (CODING_STANDARDS Part VII
+  # toolchain-reconciliation note). Exception scope (R-CI-8): advisory until the first public
+  # release, at which point `continue-on-error` is removed and they become blocking.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history so Gitleaks scans every commit, not just the tip
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: gitleaks (secret scan)
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@v2
+      - name: pip-audit (dependency vulnerabilities over the locked runtime deps)
+        continue-on-error: true
+        run: |
+          uv export --locked --format requirements-txt --no-emit-project > requirements.audit.txt
+          uvx pip-audit --requirement requirements.audit.txt

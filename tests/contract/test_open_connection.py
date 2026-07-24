@@ -17,7 +17,8 @@ from typing import cast
 import pytest
 
 from ghirbal.adapters.outbound.persistence import connection as C
-from ghirbal.adapters.outbound.persistence.connection import MigrationError
+from ghirbal.adapters.outbound.persistence import migrations as M
+from ghirbal.adapters.outbound.persistence.connection import MigrationError, open_connection
 
 
 def test_the_wal_switch_rides_out_a_racing_conversion_lock(tmp_path: Path) -> None:
@@ -53,3 +54,25 @@ def test_a_wal_lock_that_never_clears_is_a_typed_refusal(
 
     with pytest.raises(MigrationError, match="another Ghirbal process"):
         C._switch_to_wal(cast(sqlite3.Connection, AlwaysLocked()))
+
+
+def test_refuses_to_open_a_schema_newer_than_this_build(tmp_path: Path) -> None:
+    # R-DATA-1 [P0]: a DB written by a NEWER build, opened under old code, could silently misread or
+    # corrupt real scorecard data — the app must refuse. This was the ONLY refusal path with zero
+    # coverage; freeze a valid, fully-migrated DB, then bump its recorded version past this build.
+    db = tmp_path / "newer.db"
+    open_connection(db).close()  # a real DB: every migration applied, checksums valid
+    forged = sqlite3.connect(db)
+    forged.execute("UPDATE schema_meta SET version = ? WHERE id = 0", (M.SCHEMA_VERSION + 1,))
+    forged.commit()
+    forged.close()
+
+    with pytest.raises(MigrationError, match="newer than this build"):
+        open_connection(db)
+
+    # The refusal touches nothing: the recorded version is left exactly as forged, not downgraded.
+    after = sqlite3.connect(db)
+    assert after.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone() == (
+        M.SCHEMA_VERSION + 1,
+    )
+    after.close()

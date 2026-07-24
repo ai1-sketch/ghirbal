@@ -303,7 +303,9 @@ def test_a_versioned_db_missing_its_checksums_is_refused_not_upgraded_blindly(
     )  # forged
     conn.commit()
     conn.close()
-    with pytest.raises(RuntimeError, match="checksums are missing"):
+    # Every refuse-to-open path raises the one typed MigrationError, not a bare RuntimeError, so a
+    # caller catches ONE category (R-CODE-3, R-ARCH-2).
+    with pytest.raises(MigrationError, match="checksums are missing"):
         open_connection(db)
 
 
