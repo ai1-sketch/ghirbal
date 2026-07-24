@@ -15,7 +15,7 @@ from ghirbal.application.ports.inference import (
     StopReason,
 )
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.rubric_assembly import assemble_rubric
 from ghirbal.domain.value_objects import Verdict
@@ -44,7 +44,7 @@ class _Backend:
 
 def test_complete_answer_is_scored() -> None:
     # The control: the SAME text, when the backend says it finished, scores normally.
-    card = score_cv("cv1", _CV, _RUBRIC, _Backend(StopReason.COMPLETE))
+    card = score_cv(ParsedCv("cv1", _CV), _RUBRIC, _Backend(StopReason.COMPLETE))
     assert card.scored[0].verdict is Verdict.SUPPORTED
     assert card.needs_review is False
 
@@ -53,7 +53,7 @@ def test_truncated_answer_is_discarded_not_scored() -> None:
     # A cut generation is an UNKNOWN answer, not a cheap one. Even though the text parses into a
     # confident "supported", it must reach a human instead (INV-4) — this is the exact failure mode
     # that would otherwise resurrect a silent, confident score from garbage reasoning.
-    card = score_cv("cv1", _CV, _RUBRIC, _Backend(StopReason.TRUNCATED))
+    card = score_cv(ParsedCv("cv1", _CV), _RUBRIC, _Backend(StopReason.TRUNCATED))
     assert card.scored[0].verdict is Verdict.UNASSESSABLE
     assert card.scored[0].evidence_quotes == ()
     assert card.needs_review is True
@@ -62,7 +62,7 @@ def test_truncated_answer_is_discarded_not_scored() -> None:
 
 def test_unknown_stop_reason_fails_closed() -> None:
     # A backend that does not say why it stopped must never be read as "this answer is whole".
-    card = score_cv("cv1", _CV, _RUBRIC, _Backend(StopReason.UNKNOWN))
+    card = score_cv(ParsedCv("cv1", _CV), _RUBRIC, _Backend(StopReason.UNKNOWN))
     assert card.scored[0].verdict is Verdict.UNASSESSABLE
     assert card.needs_review is True
 

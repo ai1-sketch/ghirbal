@@ -21,7 +21,8 @@ from ghirbal.application.ports.inference import (
     InferenceResult,
     StopReason,
 )
-from ghirbal.application.use_cases.grounding import GroundingFindings, grounding_findings
+from ghirbal.application.use_cases.grounding import grounding_findings
+from ghirbal.application.use_cases.review_decision import grounding_regime, review_reasons
 from ghirbal.application.use_cases.scoring_grammar import (
     KEY_REQUIREMENT_ID,
     KEY_REQUIREMENTS,
@@ -52,7 +53,7 @@ SCHEMA_VERSION = "4"  # provenance now includes every verdict-moving input named
 # PROMPT_VERSION now lives with the asset it versions (scoring_prompt), derived from its content
 # hash so a silent prompt edit can't keep an old version (INV-6). Re-exported for callers/tests that
 # import it from here.
-__all__ = ["PROMPT_VERSION", "SCHEMA_VERSION", "score_cv"]
+__all__ = ["PROMPT_VERSION", "SCHEMA_VERSION", "ParsedCv", "score_cv"]
 
 # Reasoning budget. Measured on the real model: ~26 tokens per requirement for a one-line-per-
 # requirement pass, so this is a ~2x margin. Sizing it wrong is safe in BOTH directions: too small
@@ -247,6 +248,20 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
             len(rubric.requirements),
         )
         return _Outcome({}, notes, laundered_reasoning=False)
+    if not notes.text.strip():
+        # A COMPLETE stop with an EMPTY notes region is NOT deliberation — it is a blurt in disguise
+        # (F018). A small model whose first token re-echoes the fence (`_THINK_STOP`) stops COMPLETE
+        # at zero content; accepting it would run pass 2 against no reasoning at all — exactly the
+        # grammar-at-the-commit-point regime ADR-0022 measured as the 39.5% root cause ("the verdict
+        # ≈ the 12th token the model ever generates"). An empty thought is as unusable as a cut one,
+        # so it takes the SAME fail-closed-to-review branch — never a scored blurt (INV-4). A
+        # distinct event keeps the regression observable, since stop_reason is COMPLETE.
+        logger.warning(
+            "event=reasoning_empty rubric_version=%s requirement_count=%s",
+            rubric.version,
+            len(rubric.requirements),
+        )
+        return _Outcome({}, notes, laundered_reasoning=False)
     # The model's own voice is the one channel that can carry an instruction OUT of the fenced data
     # region. Sanitising + re-fencing it neutralises the text; flagging it means a CV that tried
     # still reaches a human (INV-9). Detection here is best-effort — see ADR-0022 on what we do NOT
@@ -263,34 +278,65 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
     return _Outcome(_judgments(answer, rubric), answer, laundered_reasoning=laundered)
 
 
-def _grounding_regime(
-    checker: EntailmentChecker | None, findings: GroundingFindings
-) -> GroundingRegime:
-    if checker is None:
-        return GroundingRegime.UNAVAILABLE
-    if findings.errored_requirement_ids:
-        return GroundingRegime.DEGRADED
-    return GroundingRegime.ACTIVE
+def _provenance(
+    result: InferenceResult,
+    rubric: Rubric,
+    regime: GroundingRegime,
+    extractor: str,
+    input_hash: str,
+) -> Provenance:
+    """Stamp every verdict-moving input onto the card so the score is reproducible (INV-6).
+
+    Its own unit so score_cv orchestrates rather than also assembling the 12-field record
+    (R-CODE-5) — mirrors review_decision.review_reasons. Behaviour is identical to the inline
+    construction it replaced; ``regime`` is passed in already computed so it stays at four inputs.
+    """
+    return Provenance(
+        model_id=result.model_id,
+        model_sha256=result.model_sha256,
+        rubric_version=rubric.version,
+        prompt_version=PROMPT_VERSION,
+        schema_version=SCHEMA_VERSION,
+        model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
+        grounding=regime,
+        model_quantization=result.model_quantization,
+        llama_cpp_build=result.llama_cpp_build,
+        extractor=extractor,
+        input_hash=input_hash,
+    )
 
 
-def score_cv(  # noqa: PLR0913 — orchestration carries ports, review facts, and input provenance
-    cv_id: str,
-    blocks: tuple[Block, ...],
+@dataclass(frozen=True)
+class ParsedCv:
+    """One cohesive scoring input, replacing score_cv's eight loose parameters (F090).
+
+    The CV's identity, its blocks, and the provenance the ingest step already knows are one thing —
+    the parsed CV — so they travel as one value and drop the PLR0913 waiver (R-CODE-5). Frozen, so a
+    scored input can't mutate mid-run; the defaults mirror the old parameter defaults, so a bare
+    ``ParsedCv(cv_id, blocks)`` scores byte-identically to the old positional call.
+    """
+
+    cv_id: str
+    blocks: tuple[Block, ...]
+    injection_suspected: bool = False  # a DETECTED CV-text attack (INV-9); False if unchecked
+    extractor: str = "unknown"  # which parser produced the blocks — provenance (INV-6)
+    input_hash: str = "unknown"  # sha256 of the source bytes — provenance (INV-6)
+
+
+def score_cv(
+    parsed: ParsedCv,
     rubric: Rubric,
     backend: InferenceBackend,
     *,
-    injection_suspected: bool = False,
     entailment: EntailmentChecker | None = None,
-    extractor: str = "unknown",
-    input_hash: str = "unknown",
 ) -> Scorecard:
     if not rubric.approved:
         logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
         raise RubricNotApproved(rubric.version)
 
-    _validate_block_ids(blocks)
-    blocks_by_id = {b.id: b.text for b in blocks}
-    outcome = _judge(rubric, blocks, backend)
+    _validate_block_ids(parsed.blocks)
+    blocks_by_id = {b.id: b.text for b in parsed.blocks}
+    outcome = _judge(rubric, parsed.blocks, backend)
     result = outcome.result
 
     scored: list[ScoredRequirement] = []
@@ -305,22 +351,18 @@ def score_cv(  # noqa: PLR0913 — orchestration carries ports, review facts, an
     # model's own reasoning (S2), and the JD itself — which reaches EVERY CV in the batch, so its
     # flag rides with the rubric rather than being re-derived per CV (INV-9).
     injection_suspected = (
-        injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
+        parsed.injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
     )
     # The one thing an injection can still steal is a flipped verdict, so ask a model with no
     # instruction surface whether each claim's own cited text entails it (ADR-0027). It only ever
     # ADDS a review: verdicts and the number are untouched (INV-2), and no checker => a no-op.
     grounding = grounding_findings(scored, rubric, entailment)
-    ungrounded = grounding.ungrounded_requirement_ids
-    grounding_errors = grounding.errored_requirement_ids
-    needs_review = (
-        injection_suspected  # a DETECTED prompt attack → review (best-effort; evadable, ADR-0025)
-        or bool(ungrounded)  # a claim its own evidence does not support (ADR-0027)
-        or bool(grounding_errors)  # a claiming verdict the checker could not verify (INV-4)
-        or coverage.percent is None
-        or coverage.must_have_gap
-        or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
-    )
+    # Compute the review CAUSES once, then derive the bool from them — one source, so the durable
+    # per-card record (F053) and the needs_review flag can never disagree. Persisting the causes
+    # turns the tool's own detection into evidence the reviewer can act on, instead of one bit that
+    # cannot tell an injection attempt apart from an unassessable requirement (INV-4).
+    reasons = review_reasons(injection_suspected, grounding, coverage, scored)
+    needs_review = bool(reasons)
     if needs_review:
         # One consolidated fail-closed signal per flagged candidate — the primary WARNING to grep
         # (INV-4). Reasons as flags/counts; never the CV text or the offending injection payload.
@@ -332,23 +374,12 @@ def score_cv(  # noqa: PLR0913 — orchestration carries ports, review facts, an
             coverage.percent is None,
             coverage.must_have_gap,
             coverage.unassessable,
-            len(ungrounded),  # a COUNT: never the requirement text or the CV's words (R-PII-1)
-            len(grounding_errors),
+            len(grounding.ungrounded_requirement_ids),  # a COUNT, never the text (R-PII-1)
+            len(grounding.errored_requirement_ids),
         )
-    provenance = Provenance(
-        model_id=result.model_id,
-        model_sha256=result.model_sha256,
-        rubric_version=rubric.version,
-        prompt_version=PROMPT_VERSION,
-        schema_version=SCHEMA_VERSION,
-        model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
-        # The checker OBJECT's presence, never a config value — an in-process fact env cannot
-        # forge, exactly as `verified` is (INV-6, red-team). Records whether claiming checks ran
-        # without an execution error; deliberate UNKNOWN abstentions do not degrade the regime.
-        grounding=_grounding_regime(entailment, grounding),
-        model_quantization=result.model_quantization,
-        llama_cpp_build=result.llama_cpp_build,
-        extractor=extractor,
-        input_hash=input_hash,
-    )
-    return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)
+    # The checker OBJECT's presence, never a config value — an in-process fact env cannot forge,
+    # exactly as `verified` is (INV-6, red-team). Records whether claiming checks ran without an
+    # execution error; deliberate UNKNOWN abstentions do not degrade the regime.
+    regime = grounding_regime(entailment, grounding)
+    provenance = _provenance(result, rubric, regime, parsed.extractor, parsed.input_hash)
+    return Scorecard(parsed.cv_id, tuple(scored), coverage, provenance, needs_review, reasons)

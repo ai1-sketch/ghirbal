@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
-from ghirbal.adapters.outbound.persistence.serde import scorecard_from_dict, scorecard_to_dict
+from ghirbal.adapters.outbound.persistence.serde import (
+    scorecard_from_dict,
+    scorecard_from_json,
+    scorecard_to_dict,
+)
 from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, Coverage, ProvenanceTrust, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    Coverage,
+    GroundingRegime,
+    ProvenanceTrust,
+    ReviewReason,
+    Verdict,
+    requires_evidence,
+)
 
 
 def _card(*, percent: float | None = 80.0) -> Scorecard:
@@ -250,3 +265,104 @@ def test_a_must_have_gap_marked_not_review_fails_closed() -> None:
     data["needs_review"] = False
     with pytest.raises(CorruptScorecard):
         scorecard_from_dict(data)
+
+
+def test_review_reasons_survive_the_round_trip() -> None:
+    # F053: the durable per-card causes must survive to disk and back, so the audit record can say
+    # WHY a card was flagged — not just that it was.
+    reasons = frozenset({ReviewReason.INJECTION_SUSPECTED, ReviewReason.UNGROUNDED_EVIDENCE})
+    card = replace(_card(), needs_review=True, review_reasons=reasons)
+    restored = scorecard_from_dict(scorecard_to_dict(card))
+    assert restored.review_reasons == reasons
+    assert restored == card
+
+
+def test_old_payload_without_review_reasons_reads_as_empty_without_changing_review() -> None:
+    # THE backward-compat gate (a real user has existing scorecards on disk): a row written before
+    # review_reasons existed genuinely lacks the key. It MUST read as an EMPTY set — never
+    # CorruptScorecard — and needs_review MUST be untouched, exactly the additive-read pattern
+    # model_trust/grounding use, with no SERDE_SCHEMA_VERSION bump (F053).
+    card = _card(percent=None)  # needs_review is True, but the old row recorded no causes
+    data = scorecard_to_dict(card)
+    del data["review_reasons"]  # hand-strip the key an old payload never wrote
+    restored = scorecard_from_dict(data)
+    assert restored.review_reasons == frozenset()
+    assert restored.needs_review is True  # unchanged by the missing field
+
+
+def test_review_reasons_present_but_not_review_fails_closed() -> None:
+    # A tampered row carrying review CAUSES while claiming needs_review=False would hide a flagged
+    # candidate as a clean pass. Here coverage does NOT force review (80%, no gap, all supported),
+    # so only the reasons->review guard can catch it — the causes can't be silently disowned.
+    card = replace(
+        _card(), needs_review=True, review_reasons=frozenset({ReviewReason.INJECTION_SUSPECTED})
+    )
+    data = scorecard_to_dict(card)
+    data["needs_review"] = False
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+def test_a_forged_review_reason_fails_closed() -> None:
+    # A row cannot invent a cause: an unknown value is CorruptScorecard, mirroring model_trust.
+    card = replace(
+        _card(), needs_review=True, review_reasons=frozenset({ReviewReason.MUST_HAVE_GAP})
+    )
+    data = scorecard_to_dict(card)
+    data["review_reasons"] = ["definitely-a-real-reason"]
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
+@st.composite
+def _scorecards(draw: st.DrawFn) -> Scorecard:
+    # Full Unicode minus surrogates (codec="utf-8" keeps Arabic, bidi controls, zero-width — the
+    # inputs a hand-written fixture never enumerates, R-TEST-3), on the text this product sees.
+    chars = st.characters(codec="utf-8")
+    text = st.text(chars, max_size=6)
+    ids = st.text(chars, min_size=1, max_size=6)
+    scored: list[ScoredRequirement] = []
+    for _ in range(draw(st.integers(min_value=1, max_value=4))):
+        verdict = draw(st.sampled_from(list(Verdict)))
+        if requires_evidence(verdict):
+            count = draw(st.integers(min_value=1, max_value=3))
+            block_ids = tuple(BlockId(draw(ids)) for _ in range(count))
+            quotes = tuple(draw(text) for _ in range(count))
+        else:
+            block_ids, quotes = (), ()
+        scored.append(ScoredRequirement(draw(ids), verdict, block_ids, quotes))
+    scored_t = tuple(scored)
+    assessed = sum(1 for s in scored_t if s.verdict is not Verdict.UNASSESSABLE)
+    any_unassessable = assessed != len(scored_t)
+    if assessed == 0:
+        percent: float | None = None  # serde forbids a percent with nothing assessed
+    else:
+        percent = draw(st.one_of(st.none(), st.floats(min_value=0, max_value=100, allow_nan=False)))
+    must_have_gap = draw(st.booleans())
+    coverage = Coverage(percent, assessed, len(scored_t) - assessed, must_have_gap)
+    reasons = draw(st.frozensets(st.sampled_from(list(ReviewReason))))
+    # Both Scorecard invariants must hold, or the card is unbuildable: reasons OR coverage force it.
+    needs_review = bool(reasons) or must_have_gap or percent is None or any_unassessable
+    provenance = Provenance(
+        model_id=draw(text),
+        model_sha256=draw(text),
+        rubric_version=draw(text),
+        prompt_version=draw(text),
+        schema_version=draw(text),
+        model_trust=draw(st.sampled_from(list(ProvenanceTrust))),
+        grounding=draw(st.sampled_from(list(GroundingRegime))),
+        model_quantization=draw(text),
+        llama_cpp_build=draw(text),
+        extractor=draw(text),
+        input_hash=draw(text),
+    )
+    return Scorecard(draw(text), scored_t, coverage, provenance, needs_review, reasons)
+
+
+@settings(max_examples=50, derandomize=True, deadline=None)
+@given(card=_scorecards())
+def test_any_valid_scorecard_survives_to_dict_from_json(card: Scorecard) -> None:
+    # F035: the serde round-trip is a pure function with a crisp invariant — a property, not three
+    # hand-picked fixtures. Every generated card (its review reasons AND hostile Unicode ids/quotes)
+    # must survive to_dict -> JSON -> from_json unchanged (R-TEST-3, INV-9). Deterministic + fast.
+    assert scorecard_from_json(json.dumps(scorecard_to_dict(card))) == card

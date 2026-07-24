@@ -9,6 +9,7 @@ from ghirbal.domain.value_objects import (
     Coverage,
     GroundingRegime,
     ProvenanceTrust,
+    ReviewReason,
     Verdict,
     requires_evidence,
 )
@@ -67,6 +68,11 @@ class Scorecard:
     coverage: Coverage
     provenance: Provenance
     needs_review: bool
+    # WHY the card was flagged (F053). Additive + optional: a row written before this field existed
+    # reads back EMPTY (its causes are unknowable, but needs_review is untouched) — never a crash.
+    # So the guard below is an IMPLICATION (reasons -> review), not equality: an empty set
+    # constrains nothing, keeping old rows readable, while a fresh card sets needs_review=bool(...).
+    review_reasons: frozenset[ReviewReason] = frozenset()
 
     def __post_init__(self) -> None:
         # A card a coverage gap forces to review MUST carry needs_review (INV-4/5): a tampered row
@@ -83,3 +89,9 @@ class Scorecard:
         )
         if coverage_forces_review and not self.needs_review:
             raise ValueError("a coverage gap or unassessable verdict must set needs_review (INV-5)")
+        # Symmetric guard for the durable reasons (F053): a stored row carrying review CAUSES while
+        # claiming needs_review=False would hide a flagged candidate as a clean pass — the same
+        # auto-pass tamper the coverage guard blocks, now for the causes injection/ungrounded add
+        # (which the coverage guard cannot see). An empty set (an old row) never triggers it.
+        if self.review_reasons and not self.needs_review:
+            raise ValueError("recorded review reasons require needs_review (INV-4/5)")

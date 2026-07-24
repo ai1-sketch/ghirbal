@@ -10,7 +10,7 @@ import pytest
 
 from ghirbal import __main__ as entry
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
@@ -49,7 +49,7 @@ def _blocks() -> tuple[Block, ...]:
 def test_needs_review_and_unparseable_logged_with_fields(caplog: pytest.LogCaptureFixture) -> None:
     backend = FakeInferenceBackend(canned_text="{}")  # no verdicts -> unassessable -> needs_review
     with caplog.at_level(logging.WARNING, logger=_SCORE_LOGGER):
-        score_cv("cv", _blocks(), _rubric(), backend)
+        score_cv(ParsedCv("cv", _blocks()), _rubric(), backend)
     messages = [r.getMessage() for r in caplog.records]
     assert any(
         "event=needs_review" in m and "rubric_version=vX" in m and "must_have_gap=True" in m
@@ -63,7 +63,7 @@ def test_rubric_not_approved_logged(caplog: pytest.LogCaptureFixture) -> None:
         caplog.at_level(logging.WARNING, logger=_SCORE_LOGGER),
         pytest.raises(RubricNotApproved),
     ):
-        score_cv("cv", _blocks(), _rubric(approved=False), FakeInferenceBackend())
+        score_cv(ParsedCv("cv", _blocks()), _rubric(approved=False), FakeInferenceBackend())
     assert any(
         "event=rubric_not_approved rubric_version=vX" in r.getMessage() for r in caplog.records
     )

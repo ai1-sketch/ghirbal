@@ -19,7 +19,7 @@ from ghirbal.application.use_cases.grounding import (
     grounding_findings,
     ungrounded_requirement_ids,
 )
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.scorecard import Scorecard, ScoredRequirement
@@ -102,8 +102,7 @@ def test_ungrounded_claim_forces_review_end_to_end_without_changing_the_verdict(
         }
     )
     card = score_cv(
-        "cv1",
-        blocks,
+        ParsedCv("cv1", blocks),
         _RUBRIC,
         FakeInferenceBackend(canned_text=canned),
         entailment=FakeEntailmentChecker(Entailment.NOT_ENTAILED),
@@ -124,8 +123,7 @@ def test_a_real_grounded_cv_stays_clean_end_to_end() -> None:
         }
     )
     card = score_cv(
-        "cv1",
-        blocks,
+        ParsedCv("cv1", blocks),
         _RUBRIC,
         FakeInferenceBackend(canned_text=canned),
         entailment=WordOverlapEntailmentChecker(),
@@ -144,7 +142,10 @@ def _score_with_canned_grounding(verdict: Entailment, *, confidence: float = 1.0
     )
     checker = FakeEntailmentChecker(verdict, confidence=confidence)
     return score_cv(
-        "cv1", blocks, _RUBRIC, FakeInferenceBackend(canned_text=canned), entailment=checker
+        ParsedCv("cv1", blocks),
+        _RUBRIC,
+        FakeInferenceBackend(canned_text=canned),
+        entailment=checker,
     )
 
 

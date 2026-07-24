@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from ghirbal.domain.errors import DuplicateRequirementIds
@@ -15,6 +16,14 @@ class Requirement:
     category: RequirementCategory
     weight: float = 1.0
     source: RubricSource = RubricSource.TYPED  # provenance for the gate; scoring ignores it
+
+    def __post_init__(self) -> None:
+        # The weight invariant lives ONCE, in the type that owns it (R-CODE-2, validate-once): a
+        # Requirement with a NaN/inf/negative weight is unconstructible, not a surprise later at
+        # scoring as an untyped ValueError. NaN would slip past a bare ``< 0`` check and poison
+        # coverage (INV-4). Same three lines as RequirementResult, its independent read boundary.
+        if not math.isfinite(self.weight) or self.weight < 0:
+            raise ValueError(f"weight must be a finite, non-negative number, got {self.weight}")
 
 
 @dataclass(frozen=True)

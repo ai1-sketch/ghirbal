@@ -7,13 +7,11 @@ The stored payload is treated as untrusted at read time (INV-9): a malformed row
 from __future__ import annotations
 
 import json
-import math
 from typing import Any, cast
 
-from ghirbal.domain.cv import has_injection_markers
 from ghirbal.domain.errors import CorruptRubric, DuplicateRequirementIds
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.rubric_assembly import rubric_version
+from ghirbal.domain.rubric_assembly import jd_injection_suspected, rubric_version
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 
@@ -45,12 +43,13 @@ def rubric_from_stored(
     try:
         payload = cast(list[Any], json.loads(payload_json))
         requirements = tuple(_parse_req(cast(dict[str, Any], item)) for item in payload)
-        # DERIVE injection_suspected, never trust a stored column. It is a pure function of
-        # jd_context (assemble_rubric), and jd_context IS hash-bound below — so a tampered/corrupt
-        # row that flipped a stored flag 1->0 (leaving jd_context intact) would otherwise pass the
-        # hash check and SILENTLY drop the roster-wide JD-injection review trigger (red-team,
-        # INV-4/9). Deriving on read makes the flag as tamper-safe as the content it depends on.
-        injection_suspected = has_injection_markers(jd_context) if jd_context else False
+        # DERIVE injection_suspected, never trust a stored column. It is the SAME pure function of
+        # jd_context used at assembly (``jd_injection_suspected``, the SSOT), and jd_context IS
+        # hash-bound below — so a tampered/corrupt row that flipped a stored flag 1->0 (leaving
+        # jd_context intact) would otherwise pass the hash check and SILENTLY drop the roster-wide
+        # JD-injection review trigger (red-team, INV-4/9). Deriving on read makes the flag as
+        # tamper-safe as the content it depends on.
+        injection_suspected = jd_injection_suspected(jd_context)
         rubric = Rubric(requirements, version, approved, jd_context, injection_suspected)
     except (KeyError, ValueError, TypeError, DuplicateRequirementIds) as exc:
         raise CorruptRubric(str(exc) or "malformed rubric payload") from exc
@@ -66,13 +65,14 @@ def rubric_from_stored(
 
 
 def _parse_req(item: dict[str, Any]) -> Requirement:
-    weight = float(item["weight"])
-    if not math.isfinite(weight) or weight < 0:  # fail closed here, not later in RequirementResult
-        raise ValueError(f"invalid weight {weight!r}")
+    # The weight invariant (finite, non-negative) is enforced ONCE by Requirement.__post_init__, the
+    # type that owns it (R-CODE-2, validate-once) — a bad weight raises ValueError there, caught
+    # above as a typed CorruptRubric. float() coerces the stored JSON value; a non-numeric one
+    # raises the same ValueError and is caught the same way (INV-9 read-time-untrusted).
     return Requirement(
         str(item["id"]),
         str(item["text"]),
         RequirementCategory(str(item["category"])),
-        weight,
+        float(item["weight"]),
         RubricSource(str(item["source"])),
     )

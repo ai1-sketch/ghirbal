@@ -17,11 +17,13 @@ from ghirbal.domain.value_objects import (
     Coverage,
     GroundingRegime,
     ProvenanceTrust,
+    ReviewReason,
     Verdict,
 )
 
-# Version of THIS payload shape (distinct from the DB migration version). The four additive
-# provenance strings do NOT bump it: old payload-v1 rows omit them and read as unknown (R-DATA-2).
+# Version of THIS payload shape (distinct from the DB migration version). Additive fields do NOT
+# bump it: old rows omit them and read as a safe default — the four provenance strings as unknown,
+# and review_reasons (F053) as the empty set (R-DATA-2). A bump is only for a NON-additive change.
 SERDE_SCHEMA_VERSION = "1"
 _MAX_PERCENT = 100.0
 
@@ -30,6 +32,10 @@ def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
     return {
         "cv_id": card.cv_id,
         "needs_review": card.needs_review,
+        # WHY the card needs review (F053), sorted for a byte-stable form — the cache key is exactly
+        # the provenance (ADR-0022 §11), so serialization must be deterministic. Additive: an old
+        # reader that never saw the key is unaffected; a new reader treats its absence as empty.
+        "review_reasons": [r.value for r in sorted(card.review_reasons, key=lambda r: r.value)],
         "coverage": {
             "percent": card.coverage.percent,
             "assessed": card.coverage.assessed,
@@ -117,8 +123,28 @@ def _parse(data: dict[str, Any]) -> Scorecard:
         input_hash=_optional_str(prov, "input_hash", "unknown"),
     )
     return Scorecard(
-        _req_str(data, "cv_id"), scored, coverage, provenance, _req_bool(data, "needs_review")
+        _req_str(data, "cv_id"),
+        scored,
+        coverage,
+        provenance,
+        _req_bool(data, "needs_review"),
+        _parse_review_reasons(data),
     )
+
+
+def _parse_review_reasons(data: dict[str, Any]) -> frozenset[ReviewReason]:
+    """Read the durable review causes additively (F053), the same pattern model_trust/grounding use.
+
+    A row written before this field existed genuinely lacks it — read it as an EMPTY set (its causes
+    are unknowable, but needs_review is untouched), NOT CorruptScorecard, so a real user's existing
+    scorecards keep opening. A present-but-invalid value still fails closed via the enum ctor.
+    """
+    if "review_reasons" not in data:
+        return frozenset()
+    values = _req_list(data, "review_reasons")
+    if any(not isinstance(value, str) for value in values):
+        raise TypeError("every review_reasons item must be a string")
+    return frozenset(ReviewReason(cast(str, value)) for value in values)
 
 
 def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:

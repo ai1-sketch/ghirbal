@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.entailment import EntailmentChecker
 from ghirbal.application.ports.inference import InferenceBackend
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
 
@@ -33,13 +33,11 @@ def analyze_cv(
     entailment: EntailmentChecker | None = None,
 ) -> Scorecard:
     result = parser.parse(request.data, request.filename)
-    return score_cv(
-        request.cv_id,
-        result.blocks,
-        request.rubric,
-        backend,
+    parsed = ParsedCv(
+        cv_id=request.cv_id,
+        blocks=result.blocks,
         injection_suspected=result.injection_suspected,
-        entailment=entailment,
         extractor=result.extractor,
         input_hash=hashlib.sha256(request.data).hexdigest(),
     )
+    return score_cv(parsed, request.rubric, backend, entailment=entailment)

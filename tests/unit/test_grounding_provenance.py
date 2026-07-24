@@ -21,7 +21,7 @@ from ghirbal.adapters.outbound.entailment.fake import FakeEntailmentChecker
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.persistence.serde import scorecard_from_dict, scorecard_to_dict
 from ghirbal.application.ports.entailment import Entailment
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import CorruptScorecard
@@ -43,7 +43,10 @@ _CANNED = json.dumps(
 
 def _score(entailment: FakeEntailmentChecker | None):
     return score_cv(
-        "cv1", _BLOCKS, _RUBRIC, FakeInferenceBackend(canned_text=_CANNED), entailment=entailment
+        ParsedCv("cv1", _BLOCKS),
+        _RUBRIC,
+        FakeInferenceBackend(canned_text=_CANNED),
+        entailment=entailment,
     )
 
 

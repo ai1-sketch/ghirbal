@@ -71,6 +71,24 @@ def requires_evidence(verdict: Verdict) -> bool:
     return verdict in CITING_VERDICTS
 
 
+class ReviewReason(Enum):
+    """WHY a scorecard was routed to a human — the durable, per-card record of which fail-closed
+    cause fired (F053). ``needs_review`` is the OR of these; keeping the causes turns the tool's own
+    detection into evidence the reviewer can act on, because they demand DIFFERENT human action: an
+    injection attempt means inspect the file for hidden instructions, an unassessable requirement
+    means a different follow-up entirely. Folding them into one bit discards decision-relevant
+    evidence the append-only record (R-DATA-2) could never recover. Each value maps to exactly one
+    branch of score_cv's needs_review computation, so the set being non-empty EQUALS needs_review
+    for a freshly-scored card — one source, never a re-derivation that can drift (INV-4)."""
+
+    INJECTION_SUSPECTED = "injection_suspected"  # a DETECTED prompt attack (best-effort, ADR-0025)
+    UNGROUNDED_EVIDENCE = "ungrounded_evidence"  # a claim its own cited text does not entail (0027)
+    GROUNDING_ERROR = "grounding_error"  # a claiming verdict the checker could not run on (INV-4)
+    COVERAGE_UNKNOWN = "coverage_unknown"  # nothing assessable — percent is None, never 0 (INV-4)
+    MUST_HAVE_GAP = "must_have_gap"  # a mandatory requirement not clearly met (ADR-0015)
+    UNASSESSABLE_VERDICT = "unassessable_verdict"  # a requirement the model could not judge
+
+
 class RequirementCategory(Enum):
     MUST_HAVE = "must_have"
     NICE_TO_HAVE = "nice_to_have"

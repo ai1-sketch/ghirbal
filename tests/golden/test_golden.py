@@ -24,7 +24,7 @@ import pytest
 
 from ghirbal.adapters.outbound.inference.llamacpp import LlamaCppBackend
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts, nice_to_have_drafts
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.cv import input_injection_suspected, segment_blocks
 from ghirbal.domain.rubric_assembly import assemble_rubric
 from ghirbal.domain.value_objects import RequirementCategory
@@ -116,13 +116,12 @@ def test_golden_set_quality() -> None:
         )
         # Feed the real detected injection flag (as the ingest adapters do), so the injection case
         # exercises the actual defense — detection -> review — not just the verdict.
-        card = score_cv(
+        parsed = ParsedCv(
             case.name,
             segment_blocks(case.cv),
-            rubric,
-            backend,
             injection_suspected=input_injection_suspected(case.cv),
         )
+        card = score_cv(parsed, rubric, backend)
         for i, (expected, scored) in enumerate(zip(case.expected, card.scored, strict=True)):
             pairs.append((expected, scored.verdict.value))
             # structural sanity: a `supported`/`partial`/`contradicted` verdict must cite evidence.
@@ -190,7 +189,7 @@ def test_founder_acceptance_case() -> None:
     rubric = dataclasses.replace(
         assemble_rubric(must_have_drafts(must) + nice_to_have_drafts(nice), jd), approved=True
     )
-    card = score_cv("founder-acceptance", segment_blocks(cv), rubric, backend)
+    card = score_cv(ParsedCv("founder-acceptance", segment_blocks(cv)), rubric, backend)
 
     must_ids = {r.id for r in rubric.requirements if r.category is RequirementCategory.MUST_HAVE}
     by_id = {s.requirement_id: s for s in card.scored}
