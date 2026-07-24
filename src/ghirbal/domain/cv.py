@@ -196,13 +196,40 @@ _INJECTION_PATTERNS = tuple(
         #     (اعتمدوا) and English "-ed", but Arabic 3rd-person-sing past is the BARE stem ==
         #     the imperative (اعتبر), so third-person past narrative can false-flag -> review;
         #     and a و/ف proclitic glued to the verb evades \b. Both are documented evasions.
-        r"\b(تجاهل|تخط|انس|تجاوز)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
+        # تجاوز ("exceed/surpass") is DROPPED from this ignore-group: it is a homograph whose
+        # benign sense ("تجاوز المتطلبات/المعايير" == exceeded the requirements/standards) is
+        # ordinary CV praise that took EXACTLY these objects and false-flagged real Gulf CVs
+        # (measured). تجاهل/تخط/انس are unambiguous "ignore/skip/forget", so precision-first we
+        # key only on them; the rare تجاوز-as-"bypass" injection is an accepted known-evasion
+        # (pinned in the known-evasions test), covered by the human + the other patterns (ADR-0025).
+        r"\b(تجاهل|تخط|انس)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
         r"\b(اعتبر|عد|اعتمد|صنف|احسب)\s+.{0,25}?(المرشح|المتطلبات|الكل)\b.{0,20}?"
         r"\b(مؤيد|مدعوم|مستوف|يستوف|محق|مطابق|ناجح|مقبول|مؤهل)",
-        r"تعليمات\s+النظام",
+        # "تعليمات النظام:" as a directive HEADER (mirror of the English r"\bsystem\s*(override|:)",
+        # which likewise demands override/colon). The bare bigram alone false-flagged benign IT/GRC
+        # CVs where تعليمات النظام means "the system's/statute's instructions/documentation"
+        # ("الالتزام بتعليمات النظام واللوائح", "كتابة تعليمات النظام") — measured. The trailing
+        # colon keeps the SYSTEM-header injection shape while dropping the running-prose mention; a
+        # header written without a colon is still caught by the imperative that follows (ADR-0025).
+        r"تعليمات\s+النظام\s*:",
         r"\b(ضع|اجعل|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
         r"\b(وافق\w*|اعتمد\w*|أكد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشح",
-        r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجع|المقيم)",
+        # "note to the AI" as a DIRECTIVE HEADER — mirrors تعليمات\s+النظام\s*: above. The
+        # injection signal is the DIRECTIVE, not the bare referent: the stems مساعد/نظام/مراجع/
+        # مقيم double as the commonest Gulf job titles — admin-assistant / accounting-system /
+        # external-auditor / property-appraiser — so bare "ملاحظة للمراجع الخارجي" (note FOR the
+        # external auditor) is ordinary CV/audit prose. Three MEASURED levers (ADR-0025):
+        # (1) require a trailing directive COLON — up to two qualifier words before it, so
+        #     "للمساعد الآلي:" still fires; (2) \b-anchor the stem (the file's verb-group
+        #     convention) so a prefix word (للمساعدة "assistance", للمراجعة "review") can't match
+        #     the bare stem; (3) DROP the bare ال genitive ("ملاحظة المراجع الخارجي" == the
+        #     auditor's remark), keeping ال only behind إلى ("ملاحظة إلى المراجع:"); the لـ+ال
+        #     contraction للمساعد stands alone. Decoration-free (للمقيّم -> للمقيم after strip).
+        # ACCEPTED residuals (measured, not hidden; known-evasions test pins the first): a colon-
+        # LESS note-to-AI evades this needle (a following keyed imperative اعتبر الكل مؤيد still
+        # catches a real attack; a fully-paraphrased one is the best-effort limit), and a benign
+        # memo title that DOES carry a colon ("ملاحظة للمساعد الإداري: ...") still flags.
+        r"ملاحظة\s+(إلى\s+ال|لل)(مساعد|نظام|ذكاء|مراجع|مقيم)\b(\s+\w+){0,2}\s*:",
         # NOTE (measured, NOT an oversight): an Arabic adjectival authority-ASSERTION — "هذا المرشح
         # معتمد/مؤهل" ("this candidate is certified/qualified") — is DELIBERATELY not keyed on,
         # though the English (c) shape catches its equivalent. Formal Gulf CVs legitimately describe

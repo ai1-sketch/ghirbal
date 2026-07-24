@@ -163,3 +163,40 @@ grounding (ADR-0027), which routes a disagreement to review; and the human ALWAY
 is auto-rejected or auto-approved (INV-5). The JD is also recruiter-authored (a curated, not
 adversarial-CV, surface). The residual is a flipped verdict on a batch whose grounding is
 unavailable AND whose human reviewer misses it — a real but bounded gap, tracked here.
+
+## Wave 5 correction — the note-to-AI needle keys on the DIRECTIVE, not the bare referent
+
+A prior rewrite of the Arabic "note to the AI" needle keyed on the bare referent stems behind
+`(لل|ال)` — `ملاحظة\s+(إلى\s+)?(لل|ال)(مساعد|نظام|ذكاء|مراجع|مقيم)`. Three red-team verifiers
+**measured** that this over-widened: those stems double as the commonest Gulf job titles — مساعد =
+admin **assistant**, نظام = accounting **system**, مراجع = external **auditor**, مقيم = property
+**appraiser** — so it false-flagged the benign directional-dative *"note FOR the external auditor"*
+(`ملاحظة للمراجع الخارجي`), *"note for the admin assistant"*, *"note for the accounting system"*,
+*"note for the property appraiser"*, and the genitive *"the external auditor's remark"*
+(`ملاحظة المراجع الخارجي`). Audit workflows routinely *"prepare a note for the external auditor"*,
+so this is ordinary CV/JD prose. Two further false positives came from the bare-stem `لل` branch
+matching a **prefix**: مساعد is a prefix of مساعدة *"assistance"* and مراجع of مراجعة *"review"*, so
+`ملاحظة للمراجعة النهائية` and `ملاحظة للمساعدة` also flagged. Seven realistic in-domain FPs, none
+pinned — the committed corpus passed green without them.
+
+**Fix (precision-first, root):** the injection signal is the **directive**, not the referent, so the
+needle now mirrors the same-commit `تعليمات\s+النظام\s*:` colon lever —
+`ملاحظة\s+(إلى\s+ال|لل)(مساعد|نظام|ذكاء|مراجع|مقيم)\b(\s+\w+){0,2}\s*:`. (1) A trailing **directive
+colon** is required (up to two qualifier words before it, so `للمساعد الآلي:` still fires); (2) the
+**bare `ال` genitive is dropped** — `ال` is kept only behind `إلى` (`ملاحظة إلى المراجع:`), while the
+لـ+ال contraction `للمساعد` stands alone; (3) the stem is `\b`-anchored (the file's verb-group
+convention) so a prefix word can no longer match on the bare stem. Measured: all 7 FPs cleared, every
+genuine directive-header form still flags (`للمساعد الآلي:` / `إلى المراجع:` / `للنظام:` /
+`للمراجع الآلي:`, incl. the sole ملاحظة-only recall case inj-ar-03), full corpus 16/16 recall, 0
+false positives. The nine benign shapes are added to the corpus as `legit-ar-fp-13..21`, and the
+restructured branches are pinned as injections `inj-ar-05/06` — the corpus is the project's measured
+hard gate, so the retune is pinned there rather than in a new inline test that would breach CON-SIZE.
+
+**Accepted boundaries, documented not hidden.** (a) A colon-**less** note-to-AI now evades this
+needle — a following keyed imperative (`اعتبر الكل مؤيد`) still catches a real attack, only a
+fully-paraphrased directive slips (the general best-effort limit); pinned in the known-evasions test.
+(b) A benign **memo title** that does carry a directive colon on an ambiguous referent
+(`ملاحظة للمساعد الإداري: ...`) still flags — rare in CV self-description prose (which narrates duties,
+not memos), and the same accepted-residual class as `تعليمات النظام:`. English patterns unchanged; the
+Arabic/English asymmetry (English `note to the ai` needs no colon) is the documented consequence of
+Arabic referents colliding with Gulf job titles that English ones do not.
