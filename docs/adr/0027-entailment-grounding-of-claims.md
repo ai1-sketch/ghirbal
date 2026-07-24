@@ -150,6 +150,33 @@ version from ParseResult, and the SHA-256 of the exact uploaded bytes at the ext
 Provenance SCHEMA_VERSION is now 4 for comparability. The stored-JSON serde version remains 1:
 old rows omit these additive fields and read them as unknown, preserving R-DATA-2 readability.
 
+## Update (2026-07-22) — `GroundingRegime.DEGRADED` added; `ACTIVE` narrowed (GHIRBAL-008)
+
+The two-state `active | unavailable` resolution above had a hole GHIRBAL-008 found: `onnx.check()`
+caught **every** exception and returned `UNKNOWN` — identical to a legitimate low-confidence decline
+(Decision rule 2). A broken NLI backend that errored on *every* claim therefore produced a clean,
+hallucination-passing scorecard falsely stamped `grounding=active`: `active` silently tolerated a
+check that never actually ran — the exact over-claim the regime naming exists to prevent (a stamp
+that *reads* as "this claim was verified").
+
+The fix separates a *failure* from an *abstention*. A distinct `Entailment.ERROR` outcome (returned
+on the exception and overlong-hypothesis paths) is no longer collapsed into `UNKNOWN`: an errored
+claiming verdict now forces `needs_review` (INV-4), while the high-volume low-confidence `UNKNOWN`
+still adds nothing (the anti-flood policy of rule 2 is preserved). A third regime records the
+difference on the scorecard:
+
+- **`DEGRADED`** — checker wired and claims were put to it, but **at least one claiming verdict could
+  not be checked** (the backend errored). Like the base check it can only ever ADD a review, never
+  remove one (INV-4/5).
+- **`ACTIVE` is narrowed** — it now states the checker was wired, every claiming verdict was put to
+  it, **and none of those checks errored**. It no longer tolerates a failed check, so it can no
+  longer lie over one. `UNKNOWN` abstentions are still allowed (they claim nothing, per rule 2).
+
+No schema or serde bump: `DEGRADED` is a new value of the existing `grounding` field, so old stored
+rows decode unchanged and `SCHEMA_VERSION` stays 4. An unknown value remains `CorruptScorecard`,
+never optimistically upgraded — as the Resolution already requires. `GroundingRegime` is therefore
+now `active | degraded | unavailable` (`src/ghirbal/domain/value_objects.py`); INV-4/6, ADR-0027.
+
 ## Guards
 
 - `tests/contract/test_entailment_onnx.py` (`pytest -m entailment`) pins all of the above against

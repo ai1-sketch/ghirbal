@@ -110,7 +110,7 @@ _Last updated: YYYY-MM-DD_
 - **DOC-8 — Write for the tired-future-you and the newcomer** (mirrors `H-1`): plain, scannable, explains **why** not just **what**; no jargon without a one-line gloss; no documenting the obvious or restating code.
 - **DOC-9 — The "stranger's hour" test** (mirrors `H-9`): periodically, give a fresh, memory-less AI only `README.md` + `AGENTS.md` and ask for a small change. Wherever it gets lost, fix the docs — not the session.
 - **DOC-10 — Language:** internal engineering docs and rules are in **English** (contributors, tooling, AI). User-facing copy is **localized (AR + EN)**. Decide per file and be consistent; never mix mid-document.
-- **DOC-11 — CI checks docs** (lightweight): markdownlint, **broken internal-link check fails the build**, ADR-filename-format check. `STATE.md` staleness is a soft warning, not a gate.
+- **DOC-11 — CI doc checks are a PRE-RELEASE TARGET, not yet wired.** The intended lightweight gate — markdownlint, a **broken internal-link check that fails the build**, and an ADR-filename-format check (with `STATE.md` staleness a soft warning, never a gate) — is **not in CI today**: `.github/workflows/ci.yml` runs only lint, types, the guard scripts, and the Python/JS tests. Until it lands, internal links and ADR filenames are checked by review, not by machine — do not assume a broken link would fail the build. Wire these into the `fast-checks` job before the public release (a stdlib link-checker fits the existing `scripts/check_*.py` custom-guard pattern).
 
 ---
 

@@ -186,3 +186,21 @@ the `llama-server` supervisor — all need the real model / labeled Gulf CVs / h
 batch runner (R-RUN-1 — currently in-memory, a known P0 gap, a bigger change). *(The >500-CV batch
 issue is now closed by a hard cap — T8; chunking is no longer planned.)* Founder-blocked items
 (model, golden-set eval, llama-server supervisor) still need the GGUF + real Gulf CVs.
+
+## Post-shift correction — 2026-07-24 (branch `wave-5`, HEAD `ea514f2`)
+
+_Append-only note (the T0–T8 timeline above is left intact — it was accurate at 2026-07-14). This
+addendum corrects two forward-looking handoff claims that have since gone stale, so the log doesn't
+teach a lie to a later reader (DOC-7). The live resume point is [`STATE.md`](STATE.md)._
+
+- **"Still founder-blocked" is RESOLVED.** The founder cleared the scoring-model block on 2026-07-15.
+  **Gemma 4 E2B (QAT-Q4, Apache-2.0)** now runs behind a supervised local `llama-server`
+  ([ADR-0021](adr/0021-model-runtime.md), R-RUN-2) and the **golden-set eval harness is built and
+  live/gating** (`pytest -m golden`; the founder's original false-positive case is a passing
+  regression test — [ADR-0022](adr/0022-let-the-model-think.md)). The 3 validation gates and the
+  supervisor are **done**, not blocked. Only the numeric ship-gate at scale (the Arabic bake-off +
+  tightened golden thresholds) still waits on the founder's labeled Gulf CVs — see STATE.md "Next".
+- **Still-open debt (unchanged):** the **durable/resumable batch runner (R-RUN-1 [P0])** — jobs are
+  still an in-memory tracker, non-durable across a restart; the deferral is recorded in
+  `application/use_cases/batch_runner.py` (module docstring, R-CODE-9). This remains tracked, not
+  resolved.

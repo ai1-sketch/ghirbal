@@ -7,9 +7,9 @@ Ghirbal reads every CV against a job description **on your own machine** — not
 > **Status: Built and running, pre-release.** The full pipeline works end-to-end on a real local model — ingest (text/PDF/DOCX) → evidence-anchored judgment → code-computed coverage % → an RTL review UI. Not yet packaged for non-technical users, and the quality gates still want labeled Gulf CVs. See [`docs/STATE.md`](docs/STATE.md) for exactly where we are and what's next, and [`docs/RUNBOOK.md`](docs/RUNBOOK.md) to run it.
 
 ## What it does
-- Analyze each CV against a job description → evidence-backed coverage %, or a qualitative profile when there's no JD.
+- Analyze each CV against a job description → evidence-backed coverage %.
 - Generate job descriptions *(later)*.
-- Compare up to 10 CVs on their stored analyses.
+- Screen a whole batch of CVs in one run → a review roster that groups candidates into bands so you see which need a closer look.
 - Everything runs locally via a small model (Gemma 4 E2B); open the app in your browser at `localhost`.
 
 ## The promises (never broken)
