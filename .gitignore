@@ -11,6 +11,7 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.import_linter_cache/
 .coverage
 htmlcov/
 
@@ -19,6 +20,11 @@ node_modules/
 
 # Local data & models (must never be committed — INV-1 / R-PKG-1)
 *.db
+# SQLite WAL/SHM/journal sidecars: in WAL mode they carry committed CV/scorecard rows not yet
+# checkpointed into the .db, so they are PII carriers too (R-PII-1) — never a bare `*.db` away.
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
 models/

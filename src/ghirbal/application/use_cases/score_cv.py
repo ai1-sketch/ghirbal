@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -151,10 +152,14 @@ def _resolve(
 # NOT free (the server has a real ceiling); asking for too little is safe, because a cut answer now
 # reports stop_reason=TRUNCATED and fails closed to review (INV-4) instead of being scored.
 _CHARS_PER_TOKEN = 2
+# A small fixed cushion on top of the char-derived estimate so integer-division rounding and the
+# ~4:1 char/token variance can't clip the closing JSON tokens into a needless TRUNCATED. Distinct
+# from _THINK_TOKENS_FLOOR (the free-reasoning pass); this pads the grammar-bound ANSWER pass.
+_ANSWER_TOKENS_PAD = 128
 
 
 def _max_tokens(rubric: Rubric, blocks: tuple[Block, ...]) -> int:
-    return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + 128
+    return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + _ANSWER_TOKENS_PAD
 
 
 def _validate_block_ids(blocks: tuple[Block, ...]) -> None:
@@ -205,7 +210,9 @@ def _judgments(result: InferenceResult, rubric: Rubric) -> dict[RequirementId, _
 
 @dataclass(frozen=True)
 class _Outcome:
-    judgments: dict[RequirementId, _Judgment]
+    # Mapping, not dict: the frozen shell then holds a read-only view, so immutability is type-level
+    # (never mutated after construction), matching grounding.py's Sequence discipline (F248).
+    judgments: Mapping[RequirementId, _Judgment]
     result: InferenceResult  # whichever pass ran last — it carries the provenance (INV-6)
     laundered_reasoning: bool
 

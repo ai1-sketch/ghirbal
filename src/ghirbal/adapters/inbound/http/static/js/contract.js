@@ -8,7 +8,11 @@ import { BAND_AR, CATEGORY_GROUPS, SECTIONS, SOURCE_AR, VERDICT_AR } from "./voc
 function injected(name) {
   const el = document.querySelector('meta[name="' + name + '"]');
   const raw = el && el.content ? el.content : "";
-  return raw ? raw.split(",") : [];
+  // Fail LOUD on a missing/empty meta, like config.js's _intMeta (ADR-0018): an empty vocabulary
+  // would let every assertContract loop pass vacuously, silently disarming the load-time drift
+  // guard exactly when a template refactor stopped injecting an enum — the failure it exists to catch.
+  if (!raw) throw new Error("contract drift: '" + name + "' vocabulary meta is missing or empty");
+  return raw.split(",");
 }
 
 export function assertContract() {

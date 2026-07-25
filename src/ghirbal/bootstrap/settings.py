@@ -1,8 +1,11 @@
 """Typed, layered settings loaded at the edge (R-CFG-1).
 
-Precedence: built-in defaults < GHIRBAL_* environment. ``host`` is constrained to loopback
-(INV-1, R-SEC-1); user data lives under the OS application-data directory, never beside the
-executable (R-CFG-1).
+Precedence: built-in defaults < GHIRBAL_* environment. R-CFG-1 also names a versioned config
+file (with a ``config_version``) and CLI flags above env; both layers are DELIBERATELY deferred
+until a packaged installer exists (R-PKG-1). A single-user local app driven by a handful of env
+vars has no operator surface for them yet, so env is the only operator layer today — by choice,
+not oversight (H-6). ``host`` is constrained to loopback (INV-1, R-SEC-1); user data lives under
+the OS application-data directory, never beside the executable (R-CFG-1).
 
 ``extra="forbid"`` rejects an unknown **kwarg**, but NOT an unknown env var: pydantic-settings'
 env source only looks up fields we declare, so a mistyped ``GHIRBAL_*`` would otherwise be silently
@@ -18,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
-from pydantic import field_validator, model_validator
+from pydantic import ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
@@ -91,11 +94,15 @@ class Settings(BaseSettings):
             raise ValueError(f"host must be loopback (INV-1); got {value!r}")
         return value
 
-    @field_validator("port")
+    @field_validator("port", "model_port")
     @classmethod
-    def _valid_port(cls, value: int) -> int:
+    def _valid_port(cls, value: int, info: ValidationInfo) -> int:
+        # `port` (web) and `model_port` (managed llama-server) share one range check;
+        # info.field_name keeps each message field-specific, so one body governs both (F260).
         if not 1 <= value <= _MAX_PORT:
-            raise ValueError(f"port must be 1..{_MAX_PORT} (R-CFG-1, R-SEC-2); got {value!r}")
+            raise ValueError(
+                f"{info.field_name} must be 1..{_MAX_PORT} (R-CFG-1, R-SEC-2); got {value!r}"
+            )
         return value
 
     @field_validator("data_dir")
@@ -113,11 +120,15 @@ class Settings(BaseSettings):
         # Accepted detection ceiling (INV-1): mapped drives need WinAPI, so they are not checked.
         return value
 
-    @field_validator("max_cv_bytes")
+    @field_validator("max_cv_bytes", "model_context_size")
     @classmethod
-    def _positive_max_cv_bytes(cls, value: int) -> int:
+    def _positive_int(cls, value: int, info: ValidationInfo) -> int:
+        # The upload budget and the model context budget share one positivity check; info.field_name
+        # keeps each message field-specific, so one body governs both (F260).
         if value <= 0:
-            raise ValueError(f"max_cv_bytes must be positive (R-CFG-1, R-SEC-2); got {value!r}")
+            raise ValueError(
+                f"{info.field_name} must be positive (R-CFG-1, R-SEC-2); got {value!r}"
+            )
         return value
 
     @field_validator("parse_timeout_seconds")
@@ -139,22 +150,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "inference_timeout_seconds must be finite and positive "
                 f"(R-CFG-1, R-SEC-2); got {value!r}"
-            )
-        return value
-
-    @field_validator("model_port")
-    @classmethod
-    def _valid_model_port(cls, value: int) -> int:
-        if not 1 <= value <= _MAX_PORT:
-            raise ValueError(f"model_port must be 1..{_MAX_PORT} (R-CFG-1, R-SEC-2); got {value!r}")
-        return value
-
-    @field_validator("model_context_size")
-    @classmethod
-    def _positive_model_context_size(cls, value: int) -> int:
-        if value <= 0:
-            raise ValueError(
-                f"model_context_size must be positive (R-CFG-1, R-SEC-2); got {value!r}"
             )
         return value
 

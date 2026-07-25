@@ -6,6 +6,11 @@ in-flight batch (INV-4/5). This decorator isolates each binary parse in a child 
 hard-``terminate``: text stays in-process (no spawn cost, wrap only the binary parsers). It carries
 only ``bytes``/``str`` in and our own ``ParseResult``/typed error out — never unpickling a
 document-authored object graph (INV-7). A hang or crash becomes a fail-closed review row (INV-4).
+
+The hard timeout is a WALL measured from ``proc.start()``, so it bounds child-interpreter spawn and
+parser-library import (pymupdf/lxml) as well as the parse itself: on a cold or AV-throttled machine
+the first spawn eats a slice of the budget, so ``parse_timeout_seconds`` buys spawn+import+parse
+headroom, not parse time alone.
 """
 
 from __future__ import annotations
@@ -43,12 +48,19 @@ def _worker(conn: Connection, inner: DocumentParser, data: bytes, filename: str)
 
 
 def _stop(proc: BaseProcess) -> None:
-    """Bounded, escalating stop — NEVER an unbounded join (INV-4). A native-hung child that ignores
-    terminate() must not hang the very hard-timeout this module exists to provide: terminate() ->
-    join(grace) -> kill() -> join(grace); if it STILL will not die, stop waiting and log (the parse
-    already fails closed to a review row). Process-TREE containment is deferred on purpose: our
-    parsers (PyMuPDF/lxml) spawn no children, so there is no tree to contain — add a Windows Job
-    Object / POSIX process group (reusing bootstrap/_winjob) only if a forking parser is introduced.
+    """Bounded, escalating stop — NEVER an unbounded join in the REQUEST path (INV-4). A native-hung
+    child that ignores terminate() must not hang the hard-timeout this module exists to provide:
+    terminate() -> join(grace) -> kill() -> join(grace); if it STILL will not die, stop waiting and
+    log (the parse already fails closed to a review row). On Windows — the product's target — kill()
+    IS terminate() (both call TerminateProcess: multiprocessing's Popen.kill is Popen.terminate), so
+    the second stage only re-issues the same syscall; the terminate->kill escalation bites solely on
+    POSIX (SIGTERM then SIGKILL). CEILING (documented, not covered): a truly unkillable child logs
+    parser_process_unreaped and stays a live non-daemon child, so multiprocessing's atexit reaper
+    joins it WITHOUT a timeout at interpreter shutdown — the in-request wall stays bounded, but that
+    residual hang is deferred to exit, not eliminated. Process-TREE containment is deferred on
+    purpose: our parsers (PyMuPDF/lxml) spawn no children, so there is no tree to contain — add a
+    Windows Job Object / POSIX process group (reusing bootstrap/_winjob) only if a forking parser is
+    introduced.
     """
     if not proc.is_alive():
         proc.join(timeout=0)

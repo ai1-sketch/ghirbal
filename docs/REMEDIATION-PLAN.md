@@ -100,3 +100,6 @@ flagged) + golden + re-red-team the fixes + commit.
   "cache_prompt measured stable either way" finding.)
 - Remaining: live E2E on the running model (F2 → needs_review), golden + classifier gates, re-red-team
   the fixes, commit.
+
+**CLOSED — all items above landed.** This program is complete; the successor is
+[`REMEDIATION-PLAN-2.md`](REMEDIATION-PLAN-2.md) (the 60-agent-audit waves). Retained as the record.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ghirbal.domain.value_objects import (
+    UNKNOWN_PROVENANCE,
     BlockId,
     Coverage,
     CvId,
@@ -37,10 +38,10 @@ class Provenance:
     schema_version: str
     model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
     grounding: GroundingRegime = GroundingRegime.UNAVAILABLE
-    model_quantization: str = "unknown"
-    llama_cpp_build: str = "unknown"
-    extractor: str = "unknown"
-    input_hash: str = "unknown"
+    model_quantization: str = UNKNOWN_PROVENANCE
+    llama_cpp_build: str = UNKNOWN_PROVENANCE
+    extractor: str = UNKNOWN_PROVENANCE
+    input_hash: str = UNKNOWN_PROVENANCE
 
 
 @dataclass(frozen=True)

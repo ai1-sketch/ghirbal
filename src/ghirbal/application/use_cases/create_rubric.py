@@ -25,10 +25,14 @@ logger = logging.getLogger(__name__)
 def create_rubric(
     must_have_text: str,
     store: RubricStore,
+    *,
     nice_to_have_text: str = "",
     jd_context: str = "",
     suggested_text: str = "",
 ) -> Rubric:
+    # The three optional strings are keyword-only: they are same-typed and defaulted, so passing
+    # them positionally let a nice_to_have/jd_context transposition typecheck and silently mis-score
+    # (JD -> requirements, criteria -> context). Naming them at the call site removes that (F222).
     # Provenance baseline: the model's own JD draft (both boxes joined by the caller — provenance is
     # matched against their UNION), so a line kept verbatim is badged JD_EXTRACTED at the approval
     # gate (ADR-0015). Absent it, every line is TYPED — the pre-ADR-0015 behaviour, unchanged.

@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, model_validator
 
 from ghirbal.application.use_cases.batch_runner import BatchJobSnapshot
-from ghirbal.application.use_cases.batch_score import classify_band
+from ghirbal.application.use_cases.batch_score import Band, classify_band
 from ghirbal.domain.limits import (
     MAX_BATCH_DECODED_BYTES,
     MAX_CV_BYTES,
@@ -17,6 +17,7 @@ from ghirbal.domain.limits import (
 )
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.untrusted_text import strip_invisible
 from ghirbal.domain.value_objects import (
     GroundingRegime,
     ProvenanceTrust,
@@ -63,6 +64,13 @@ MAX_CV_B64_CHARS = b64_char_cap(MAX_CV_BYTES)
 MAX_BODY_BYTES = 512_000_000
 
 
+def has_exactly_one_source(content: str | None, content_b64: str | None) -> bool:
+    """True when exactly one of the two CV payload fields is set — the ONE definition of the
+    'text XOR base64' rule (ADR-0019) shared by the /analyze DTO, the admission decoder (cv_bytes),
+    and the batch pre-decode sizing, so a fourth path can't restate it subtly differently."""
+    return (content is None) != (content_b64 is None)
+
+
 class _CvInput(BaseModel):
     """A single CV (for /analyze) as text (.txt/.md) OR base64 bytes (PDF/DOCX) — exactly one
     (ADR-0019). Strict: a bad single CV is just a 422, so DTO-level caps are fine here. The batch
@@ -77,7 +85,7 @@ class _CvInput(BaseModel):
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> _CvInput:
-        if (self.content is None) == (self.content_b64 is None):
+        if not has_exactly_one_source(self.content, self.content_b64):
             raise ValueError("exactly one of content / content_b64 is required")
         return self
 
@@ -117,8 +125,10 @@ class SuggestRequirementsRequest(BaseModel):
     def _non_blank(self) -> SuggestRequirementsRequest:
         # min_length=1 lets whitespace-only through, so /suggest returned a misleading
         # not_a_job_description:false + empty draft while /rubric 422'd it (Codex GH-QA-001).
-        # A JD must carry real text; reject blank at the boundary, like the empty-input path.
-        if not self.jd_text.strip():
+        # Normalize-then-validate like every sibling admission path (rubric_inputs strips invisibles
+        # BEFORE counting): an invisible-only JD (U+200B/U+200F are Cf, not whitespace, so a bare
+        # .strip() misses them) sanitizes to nothing downstream and would burn two model calls.
+        if not strip_invisible(self.jd_text).strip():
             raise ValueError("jd_text must not be blank")
         return self
 
@@ -251,7 +261,7 @@ class BatchRequest(BaseModel):
 
 def _declared_cv_decoded_bytes(item: BatchCvIn, max_cv_bytes: int) -> int:
     """Decoded-size upper bound without allocating a base64 result; invalid items stay per-item."""
-    if (item.content is None) == (item.content_b64 is None):
+    if not has_exactly_one_source(item.content, item.content_b64):
         return 0
     if item.content is not None:
         if len(item.content) > MAX_CONTENT_CHARS:
@@ -312,7 +322,7 @@ class BatchItemOut(BaseModel):
     scorecard_id: str | None  # set when scored
     error: str | None  # set when the CV could not be read — a visible review row (INV-5)
     summary: BandSummaryOut | None = None  # set when scored; lets the roster band with no re-fetch
-    band: str  # review section, computed once server-side via classify_band (ADR-0017, one source)
+    band: Band  # review section, computed once server-side via classify_band (ADR-0017, one source)
 
 
 class BatchStatusOut(BaseModel):
@@ -348,7 +358,7 @@ def batch_status_to_out(snap: BatchJobSnapshot) -> BatchStatusOut:
                     if i.summary is not None
                     else None
                 ),
-                band=classify_band(i).value,
+                band=classify_band(i),
             )
             for i in items
         ],

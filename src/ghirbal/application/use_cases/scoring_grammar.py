@@ -9,7 +9,8 @@ an evidence anchor can only be a real block id (INV-3 structural). Output is det
 (INV-6). Ids are inserted as literals through a two-layer escape (JSON then GBNF, INV-7).
 
 Verified against llama.cpp GBNF: hyphenated rule names, ``\\"``/``\\\\`` escapes, ``|``
-alternation, group ``*`` repetition, and raw UTF-8 in string literals are all accepted.
+alternation, grouped ``{m,n}`` bounded repetition (what ``_block_rules`` actually emits — the
+anchor list is capped at M, never ``*``), and raw UTF-8 in string literals are all accepted.
 """
 
 from __future__ import annotations

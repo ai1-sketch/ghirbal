@@ -38,7 +38,7 @@ const STEPS = [{ key: "upload" }, { key: "jd" }, { key: "criteria" }, { key: "ru
 // Which step-dot is "current" for each reducer screen; results marks all done.
 const DOT_FOR = { upload: 0, jd: 1, criteriaEdit: 2, criteriaReview: 2, run: 3, results: 4 };
 
-export function renderStepper(ctx) {
+function renderStepper(ctx) {
   const at = DOT_FOR[ctx.screen] ?? 0;
   dom.stepperEl.innerHTML = "";
   STEPS.forEach((step, i) => {

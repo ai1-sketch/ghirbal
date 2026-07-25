@@ -132,7 +132,12 @@ def configure_logging(settings: Settings) -> None:
     logging.raiseExceptions = False  # a formatting error must never spray record args to stderr
 
     root = logging.getLogger()
-    root.handlers.clear()  # idempotent — never double-attach
+    # Idempotent — never double-attach. Close each handler as it is dropped: a RotatingFileHandler
+    # that has emitted holds an open file (delay=True only defers the FIRST open), and leaking it
+    # blocks tmp-dir cleanup on Windows when a test reconfigures logging (F280).
+    for handler in root.handlers[:]:
+        root.removeHandler(handler)
+        handler.close()
     root.setLevel(settings.log_level)
     for handler in _build_handlers(settings.log_file):
         root.addHandler(handler)

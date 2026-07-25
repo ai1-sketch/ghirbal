@@ -67,8 +67,12 @@ def rubric_version(requirements: tuple[Requirement, ...], jd_context: str = "") 
     contributes nothing, so a rubric with no JD hashes exactly as it did before ADR-0022 — the
     field is additive, not a silent invalidation of every rubric already approved.
     """
+    # weight is canonicalized to float so an int weight (e.g. JSON ``"weight": 1``) hashes
+    # identically to the float the read path always produces (rubric_serde float()s it). Without it
+    # f"{1}" != f"{1.0}" would re-hash a genuine row as CorruptRubric once INV-8's editable weights
+    # arrive. Requirement.__post_init__ already guards finiteness/sign; this guards the repr.
     canonical = "\n".join(
-        f"{r.id}\x1f{r.text}\x1f{r.category.value}\x1f{r.weight}\x1f{r.source.value}"
+        f"{r.id}\x1f{r.text}\x1f{r.category.value}\x1f{float(r.weight)}\x1f{r.source.value}"
         for r in requirements
     )
     if jd_context:

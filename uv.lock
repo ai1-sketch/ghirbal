@@ -276,7 +276,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "fpdf2" },
-    { name = "httpx" },
     { name = "hypothesis" },
     { name = "import-linter" },
     { name = "pre-commit" },
@@ -303,7 +302,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "fpdf2", specifier = ">=2.7" },
-    { name = "httpx", specifier = ">=0.27" },
     { name = "hypothesis", specifier = ">=6" },
     { name = "import-linter", specifier = ">=2.1" },
     { name = "pre-commit", specifier = ">=4" },

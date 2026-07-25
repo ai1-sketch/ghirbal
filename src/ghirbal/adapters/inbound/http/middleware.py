@@ -32,12 +32,25 @@ _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 # this middleware by Starlette, so app.py registers an Exception handler that stamps this same set
 # (red-team). `Cache-Control: no-store` keeps a PII-bearing GET (/scorecard, /batch return the
 # applicant's CV text) out of a shared/kiosk machine on-disk browser cache after close (R-SEC-1).
+# base-uri 'none' and object-src 'none' are pinned explicitly: default-src does NOT fall back for
+# base-uri (a <base> tag could rewrite every relative /static load to an attacker path), and object-
+# src is belt-and-suspenders against <object>/<embed>. The app renders all untrusted CV/model text
+# via textContent, never innerHTML, so there is no live HTML sink today — this is INV-7 hardening at
+# zero cost (the UI loads no <object>/<embed> and needs no <base>).
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "Content-Security-Policy": (
+        "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+    ),
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
     "Pragma": "no-cache",
 }
+
+# The ASGI-scope key BodySizeLimitMiddleware stamps with 413 and request_logging reads back, so the
+# access line reports the real client status and not the phantom 400 the fed disconnect produces
+# (red-team F5). ONE constant shared by writer (body_limit) and reader (this module) so a typo can't
+# silently regress the guard — .get() would otherwise fall back to the wrong status with no error.
+BODY_LIMIT_STATUS_SCOPE_KEY = "ghirbal_body_limit_status"
 
 
 def _secure(response: Response) -> Response:
@@ -141,7 +154,7 @@ def install_request_logging(api: FastAPI) -> None:
             response.headers["X-Request-Id"] = request_id_var.get()  # map a report to log lines
             # The outer body-cap middleware overrides the response with a 413; trust its stamped
             # status over the swallowed inner one (red-team F5).
-            status = request.scope.get("ghirbal_body_limit_status", response.status_code)
+            status = request.scope.get(BODY_LIMIT_STATUS_SCOPE_KEY, response.status_code)
             # A SUCCESSFUL status poll is heartbeat, not a unit of work -> DEBUG, off the INFO log
             # so it can't churn the bounded file; everything else — and any non-success poll (404
             # on an unknown job, 5xx) — stays INFO because that IS a real event to keep (F064).

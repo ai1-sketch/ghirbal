@@ -45,6 +45,12 @@ def _submission_out_or_http(submission: RubricSubmission, deps: Deps) -> RubricO
     # (ResourceLimitExceeded->413, PersistenceError->500, GhirbalError->422).
     try:
         outcome = assemble_rubric_submission(submission, deps.rubric_store, deps.backend)
+    except CorruptRubric as exc:
+        # create_rubric reads the row back after the idempotent save; an unreadable stored rubric is
+        # a server-side data fault (500), NOT a client 422 — the SAME mapping approve/analyze/batch
+        # give CorruptRubric, so the status class can't drift between routes (F174).
+        logger.error("event=corrupt_rubric exc_type=%s", "CorruptRubric")
+        raise HTTPException(status_code=500, detail="stored rubric is unreadable") from exc
     except PersistenceError as exc:
         logger.error("event=rubric_persist_failed exc_type=%s", "PersistenceError")
         raise HTTPException(status_code=500, detail="could not store the rubric") from exc

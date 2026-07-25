@@ -1,6 +1,10 @@
 """Routes a document to the right parser by file extension (R-ARCH-5).
 
-Adding a format is a new adapter + one entry here — never a core edit (ADR-0011).
+Adding a new FORMAT is a new adapter + one entry here — never a core edit (ADR-0011). Adding an
+extension SYNONYM for an EXISTING adapter (e.g. ".markdown" -> the text parser) is NOT one entry
+here: each parser re-validates its own suffix whitelist (defense-in-depth — parsers are also invoked
+directly inside the subprocess worker), so a synonym must be added to that adapter too, or the
+registered extension routes correctly and then fails at parse time with UnsupportedFormat.
 """
 
 from __future__ import annotations

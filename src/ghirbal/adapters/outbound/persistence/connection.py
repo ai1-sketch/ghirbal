@@ -112,8 +112,15 @@ def _switch_to_wal(conn: sqlite3.Connection) -> None:
             conn.execute("PRAGMA journal_mode = WAL")
             return
         except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc):
-                raise  # not the conversion race — surface the real failure untouched
+            # Classify by the sqlite error CODE (SQLITE_BUSY/LOCKED) — the robust axis; message
+            # wording can vary by sqlite build/locale. The message check stays as a fallback for
+            # exceptions with no code attached (a hand-raised OperationalError in tests). Anything
+            # that is neither is a real failure — surface it untouched.
+            errorcode = getattr(exc, "sqlite_errorcode", None)
+            if errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and (
+                "locked" not in str(exc)
+            ):
+                raise
             if time.monotonic() >= deadline:
                 raise MigrationError(
                     "another Ghirbal process is initializing the database; "

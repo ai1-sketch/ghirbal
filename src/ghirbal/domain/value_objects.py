@@ -22,6 +22,12 @@ ScorecardId = NewType("ScorecardId", str)  # the stored scorecard's row id
 # composition trust decision, and the fake backend all refer to THIS, not a re-typed literal).
 ZERO_SHA256 = "0" * 64
 
+# The provenance "not known" sentinel: a scorecard field whose source the app could not identify
+# (no model wired, an old row, the fake backend). Single-sourced here like ZERO_SHA256 so every
+# layer that stamps or reads provenance compares the SAME token — a casing drift ("Unknown") would
+# split INV-6 comparability silently.
+UNKNOWN_PROVENANCE = "unknown"
+
 
 class ProvenanceTrust(Enum):
     """How far the model_sha256 on a scorecard can be TRUSTED (INV-6). The distinction is
@@ -111,6 +117,10 @@ class RubricSource(Enum):
 
 # Points each verdict contributes. UNASSESSABLE is intentionally absent: it is
 # excluded from the denominator entirely, never treated as zero (INV-4).
+# POLICY AXIS (INV-6): these values, the round() in compute_coverage, and the must_have_gap rule ARE
+# the coverage semantics — changing any of them makes old and new scorecards disagree on percent for
+# IDENTICAL verdicts, so bump Provenance.schema_version alongside any change here to keep matching-
+# provenance comparability honest (ADR-0015 tightened must_have_gap once already).
 _POINTS: dict[Verdict, float] = {
     Verdict.SUPPORTED: 1.0,
     Verdict.PARTIAL: 0.5,

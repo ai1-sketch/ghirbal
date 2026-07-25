@@ -59,7 +59,9 @@ either. So the no-content guarantee must be **structural, at the sink**.
    the message); **WARNING = every INV-4 fail-closed event** (the primary signal); INFO = one line per
    unit of work + lifecycle/audit + one startup line (records effective non-sensitive config, R-CFG-1);
    DEBUG = stage internals, off by default and **content-free even there** (the guarantee must not
-   depend on the level). Fields come only from the safe-scalar allowlist.
+   depend on the level). Fields come only from the safe-scalar allowlist. *(Currently a **reserved
+   tier**: no `logger.debug` call sites exist yet, so `GHIRBAL_LOG_LEVEL=DEBUG` only makes uvicorn
+   chattier, not Ghirbal's own lines — any future DEBUG line must stay content-free scalars.)*
 
 6. **Format + destinations:** single-line **logfmt** (`ts level logger request_id=… job_id=… event=… k=v`),
    UTC. Two **local** handlers: `RotatingFileHandler` (5 MB × 3 backups ≈ **20 MB hard cap**,
@@ -92,7 +94,7 @@ either. So the no-content guarantee must be **structural, at the sink**.
 2. `NamespaceFilter` drops non-`ghirbal`/`uvicorn` diagnostics (e.g. `asyncio`) from disk — accepted for
    R-PII-1; widen to a specific logger name only if truly needed, never to "all".
 3. Stripping exception messages loses third-party detail — recovered via `exc_type` + our own
-   `reason_code` / digest fields (`timeout_s`, `status_code`, `parse_offset`, `raw_len`, `raw_sha8`).
+   `reason_code` / digest fields (`status_code`, `raw_len`, `raw_sha8`).
 4. The batch worker must set `job_id` at loop start or its lines lose correlation (they won't leak).
 5. A crash in `load_settings()` before `configure_logging` prints an unsanitized traceback to stderr —
    acceptable: a config error at the very edge with no CV in scope.

@@ -66,7 +66,7 @@ class JobFailure(Enum):
 class _Job:
     total: int
     done: int
-    status: str  # a JobStatus value — always reaches a terminal state (INV-4)
+    status: JobStatus  # the enum, not its wire string — pyright proves terminal transitions (INV-4)
     result: BatchResult | None
     cancel: threading.Event  # cooperative cancel signal, read/decided under the job lock (F001)
     failure: str | None = None  # a JobFailure value when status is FAILED; None otherwise
@@ -76,7 +76,7 @@ class _Job:
 class BatchJobSnapshot:
     total: int
     done: int
-    status: str
+    status: str  # the JobStatus wire value — the runner serialises the enum at the snapshot edge
     result: BatchResult | None
     failure: str | None = None  # a JobFailure value when status is FAILED; None otherwise
 
@@ -90,7 +90,7 @@ class BatchJobRunner:
     def start(self, cvs: tuple[BatchCv, ...], rubric: Rubric) -> str:
         job_id = uuid.uuid4().hex
         with self._lock:
-            running = sum(1 for job in self._jobs.values() if job.status == JobStatus.RUNNING.value)
+            running = sum(1 for job in self._jobs.values() if job.status is JobStatus.RUNNING)
             if running >= _MAX_RUNNING_JOBS:
                 raise TooManyActiveJobs(
                     f"{running} batch jobs already running (max {_MAX_RUNNING_JOBS})"
@@ -98,7 +98,7 @@ class BatchJobRunner:
             self._jobs[job_id] = _Job(
                 total=len(cvs),
                 done=0,
-                status=JobStatus.RUNNING.value,
+                status=JobStatus.RUNNING,
                 result=None,
                 cancel=threading.Event(),
             )
@@ -112,9 +112,12 @@ class BatchJobRunner:
             with self._lock:
                 job = self._jobs.get(job_id)
                 if job is not None:
-                    job.status = JobStatus.FAILED.value
+                    job.status = JobStatus.FAILED
                     job.failure = JobFailure.INTERNAL.value
-            logger.error("event=batch_thread_spawn_failed job_id=%s", job_id)
+            # Runs in the HTTP request context, where job_id_var is still "-", so the correlation
+            # filter stamps job_id=- on this line: name the field failed_job_id (not job_id) so it
+            # does not collide with the filter's key into a self-contradicting duplicate (F229).
+            logger.error("event=batch_thread_spawn_failed failed_job_id=%s", job_id)
         return job_id
 
     def request_cancel(self, job_id: str) -> bool:
@@ -128,7 +131,7 @@ class BatchJobRunner:
         """
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.status != JobStatus.RUNNING.value:
+            if job is None or job.status is not JobStatus.RUNNING:
                 return False
             job.cancel.set()
             return True
@@ -139,7 +142,7 @@ class BatchJobRunner:
         # terminal state, so evicting old finished jobs is safe (R-DATA-3, jobs are non-durable).
         while len(self._jobs) > _MAX_TRACKED_JOBS:
             victim = next(
-                (jid for jid, job in self._jobs.items() if job.status != JobStatus.RUNNING.value),
+                (jid for jid, job in self._jobs.items() if job.status is not JobStatus.RUNNING),
                 None,
             )
             if victim is None:
@@ -151,17 +154,19 @@ class BatchJobRunner:
             job = self._jobs.get(job_id)
             if job is None:
                 return None
-            return BatchJobSnapshot(job.total, job.done, job.status, job.result, job.failure)
+            # Serialise the enum to its wire string HERE, the one edge where a job leaves the runner
+            # (R-CODE-2): the snapshot, the HTTP DTO, and the JS poller all speak strings.
+            return BatchJobSnapshot(job.total, job.done, job.status.value, job.result, job.failure)
 
     @staticmethod
-    def _terminal_from_outcome(outcome: BatchOutcome) -> tuple[str, str | None]:
+    def _terminal_from_outcome(outcome: BatchOutcome) -> tuple[JobStatus, str | None]:
         """Map ``score_batch``'s outcome to a (status, failure) pair. TOTAL by construction — every
         branch returns, so a job that finished the loop ALWAYS lands in a terminal state (INV-4)."""
         if outcome is BatchOutcome.CANCELLED:
-            return JobStatus.CANCELLED.value, None
+            return JobStatus.CANCELLED, None
         if outcome is BatchOutcome.MODEL_UNAVAILABLE:
-            return JobStatus.FAILED.value, JobFailure.MODEL_UNAVAILABLE.value
-        return JobStatus.DONE.value, None
+            return JobStatus.FAILED, JobFailure.MODEL_UNAVAILABLE.value
+        return JobStatus.DONE, None
 
     def _run(self, job_id: str, cvs: tuple[BatchCv, ...], rubric: Rubric) -> None:
         def on_progress(done: int, total: int) -> None:
@@ -174,7 +179,9 @@ class BatchJobRunner:
         # per-CV log line in this batch is correlated (ADR-0020). Reset in finally.
         token = job_id_var.set(job_id)
         started = time.perf_counter()
-        logger.info("event=batch_start job_id=%s total=%s", job_id, len(cvs))
+        # job_id is stamped on every line here by the correlation filter (job_id_var is set above),
+        # so the messages below do NOT repeat it — a second job_id= would be a duplicate key (F229).
+        logger.info("event=batch_start total=%s", len(cvs))
         try:
             try:
                 result = score_batch(
@@ -183,10 +190,10 @@ class BatchJobRunner:
             except Exception:  # noqa: BLE001 — the thread MUST reach a terminal state (red team HIGH)
                 # score_batch isolates per-CV failures already; this guards the loop itself so a
                 # dead thread never orphans the job at "running" (else the poller spins, INV-4).
-                logger.error("event=batch_dead job_id=%s", job_id, exc_info=True)
+                logger.error("event=batch_dead", exc_info=True)
                 with self._lock:
                     job = self._jobs[job_id]
-                    job.status = JobStatus.FAILED.value
+                    job.status = JobStatus.FAILED
                     job.failure = JobFailure.INTERNAL.value
                 return
             with self._lock:
@@ -195,9 +202,8 @@ class BatchJobRunner:
                 job.status, job.failure = self._terminal_from_outcome(result.outcome)
             tallies = Counter(classify_band(item).value for item in result.items)
             logger.info(
-                "event=batch_finish job_id=%s outcome=%s total=%s no_gap=%s needs_review=%s "
+                "event=batch_finish outcome=%s total=%s no_gap=%s needs_review=%s "
                 "must_have_gap=%s unreadable=%s duration_ms=%s",
-                job_id,
                 result.outcome.value,
                 len(result.items),
                 tallies.get(Band.NO_GAP.value, 0),

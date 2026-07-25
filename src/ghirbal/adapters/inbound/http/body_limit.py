@@ -26,7 +26,10 @@ from typing import TYPE_CHECKING
 from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse
 
-from ghirbal.adapters.inbound.http.middleware import SECURITY_HEADERS
+from ghirbal.adapters.inbound.http.middleware import (
+    BODY_LIMIT_STATUS_SCOPE_KEY,
+    SECURITY_HEADERS,
+)
 from ghirbal.application.correlation import request_id_var
 
 if TYPE_CHECKING:
@@ -75,7 +78,7 @@ class BodySizeLimitMiddleware:
                     # The disconnect we feed makes the inner app produce a 400 that we then swallow;
                     # record the REAL client status so the outer request-logging (nested inside this
                     # middleware) reports 413, not that phantom 400 (red-team F5).
-                    scope["ghirbal_body_limit_status"] = 413
+                    scope[BODY_LIMIT_STATUS_SCOPE_KEY] = 413
                     # PII-safe: only the route path + the cap, never body content (R-PII-1).
                     logger.warning(
                         "event=body_too_large route=%s max_bytes=%s status=413",

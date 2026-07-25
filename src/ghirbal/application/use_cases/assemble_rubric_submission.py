@@ -75,8 +75,8 @@ def assemble_rubric_submission(
     rubric = create_rubric(
         submission.must_have_text,
         store,
-        submission.nice_to_have_text,
-        submission.jd_context,
+        nice_to_have_text=submission.nice_to_have_text,
+        jd_context=submission.jd_context,
         # Both suggestion boxes joined — provenance is matched against their union, so a line the
         # model drafted and the human kept verbatim is badged (ADR-0015).
         suggested_text=f"{submission.suggested_must_have}\n{submission.suggested_nice_to_have}",

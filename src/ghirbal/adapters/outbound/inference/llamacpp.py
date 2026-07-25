@@ -107,8 +107,12 @@ class LlamaCppBackend:
         # own its lifecycle. On the CONCRETE adapter only — the port carries no lifecycle, so the
         # fakes stay plain; bootstrap, which knows the concretes, calls this (R-ARCH-3).
         # KNOWN EDGE (red-team): infer()/health() AFTER close() raises httpx's raw RuntimeError,
-        # outside this module's typed-error contract — acceptable because bootstrap orders close()
-        # strictly after serving stops, so no request path can reach a closed client.
+        # outside this module's typed-error contract. The HTTP path cannot reach it (bootstrap
+        # orders close() after uvicorn stops serving), but an in-flight batch runs on daemon threads
+        # shutdown does NOT quiesce (batch_runner): such a thread's next infer() DOES hit the closed
+        # client. Contained downstream, not here — _score_one's per-CV catch turns it into a
+        # fail-closed review row on a job no one will read (INV-4); narrowing that catch would need
+        # stopping the batch loop before the adapters close.
         self._client.close()
 
     def health(self) -> bool:

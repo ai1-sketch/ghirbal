@@ -41,6 +41,10 @@ _MAX_TOKENS = 512  # the checkpoint's max_position_embeddings — longer input i
 # above HIGH we say "entailed"; the gap is UNKNOWN, which claims nothing either way (INV-4).
 _LOW = 0.10
 _HIGH = 0.50
+# NOTE: _HIGH is inert downstream today — the sole consumer (grounding) acts only on
+# NOT_ENTAILED/ERROR, so ENTAILED (>= _HIGH) vs UNKNOWN (the middle gap) flips no verdict. The split
+# is kept for the ADR-0027 tri-state's honesty, not a behavioral effect; re-tuning _HIGH alone moves
+# nothing until a consumer reads ENTAILED.
 
 # NLI is documented-weak on quantities (EQUATE: no gain over a majority baseline), and we
 # measured it: "eight years" vs "5 years required" reads as CONTRADICTION. A rubric line asking

@@ -7,7 +7,6 @@ concern. These are inbound-adapter helpers — they may import application + sch
 from __future__ import annotations
 
 import base64
-import binascii
 import threading
 from dataclasses import dataclass, field
 
@@ -18,6 +17,7 @@ from ghirbal.adapters.inbound.http.schemas import (
     MAX_CV_BYTES,
     BatchCvIn,
     b64_char_cap,
+    has_exactly_one_source,
 )
 from ghirbal.application.ports.document import DocumentParser
 from ghirbal.application.ports.entailment import EntailmentChecker
@@ -90,6 +90,13 @@ def ghirbal_http_error(exc: GhirbalError) -> HTTPException:
     return HTTPException(status_code=_UNPROCESSABLE, detail=str(exc) or type(exc).__name__)
 
 
+class InvalidCvContent(Exception):
+    """A CV payload that cannot become bytes: neither/both source fields, non-UTF-8 text, or
+    invalid base64. One HONEST adapter-local type (R-CODE-3) so both callers route malformed input
+    identically — /analyze -> 422, /batch -> a review row — without smuggling the signal through a
+    stdlib codec exception whose name would lie about two of the three raise sites."""
+
+
 def cv_bytes(
     content: str | None, content_b64: str | None, max_cv_bytes: int = MAX_CV_BYTES
 ) -> bytes:
@@ -101,26 +108,27 @@ def cv_bytes(
     # "exactly one source" rule is checked here too — /analyze's DTO already guarantees it, but a
     # batch item does not (BatchCvIn is loose, red-team F6), so a both/neither item becomes a review
     # row instead of 422-ing the whole batch.
-    # EVERY malformed input normalizes to binascii.Error so both callers route it identically —
-    # /analyze -> 422, /batch -> a review row (INV-4/5). Two cases raise a plain ValueError that is
-    # NOT a binascii.Error and would otherwise crash the whole request (red-team D1): a non-ASCII
-    # content_b64, and text carrying a lone surrogate (e.g. JSON "\ud800") that UTF-8 can't encode.
-    if (content is None) == (content_b64 is None):
-        raise binascii.Error("exactly one of content / content_b64 is required")
+    # EVERY malformed input raises InvalidCvContent so both callers route it identically. The base64
+    # decode and the UTF-8 encode raise raw stdlib codec errors (binascii.Error / a plain ValueError
+    # for a non-ASCII content_b64; UnicodeEncodeError for a lone surrogate like JSON "\ud800"); each
+    # is caught and re-raised as InvalidCvContent so no raw codec exception escapes to crash the
+    # whole request (red-team D1).
+    if not has_exactly_one_source(content, content_b64):
+        raise InvalidCvContent("exactly one of content / content_b64 is required")
     if content is not None:
         if len(content) > MAX_CONTENT_CHARS:
             raise ResourceLimitExceeded("CV text over the char budget")
         try:
             return content.encode("utf-8")
         except UnicodeEncodeError as exc:
-            raise binascii.Error("CV text is not valid UTF-8") from exc
+            raise InvalidCvContent("CV text is not valid UTF-8") from exc
     b64 = content_b64 or ""
     if len(b64) > b64_char_cap(max_cv_bytes):  # reject before the decode is allocated
         raise ResourceLimitExceeded("CV base64 over the char budget")
     try:
         raw = base64.b64decode(b64, validate=True)
     except ValueError as exc:  # binascii.Error (bad alphabet) OR non-ASCII str -> plain ValueError
-        raise binascii.Error("CV base64 is invalid") from exc
+        raise InvalidCvContent("CV base64 is invalid") from exc
     if len(raw) > max_cv_bytes:
         raise ResourceLimitExceeded(f"decoded CV is {len(raw)} bytes, over the byte budget")
     return raw
@@ -131,7 +139,7 @@ def batch_cv(item: BatchCvIn, max_cv_bytes: int = MAX_CV_BYTES) -> BatchCv:
     # never a 422 that drops the whole batch — the other candidates still score (INV-4/5).
     try:
         data = cv_bytes(item.content, item.content_b64, max_cv_bytes)
-    except (binascii.Error, ResourceLimitExceeded):
+    except (InvalidCvContent, ResourceLimitExceeded):
         data = b""
     return BatchCv(item.cv_id, item.filename, data)
 

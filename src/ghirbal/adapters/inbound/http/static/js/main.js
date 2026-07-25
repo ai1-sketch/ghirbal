@@ -186,7 +186,9 @@ async function doTest() {
     view.renderTestCard(card, file.name);
     await dispatch({ type: "testOk" });
   } catch {
-    if (guard.isCurrent(started)) dom.runTestResultEl.textContent = SERVER_ERR;
+    // Same styled failure paragraph as the server-said-no path above — a network error is no less
+    // a failure, so it gets the same red .review signal (static vocab constant, XSS-safe).
+    if (guard.isCurrent(started)) dom.runTestResultEl.innerHTML = "<p class='review'>" + SERVER_ERR + "</p>";
   } finally {
     dom.runTestEl.disabled = false;
   }

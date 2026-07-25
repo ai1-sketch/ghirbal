@@ -3,7 +3,19 @@ on:
   push:
   pull_request:
 
-# TODO (build-release): pin every action by full commit SHA before public release (R-CI-17).
+# Least-privilege GITHUB_TOKEN: this gate only READS the repo (checkout, scan) — no job writes to
+# it — so the default token scope is narrowed to the minimum (Part VII toolchain table, "CI security").
+permissions:
+  contents: read
+
+# One in-flight run per ref: a fresh push cancels the superseded run instead of stacking a second,
+# so `push` + `pull_request` on a PR branch don't burn two runners on the same commit.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# TODO (build-release): pin every action by full commit SHA before public release
+# (Part VII toolchain table, "CI security": actionlint + zizmor; pin every Action by full commit SHA).
 jobs:
   fast-checks:
     # The product SHIPS to Windows (_winjob Job objects, subprocess-kill, cp1252 pipe decoding,
@@ -18,6 +30,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          # Pin CI's interpreter to the one Pyright + Ruff analyze against (pythonVersion /
+          # target-version = 3.12), so a runner-image bump can't silently run the tests on a newer
+          # CPython than the types are checked for. (A repo-root .python-version would also pin local dev.)
+          python-version: "3.12"
       - run: uv sync --locked  # verify uv.lock is up-to-date, THEN install it — drift fails (R-CI-4)
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -35,8 +51,9 @@ jobs:
       # The golden / classifier / entailment evals (`pytest -m golden|classifier|entailment`) are
       # deliberately NOT run here: each needs a provisioned local model (a running llama-server / the
       # NLI ONNX) that this offline CI runner has no GPU or model for. They are LOCAL / release-time
-      # gates (docs/RUNBOOK.md), run when a model, prompt, threshold, or rubric changes. Their PURE
-      # metric logic is still CI-covered via tests/golden/test_metrics.py.
+      # gates run when a model, prompt, threshold, or rubric changes (the when-to-run rule lives in
+      # AGENTS.md; provision the model via docs/RUNBOOK.md). Their PURE metric logic is still
+      # CI-covered via tests/golden/test_metrics.py.
 
   # Supply-chain gates (F039, R-CI-8). ADVISORY today (`continue-on-error`): they RUN and surface
   # findings but do NOT red the pipeline, because a newly-disclosed CVE in a pinned wheel must not

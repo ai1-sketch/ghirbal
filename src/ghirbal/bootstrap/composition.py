@@ -61,9 +61,14 @@ class Application:
         for closable in reversed(self.closables):
             try:
                 closable.close()
-            except Exception as exc:  # noqa: BLE001 — keep closing the rest; re-raised below
+            except Exception as exc:  # noqa: BLE001 — keep closing the rest; first re-raised below
                 if first is None:
                     first = exc
+                else:
+                    # A later failure can't also be raised, but dropping it silently is the swallow
+                    # INV-4 forbids (and the comment above claims we don't) — record its type,
+                    # PII-safe, no message (R-CODE-3, R-PII-1).
+                    logger.warning("event=close_failed_suppressed exc_type=%s", type(exc).__name__)
         if first is not None:
             raise first
 
@@ -151,10 +156,12 @@ def build_application(
         rubric_store = SqliteRubricStore(settings.db_path, owner_key=LOCAL_OWNER)
         closables.append(rubric_store)
 
-        # Record the effective NON-sensitive config once per run (R-CFG-1); backend/model aid
-        # diagnosis.
+        # Record the effective NON-sensitive config once per run (R-CFG-1); data_dir especially —
+        # a setup-script/app data-dir divergence is the one config drift that has actually bitten
+        # this repo, and "which dir did this run use" is answerable only if it is logged (F197).
         logger.info(
-            "event=startup backend=%s model_id=%s grounding=%s log_level=%s host=%s port=%s",
+            "event=startup backend=%s model_id=%s grounding=%s log_level=%s host=%s port=%s "
+            "data_dir=%s max_cv_bytes=%s parse_timeout_seconds=%s",
             type(backend).__name__,
             settings.inference_model_id,
             # Whether the ADR-0027 check is live is exactly the kind of thing an operator must be
@@ -164,6 +171,9 @@ def build_application(
             settings.log_level,
             settings.host,
             settings.port,
+            settings.data_dir,
+            settings.max_cv_bytes,
+            settings.parse_timeout_seconds,
         )
         api = create_app(
             parser,

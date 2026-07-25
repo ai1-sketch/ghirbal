@@ -52,10 +52,11 @@ class BatchCv:
 
 @dataclass(frozen=True)
 class BandSummary:
-    """The few code-computed scalars the roster needs to band a candidate WITHOUT re-fetching the
+    """Code-computed scalars the roster needs to band a candidate without re-fetching the scorecard.
 
-    whole scorecard (ADR-0016). `percent` is `Coverage.percent` — computed in code, never a model
-    number (INV-2/3); stays `None` when nothing was assessable, never coalesced to 0 (INV-4).
+    `percent` is `Coverage.percent` — computed in code, never a model number (INV-2/3); stays `None`
+    when nothing was assessable, never coalesced to 0 (INV-4). Carried on the item so the roster and
+    export can band every candidate from one query (ADR-0016).
     """
 
     percent: float | None

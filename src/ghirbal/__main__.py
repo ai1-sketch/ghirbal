@@ -45,6 +45,13 @@ def main() -> None:
     try:
         if supervisor is not None:
             supervisor.start()  # blocks until llama-server is healthy, or raises
+            if settings.inference_url:
+                # The managed server's base_url replaces inference_url just below, so an
+                # operator-set GHIRBAL_INFERENCE_URL is ignored. Say so: silently discarding an
+                # operator's explicit config is the loud-config failure INV-4/R-CFG-1 forbid. The
+                # override direction is safe (managed = VERIFIED provenance), so this warns, not
+                # rejects. PII-safe — no URL content (R-PII-1). (F114)
+                logger.warning("event=inference_url_ignored reason=managed_llama_server_active")
             # Stamp provenance from the model that ACTUALLY loaded, not a static config
             # value (INV-6).
             settings = settings.model_copy(

@@ -18,16 +18,19 @@ from __future__ import annotations
 from importlib.resources import files
 
 from ghirbal.application.ports.inference import InferenceBackend
-from ghirbal.application.use_cases.wrongbox_classify import looks_like_wrong_box
+from ghirbal.application.use_cases.wrongbox_classify import (
+    WRONGBOX_SAMPLE_CHARS,
+    looks_like_wrong_box,
+)
 from ghirbal.domain.untrusted_text import sanitize_untrusted
 
 _PLACEHOLDER = "{{CRITERIA_TEXT}}"
 _TEMPLATE = (
-    # Not a provenance-versioned asset (unlike judge/extract with PROMPT_VERSION) — loaded by a
-    # literal, never stamped on a scorecard — so no ".vN" suffix (red-team F5). Edit in place.
+    # Not a provenance-versioned asset (unlike judge, whose PROMPT_VERSION is stamped on scorecards;
+    # extract carries only a ".vN" filename) — loaded by a literal, never stamped, so no ".vN"
+    # suffix (red-team F5). Edit in place.
     files("ghirbal").joinpath("resources/prompts/classify_criteria.txt").read_text("utf-8")
 )
-_SAMPLE_CHARS = 2000  # a document's TYPE is obvious in the first lines; keeps the prompt in-context
 
 
 def criteria_look_like_document(
@@ -37,5 +40,5 @@ def criteria_look_like_document(
     if not combined:
         return False
     head, tail = _TEMPLATE.split(_PLACEHOLDER, 1)
-    prompt = head + sanitize_untrusted(combined[:_SAMPLE_CHARS], flatten=False) + tail
+    prompt = head + sanitize_untrusted(combined[:WRONGBOX_SAMPLE_CHARS], flatten=False) + tail
     return looks_like_wrong_box(prompt, backend)

@@ -1,7 +1,9 @@
 # Wizard + Classifier-Hardening — Execution Plan & Progress Log
 
-_Living document. The autonomous build follows this file step by step. Update the Progress Log after
-every completed sub-step so nothing is lost across context compaction._
+> **COMPLETE 2026-07-17** — shipped as ADR-0023 (classifier hardening) + ADR-0024 (wizard flow); no work follows this plan now. Retained as the build record.
+
+_Build record. The autonomous build followed this file step by step; the Progress Log below is the
+as-built trail._
 
 - Started: 2026-07-16 (founder away overnight; unlimited time/budget; build it right, gated + red-teamed).
 - Owner: Claude (with subagents/workflows, Codex, Fable, web search as needed).
@@ -72,7 +74,7 @@ production-equivalent cache tests, broader external eval, snapshot-based wizard 
 
 ---
 
-## STEP 0 — Harden the classifier layer  [status: IN PROGRESS]
+## STEP 0 — Harden the classifier layer  [status: DONE 2026-07-17] (ADR-0023)
 
 **0.1 Port: cache policy.** Add `cache_prompt: bool = True` to `InferenceRequest`
 (`application/ports/inference.py`); `llamacpp.py` reads `request.cache_prompt` (was hard-coded True);

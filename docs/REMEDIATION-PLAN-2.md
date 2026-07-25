@@ -134,9 +134,9 @@ duplication that can only be pinned, not single-sourced).
 
 ### Wave 3 — Correctness MEDIUMs — **in progress**
 A 10-agent verification workflow re-checked the 90 deduped MEDIUM findings against the current
-(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the full
-classified worklist is `scratchpad/wave3_confirmed.json`). Fixing the CONFIRMED ones, highest-value
-first, not the raw audit list.
+(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the
+classified worklist was session-local; the CONFIRMED items are enumerated in the Done sections
+below). Fixing the CONFIRMED ones, highest-value first, not the raw audit list.
 
 **Done, merged / committed on the wave branch:**
 - **bootstrap/settings** — `GHIRBAL_HOST=::1` accepted-then-bricked (refused now); `_default_data_dir`
@@ -148,7 +148,7 @@ first, not the raw audit list.
   decoration-free, share one SSOT strip (`strip_arabic_decoration`), and a contract test keeps them
   decoration-free. Red-team then caught a HIGH false-positive: the revived plain forms (`عد`, `علم`)
   are substrings of common words (`بعد`, `تعلم`), so ordinary Arabic prose false-flagged — fixed by
-  ``-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
+  `\b`-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
   added to the corpus. `entailment/onnx.py`: bare `\d` matched cert codes ("ISO 27001") and
   silently DISABLED grounding for every numbered cert; the guard now keys on the duration unit and
   normalizes harakat so accusative/dual forms (`عاماً`, `عامان`) skip too; عام/أشهر polysemy

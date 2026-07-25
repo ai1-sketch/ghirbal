@@ -27,7 +27,7 @@ from ghirbal.domain.value_objects import (
 # Version of THIS payload shape (distinct from the DB migration version). Additive fields do NOT
 # bump it: old rows omit them and read as a safe default — the four provenance strings as unknown,
 # and review_reasons (F053) as the empty set (R-DATA-2). A bump is only for a NON-additive change.
-SERDE_SCHEMA_VERSION = "1"
+SERDE_SCHEMA_VERSION = 1  # the DB column is INTEGER; both consumers want an int (no cast)
 _MAX_PERCENT = 100.0
 
 

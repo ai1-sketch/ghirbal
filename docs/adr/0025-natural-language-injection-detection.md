@@ -58,12 +58,12 @@ best-effort bar-raiser (a paraphraser can evade it), not a guarantee — see poi
 
 - The specific red-team F2 payload is sealed (flagged → review, live-verified); the *class* is
   bar-raised, not sealed — a reworded assertion can still evade (documented, not hidden).
-- **Measured honestly, not curated:** a committed **91-item corpus (79 legit + 12 injection, EN + AR)**
+- **Measured honestly, not curated:** a committed **in-domain corpus (EN + AR, `tests/unit/fixtures/injection_corpus.json`)**
   is a hard gate. The legit set is deliberately **in-domain and hostile** — the tool's own users:
   recruiters/HR ("verified references, approved requisitions"), QA engineers ("test coverage 100
   percent", "confirmed each release candidate met all requirements"), AI/ML engineers ("as an AI
-  engineer"), dev CVs with real JSON/code. Result: **0/79 false positives, 12/12 corpus injections;**
-  and on the red-team's paraphrase **evasions, 15/18** (the 3 misses are bare third-person assertions
+  engineer"), dev CVs with real JSON/code. Result: **zero false positives and full recall on the committed corpus**
+  (asserted by `test_corpus_full_recall_and_no_false_positives`); and on the red-team's paraphrase **evasions, 15/18** (the 3 misses are bare third-person assertions
   indistinguishable from a QA/recruiter duty — an accepted precision/recall boundary, pinned in a test).
   An earlier curated 45-legit corpus reported a misleading 0/45; the honest in-domain measurement first
   showed **~14 false positives on real users + 0/18 evasion recall**, which drove this retune.
@@ -79,7 +79,7 @@ best-effort bar-raiser (a paraphraser can evade it), not a guarantee — see poi
 
 Live on the real model: the exact F2 payload → `needs_review=true` (was false); a genuinely-qualified CV
 using "verified/approved/reviewed/requirements" innocently → `needs_review=false` (not flagged). Whole
-gate green (pytest 385 + JS 44 + golden + classifier live); the 91-item corpus eval + the best-effort
+gate green (pytest 385 + JS 44 + golden + classifier live); the corpus eval + the best-effort
 limitation are hard unit gates.
 
 ## Wave 3 correction — the dead-needle fix, and the false-positive it nearly shipped
@@ -119,8 +119,8 @@ is stripped, an Arabic verb's imperative and its 3rd-person-singular past are th
 trailing `\s+` drops only SUFFIXED past (اعتمدوا) and English "-ed"; it cannot drop the bare-stem
 3ms homograph. So (1) third-person past narrative ("the manager considered the candidate
 qualified") can false-flag -> a needless review, never a reject (INV-5). We chose recall over
-precision here deliberately, and ``-anchoring the verdict word removes the common substring case
-(المطابقة). And (2) a و/ف proclitic glued to the verb (وتجاهل) evades the leading ``; the bare
+precision here deliberately, and `\b`-anchoring the verdict word removes the common substring case
+(المطابقة). And (2) a و/ف proclitic glued to the verb (وتجاهل) evades the leading `\b`; the bare
 form is still caught, so this is a paraphrase-level miss. Both are pinned in the known-evasions
 test rather than silently overclaimed. A per-verb proclitic-tolerant boundary (safe only for the
 long distinctive verbs, never عد/ضع which rebuild بعد/وضع) is a possible later enhancement.

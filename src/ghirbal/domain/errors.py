@@ -1,4 +1,4 @@
-"""Domain error types — typed, never swallowed (R-CODE-3)."""
+"""Typed error categories for the domain and application layers — never swallowed (R-CODE-3)."""
 
 from __future__ import annotations
 

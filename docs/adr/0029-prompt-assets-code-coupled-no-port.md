@@ -57,7 +57,7 @@ then arrives WITH its three companions (guard re-scope, per-pack provenance, per
 tests) in one change, sized by a real second user of the seam instead of a guessed one.
 
 R-ARCH-11's letter is narrowed accordingly: its port clause keeps full force for RUBRIC packs
-(recruiter-authored data, already behind `RubricProvider`) and scorecard schemas; for prompts it is
+(recruiter-authored data, already behind `RubricStore`) and scorecard schemas; for prompts it is
 resolved by this ADR. The import-time read stays within R-ARCH-3's spirit ("no I/O at import
 time"): reading a resource packaged inside the application's own distribution is constant
 initialization — it cannot block on the network, a device, or user state.

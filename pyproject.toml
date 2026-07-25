@@ -29,7 +29,9 @@ dev = [
     "pyright>=1.1",
     "import-linter>=2.1",
     "hypothesis>=6",
-    "httpx>=0.27",
+    # httpx is NOT re-declared here: it is a runtime dependency (llamacpp adapter), so `uv sync`
+    # always installs it and the tests that import it directly + Starlette's TestClient get it for
+    # free — one intentional home for the pin, no second floor to drift (F282).
     "fpdf2>=2.7",
     "pre-commit>=4",  # local git-hook enforcement while there is no GitHub remote (F007, ADR-0030)
 ]
@@ -111,6 +113,18 @@ layers = [
     "ghirbal.adapters",
     "ghirbal.application",
     "ghirbal.domain",
+]
+
+# The layers contract treats `ghirbal.adapters` as ONE layer, so it does not stop an inbound HTTP
+# route from importing an outbound adapter and running SQL beside the handler (the R-ARCH-6 failure
+# mode). This independence contract closes that last axis: inbound and outbound never import each
+# other — I/O crosses only through application ports, never adapter-to-adapter.
+[[tool.importlinter.contracts]]
+name = "Adapters: inbound and outbound never import each other (R-ARCH-6)"
+type = "independence"
+modules = [
+    "ghirbal.adapters.inbound",
+    "ghirbal.adapters.outbound",
 ]
 
 [tool.pyright]

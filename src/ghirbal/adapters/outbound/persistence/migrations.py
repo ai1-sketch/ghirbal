@@ -18,8 +18,11 @@ import sqlite3
 from typing import NoReturn
 
 _MIGRATIONS: tuple[str, ...] = (
-    # v1 — the scorecards table (append-only; the full card is a schema-versioned
-    # JSON payload, with key columns promoted for querying).
+    # v1 — the scorecards table (append-only; the full card is a schema-versioned JSON payload).
+    # cv_id/created_at/needs_review/coverage_percent and idx_scorecards_cv_id are promoted for
+    # operator inspection (sqlite CLI) and an anticipated per-CV scorecard-history view; no code
+    # path queries them at HEAD (the reader is the id-PK lookup) — a recorded, low-cost seam, not
+    # silent freight (H-6). Removal would cost a fresh migration, so it stays until a reader lands.
     """
     CREATE TABLE IF NOT EXISTS scorecards (
         id               TEXT PRIMARY KEY,

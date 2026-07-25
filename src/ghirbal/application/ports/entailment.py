@@ -52,4 +52,12 @@ class EntailmentResult:
 class EntailmentChecker(Protocol):
     """A local, offline entailment model. It is given text and a claim — never instructions."""
 
-    def check(self, request: EntailmentRequest) -> EntailmentResult: ...
+    def check(self, request: EntailmentRequest) -> EntailmentResult:
+        """Score entailment. MUST NOT raise: report an execution failure as ``Entailment.ERROR``.
+
+        Callers invoke this bare inside the scoring path (grounding_findings), so a raising checker
+        would demote a supplementary grounding check into a full scoring failure (a 500 / a lost
+        scorecard) instead of the review it is meant to add. ERROR fails closed to human review
+        (INV-4); the ONNX adapter enforces this contract with a broad catch.
+        """
+        ...

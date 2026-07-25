@@ -74,14 +74,31 @@ def rubric_from_stored(
 
 
 def _parse_req(item: dict[str, Any]) -> Requirement:
-    # The weight invariant (finite, non-negative) is enforced ONCE by Requirement.__post_init__, the
-    # type that owns it (R-CODE-2, validate-once) — a bad weight raises ValueError there, caught
-    # above as a typed CorruptRubric. float() coerces the stored JSON value; a non-numeric one
-    # raises the same ValueError and is caught the same way (INV-9 read-time-untrusted).
+    # Untrusted stored JSON -> domain (INV-9): every field is TYPE-CHECKED before construction, the
+    # same strict posture the sibling serde.py takes (H-2). A tampered `"weight": true` or an int id
+    # must fail closed to CorruptRubric, not be laundered by str()/float() coercion (a `true` weight
+    # would otherwise pass the content-hash check when it lands on a value-1.0 requirement). The
+    # weight's finite/non-negative invariant is still owned ONCE by Requirement.__post_init__
+    # (R-CODE-2, validate-once) — a bad number raises ValueError there, caught as CorruptRubric.
     return Requirement(
-        RequirementId(str(item["id"])),
-        str(item["text"]),
-        RequirementCategory(str(item["category"])),
-        float(item["weight"]),
-        RubricSource(str(item["source"])),
+        RequirementId(_req_str(item, "id")),
+        _req_str(item, "text"),
+        RequirementCategory(_req_str(item, "category")),
+        _req_number(item, "weight"),
+        RubricSource(_req_str(item, "source")),
     )
+
+
+def _req_str(item: dict[str, Any], key: str) -> str:
+    raw = item[key]
+    if not isinstance(raw, str):
+        raise TypeError(f"{key} must be a string")
+    return raw
+
+
+def _req_number(item: dict[str, Any], key: str) -> float:
+    # bool is an int subclass — a stored JSON `true` would otherwise slip through as 1.0 (INV-9).
+    raw = item[key]
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        raise TypeError(f"{key} must be a number")
+    return float(raw)

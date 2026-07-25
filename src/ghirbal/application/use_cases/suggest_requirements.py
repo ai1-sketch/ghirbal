@@ -21,7 +21,10 @@ from dataclasses import dataclass
 from importlib.resources import files
 
 from ghirbal.application.ports.inference import InferenceBackend, InferenceRequest, StopReason
-from ghirbal.application.use_cases.wrongbox_classify import looks_like_wrong_box
+from ghirbal.application.use_cases.wrongbox_classify import (
+    WRONGBOX_SAMPLE_CHARS,
+    looks_like_wrong_box,
+)
 from ghirbal.domain.untrusted_text import sanitize_untrusted
 
 logger = logging.getLogger(__name__)
@@ -37,9 +40,6 @@ _TEMPLATE = _asset("extract.v1.txt")
 # abstract markers + tri-state parse (ADR-0023); not provenance-versioned, so no ".vN" (red-team F5)
 _CLASSIFY_TEMPLATE = _asset("classify_input.txt")
 _MAX_TOKENS = 1024  # measured: a ~40-line JD drafts ~15 criteria in ~360 tokens; ~2.5x margin
-_CLASSIFY_SAMPLE_CHARS = (
-    2000  # a CV's nature is obvious early; keeps the classify prompt in-context
-)
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ def _is_cv_not_a_jd(jd_text: str, backend: InferenceBackend) -> bool:
     reviews every drafted criterion anyway.
     """
     head, tail = _CLASSIFY_TEMPLATE.split(_INPUT_PLACEHOLDER, 1)
-    prompt = head + sanitize_untrusted(jd_text[:_CLASSIFY_SAMPLE_CHARS], flatten=False) + tail
+    prompt = head + sanitize_untrusted(jd_text[:WRONGBOX_SAMPLE_CHARS], flatten=False) + tail
     return looks_like_wrong_box(prompt, backend)
 
 

@@ -323,8 +323,13 @@ class LlamaServerSupervisor:
         url = self.base_url + "/health"
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
+                code = self._proc.returncode
+                # Release the Job handle + clear _proc, exactly as the timeout path does, so a
+                # caught-and-retried start() can't leak a handle per attempt (F140). The child is
+                # already dead here, so stop()'s terminate() is a no-op.
+                self.stop()
                 raise RuntimeError(
-                    f"llama-server exited early (code {self._proc.returncode}). Recent output:\n"
+                    f"llama-server exited early (code {code}). Recent output:\n"
                     f"{self._recent_output()}"
                 )
             with contextlib.suppress(OSError), _LOOPBACK_OPENER.open(url, timeout=3) as resp:  # noqa: S310 — loopback, proxy-less (INV-1)

@@ -4,6 +4,10 @@ Ghirbal runs fully local + offline. Without a model it uses a fail-closed fake b
 lands in review); with a model configured it starts and supervises a local `llama-server` itself
 (ADR‑0021). All traffic is loopback (INV‑1).
 
+**Platform: Windows today.** `setup_model.py` fetches the Windows x64 `llama.cpp` builds and the app
+supervises `llama-server` through a Windows Job object — the Python is cross-platform but the bundled
+runtime is not, so setup and run below assume Windows.
+
 ## One-time setup (fetches ~3.7 GB, once)
 ```
 uv run python scripts/setup_model.py
@@ -51,7 +55,7 @@ INV‑4). Defaults come from `Settings` (`src/ghirbal/bootstrap/settings.py`).
 | `GHIRBAL_MODEL_CONTEXT_SIZE` | `32768` | context window; measured to hold the JD + 84 CV blocks + the reasoning pass (ADR‑0022 §9). |
 | `GHIRBAL_INFERENCE_MODEL_SHA256` | *(zeros)* | expected model SHA. **Supervisor path:** the app hashes the served GGUF itself and hard-stops on a mismatch — the scorecard SHA is the real served bytes (`provenance.model_trust = verified`). **Manual path:** operator-asserted, and the scorecard says so structurally (`model_trust = asserted`, or `unverified` if unset). Accepts upper/lower case. |
 | `GHIRBAL_ENTAILMENT_MODEL_PATH` | *(empty)* | path to the mDeBERTa‑v3‑xnli **fp32** ONNX. Empty → **the grounding check does not run** (a pure no-op: it can only ever ADD a review, so nothing is silently passed) — ADR‑0027. |
-| `GHIRBAL_ENTAILMENT_TOKENIZER_PATH` | *(empty)* | its `tokenizer.json`. **Both** must be set; either one alone leaves the check off. |
+| `GHIRBAL_ENTAILMENT_TOKENIZER_PATH` | *(empty)* | its `tokenizer.json`. **Both** must be set together; setting only one is a **startup error** — the app refuses to run half-configured (ADR‑0027). Set neither to leave the check off. |
 
 ### App-level variables
 | Variable | Default | Meaning |

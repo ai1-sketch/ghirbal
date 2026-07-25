@@ -59,7 +59,7 @@ class SqliteScorecardRepository:
                             scorecard.cv_id,
                             created_at,
                             # payload schema version, not the DB migration count
-                            int(SERDE_SCHEMA_VERSION),
+                            SERDE_SCHEMA_VERSION,
                             int(scorecard.needs_review),
                             scorecard.coverage.percent,
                             payload,
@@ -89,7 +89,7 @@ class SqliteScorecardRepository:
         # The version column exists to GATE payload semantics; the old code selected only the
         # payload and read it under v1 rules regardless. A future/tampered version must fail closed
         # to a typed corruption, not be silently misinterpreted (R-DATA-2, R-ARCH-9, INV-9).
-        if schema_version != int(SERDE_SCHEMA_VERSION):
+        if schema_version != SERDE_SCHEMA_VERSION:
             raise CorruptScorecard(f"unsupported scorecard schema_version {schema_version!r}")
         return scorecard_from_json(payload_json)
 

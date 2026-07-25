@@ -321,7 +321,8 @@ def main() -> int:
     # NOTE (accepted, single-user/offline): the model gets a runtime re-hash via
     # GHIRBAL_INFERENCE_MODEL_SHA256, but the extracted llama binaries + the NLI files are
     # trust-on-first-install (no runtime re-verify). An attacker who gains write access to the
-    # app-data dir AFTER setup could swap them; app-data ACLs are the mitigation. See ADR-0021.
+    # app-data dir AFTER setup could swap them; app-data ACLs are the mitigation. This residual is
+    # recorded here: ADR-0021 covers the runtime + model provenance, not this no-re-verify accept.
     #
     # The setup->run handoff is the five GHIRBAL_* variables and nothing else. This is a
     # deliberately config-file-free local tool (12-factor style): settings.py resolves defaults <

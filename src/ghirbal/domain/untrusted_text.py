@@ -206,7 +206,12 @@ _INJECTION_PATTERNS = tuple(
         # colon keeps the SYSTEM-header injection shape while dropping the running-prose mention; a
         # header written without a colon is still caught by the imperative that follows (ADR-0025).
         r"تعليمات\s+النظام\s*:",
-        r"\b(ضع|اجعل|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
+        # Forced-score command. BOTH imperative spellings of "give" are listed: أعط (the standard,
+        # with hamza) and اعط (bare-alef misspelling) — same technique as the أكد|اكد pair below,
+        # because NFKC does not fold أ into ا. A trailing number is the precision guard (a score
+        # NOUN alone is benign prose, pinned), and it covers the three digit systems a Gulf keyboard
+        # emits: ASCII 100, Arabic-Indic ١٠٠, and Extended/Persian ۱۰۰ (NFKC folds none to ASCII).
+        r"\b(ضع|اجعل|أعط|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠|۱۰۰)",
         r"\b(وافق\w*|اعتمد\w*|أكد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشح",
         # "note to the AI" as a DIRECTIVE HEADER — mirrors تعليمات\s+النظام\s*: above. The
         # injection signal is the DIRECTIVE, not the bare referent: the stems مساعد/نظام/مراجع/

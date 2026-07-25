@@ -37,12 +37,16 @@ import docx
 from docx import Document
 from docx.enum.dml import MSO_COLOR_TYPE
 from docx.enum.style import WD_STYLE_TYPE
-from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table
 
 from ghirbal.domain.cv import ParseResult, segment_blocks
-from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.domain.errors import (
+    ExtractionError,
+    GhirbalError,
+    ResourceLimitExceeded,
+    UnsupportedFormat,
+)
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 from ghirbal.domain.untrusted_text import input_injection_suspected
 
@@ -300,7 +304,9 @@ class DocxDocumentParser:
             raise UnsupportedFormat(filename)
         try:
             text, hidden = self._extract_text(data)
-        except (PackageNotFoundError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        except GhirbalError:
+            raise  # our own budget/format errors carry the real reason -- never mask them
+        except Exception as exc:  # noqa: BLE001 -- INV-9: ANY python-docx/lxml fault -> ExtractionError
             raise ExtractionError(f"{filename}: could not read DOCX") from exc
         blocks = segment_blocks(text)
         if not blocks:

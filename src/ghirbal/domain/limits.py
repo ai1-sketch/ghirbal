@@ -29,5 +29,7 @@ MAX_REQUIREMENTS = 400
 # relationship.
 MAX_BATCH_DECODED_BYTES = 50_000_000
 
-# The loopback hosts the browser uses for Host/Origin (INV-1). Settings adds ::1 for bind checks.
+# The loopback hosts the browser uses for Host/Origin (INV-1). Settings reuses this exact set for
+# bind checks too; ::1 is deliberately unsupported (it was accepted-then-bricked — see the note in
+# bootstrap/settings.py).
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1")

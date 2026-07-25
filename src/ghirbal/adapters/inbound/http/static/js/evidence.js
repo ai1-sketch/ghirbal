@@ -10,7 +10,7 @@ import { EVIDENCE_FAILED, LOADING_EVIDENCE, VERDICT_AR } from "./vocab.js";
 export function attachEvidence(item, wrap, row) {
   const caret = document.createElement("span");
   caret.className = "caret";
-  caret.textContent = "▸";
+  caret.textContent = "◂"; // RTL: a collapsed disclosure points toward the reading direction (left)
   row.appendChild(caret);
   row.classList.add("expandable");
   const detail = document.createElement("div");
@@ -37,7 +37,7 @@ async function toggleDetail(item, row, detail, caret) {
   detail.hidden = !opening;
   row.classList.toggle("open", opening);
   row.setAttribute("aria-expanded", String(opening));
-  caret.textContent = opening ? "▾" : "▸";
+  caret.textContent = opening ? "▾" : "◂"; // open points down; collapsed points left (RTL)
   if (opening && !detail.dataset.loaded) await loadEvidence(item, detail);
 }
 

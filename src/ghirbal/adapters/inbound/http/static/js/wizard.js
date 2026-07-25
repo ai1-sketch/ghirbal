@@ -175,13 +175,21 @@ const HANDLERS = {
   approveOk: (ctx) =>
     ctx.screen === "criteriaReview" ? { ctx: { ...ctx, screen: "run", rubricApproved: true } } : { ctx },
 
+  // The run-screen events guard on `screen === "run"` so the reducer is provably safe in isolation
+  // (ADR-0024) — it must not assume the controller only dispatches them on-screen. Without it a stale
+  // `start` (rubric still approved + tested) would re-fire the whole batch, and a late `testOk` after
+  // a re-arming filesChanged would unlock Start for a set that was never quick-tested.
   test: (ctx, e) =>
-    ctx.rubricApproved && showTest(ctx, e.testGate) ? { ctx, effect: "analyzeOne" } : { ctx },
+    ctx.screen === "run" && ctx.rubricApproved && showTest(ctx, e.testGate)
+      ? { ctx, effect: "analyzeOne" }
+      : { ctx },
 
-  testOk: (ctx) => ({ ctx: { ...ctx, tested: true } }),
+  testOk: (ctx) => (ctx.screen === "run" ? { ctx: { ...ctx, tested: true } } : { ctx }),
 
   start: (ctx, e) =>
-    canStart(ctx, e.testGate) ? { ctx: { ...ctx, screen: "results" }, effect: "analyzeAll" } : { ctx },
+    ctx.screen === "run" && canStart(ctx, e.testGate)
+      ? { ctx: { ...ctx, screen: "results" }, effect: "analyzeAll" }
+      : { ctx },
 
   back: (ctx) => ({ ctx: { ...ctx, screen: _back(ctx.screen) } }),
 

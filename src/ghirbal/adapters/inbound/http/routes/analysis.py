@@ -9,13 +9,13 @@ may import application + schemas, never bootstrap.
 
 from __future__ import annotations
 
-import binascii
 import logging
 
 from fastapi import FastAPI, HTTPException, Response
 
 from ghirbal.adapters.inbound.http.routes.common import (
     Deps,
+    InvalidCvContent,
     approved_rubric,
     cv_bytes,
     ghirbal_http_error,
@@ -32,10 +32,10 @@ logger = logging.getLogger(__name__)
 def register_analysis_routes(api: FastAPI, deps: Deps) -> None:
     @api.post("/analyze")
     def analyze(body: AnalyzeRequest) -> ScorecardOut:
-        # binascii.Error (malformed CV bytes) is a client 422; every domain error routes through the
-        # shared mapper so an infra failure (backend down -> 503, disk -> 500, oversize -> 413) is
-        # never mislabelled a 422 (F010/F034/F021). Specific before catch-all: binascii first, then
-        # the GhirbalError family via ghirbal_http_error.
+        # InvalidCvContent (malformed CV bytes) is a client 422; every domain error routes through
+        # the shared mapper so an infra failure (backend down -> 503, disk -> 500, oversize -> 413)
+        # is never mislabelled a 422 (F010/F034/F021). Specific before catch-all: InvalidCvContent
+        # first, then the GhirbalError family via ghirbal_http_error.
         try:
             request = AnalyzeCvRequest(
                 cv_id=body.cv_id,
@@ -46,7 +46,7 @@ def register_analysis_routes(api: FastAPI, deps: Deps) -> None:
             result = analyze_and_store(
                 request, deps.parser, deps.backend, deps.repo, entailment=deps.entailment
             )
-        except binascii.Error as exc:
+        except InvalidCvContent as exc:
             raise HTTPException(status_code=422, detail="invalid CV content") from exc
         except GhirbalError as exc:
             raise ghirbal_http_error(exc) from exc
