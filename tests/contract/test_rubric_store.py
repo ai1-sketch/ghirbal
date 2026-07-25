@@ -18,7 +18,7 @@ from ghirbal.application.use_cases.create_rubric import create_rubric
 from ghirbal.domain.errors import CorruptRubric, PersistenceError, RubricNotFound
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.rubric_assembly import RequirementDraft, assemble_rubric
-from ghirbal.domain.value_objects import RequirementCategory, RubricSource
+from ghirbal.domain.value_objects import RequirementCategory, RubricSource, RubricVersion
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -39,7 +39,7 @@ def _rubric(*texts: str, jd: str = "") -> Rubric:
 
 
 class _DroppingRubricStore:
-    def save(self, rubric: Rubric) -> str:
+    def save(self, rubric: Rubric) -> RubricVersion:
         return rubric.version
 
     def get(self, version: str) -> Rubric | None:

@@ -16,13 +16,14 @@ from ghirbal.application.ports.inference import InferenceBackend
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.use_cases.analyze_cv import AnalyzeCvRequest, analyze_cv
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.value_objects import ScorecardId
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class AnalysisResult:
-    scorecard_id: str
+    scorecard_id: ScorecardId
     scorecard: Scorecard
 
 

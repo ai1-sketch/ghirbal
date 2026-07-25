@@ -19,9 +19,12 @@ from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import (
     BlockId,
     Coverage,
+    CvId,
     GroundingRegime,
     ProvenanceTrust,
+    RequirementId,
     ReviewReason,
+    RubricVersion,
     Verdict,
     requires_evidence,
 )
@@ -29,14 +32,18 @@ from ghirbal.domain.value_objects import (
 
 def _card(*, percent: float | None = 80.0) -> Scorecard:
     return Scorecard(
-        cv_id="cv1",
-        scored=(ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("Python dev",)),),
+        cv_id=CvId("cv1"),
+        scored=(
+            ScoredRequirement(
+                RequirementId("r1"), Verdict.SUPPORTED, (BlockId("B1"),), ("Python dev",)
+            ),
+        ),
         coverage=Coverage(percent=percent, assessed=1, unassessable=0, must_have_gap=False),
         # VERIFIED (not the default) so the round-trip actually proves model_trust survives.
         provenance=Provenance(
             "m",
             "0" * 64,
-            "v1",
+            RubricVersion("v1"),
             "2",
             "1",
             ProvenanceTrust.VERIFIED,
@@ -330,7 +337,7 @@ def _scorecards(draw: st.DrawFn) -> Scorecard:
             quotes = tuple(draw(text) for _ in range(count))
         else:
             block_ids, quotes = (), ()
-        scored.append(ScoredRequirement(draw(ids), verdict, block_ids, quotes))
+        scored.append(ScoredRequirement(RequirementId(draw(ids)), verdict, block_ids, quotes))
     scored_t = tuple(scored)
     assessed = sum(1 for s in scored_t if s.verdict is not Verdict.UNASSESSABLE)
     any_unassessable = assessed != len(scored_t)
@@ -346,7 +353,7 @@ def _scorecards(draw: st.DrawFn) -> Scorecard:
     provenance = Provenance(
         model_id=draw(text),
         model_sha256=draw(text),
-        rubric_version=draw(text),
+        rubric_version=RubricVersion(draw(text)),
         prompt_version=draw(text),
         schema_version=draw(text),
         model_trust=draw(st.sampled_from(list(ProvenanceTrust))),
@@ -356,7 +363,7 @@ def _scorecards(draw: st.DrawFn) -> Scorecard:
         extractor=draw(text),
         input_hash=draw(text),
     )
-    return Scorecard(draw(text), scored_t, coverage, provenance, needs_review, reasons)
+    return Scorecard(CvId(draw(text)), scored_t, coverage, provenance, needs_review, reasons)
 
 
 @settings(max_examples=50, derandomize=True, deadline=None)

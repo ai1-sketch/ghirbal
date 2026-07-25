@@ -26,10 +26,18 @@ from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, GroundingRegime, RequirementCategory
+from ghirbal.domain.value_objects import (
+    BlockId,
+    GroundingRegime,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+)
 
 _RUBRIC = Rubric(
-    (Requirement("r1", "AWS certification", RequirementCategory.MUST_HAVE),), "v1", approved=True
+    (Requirement(RequirementId("r1"), "AWS certification", RequirementCategory.MUST_HAVE),),
+    RubricVersion("v1"),
+    approved=True,
 )
 _BLOCKS = (Block(BlockId("B1"), "AWS Certified Solutions Architect, 2022"),)
 _CANNED = json.dumps(

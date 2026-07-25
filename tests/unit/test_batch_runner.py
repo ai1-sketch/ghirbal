@@ -28,7 +28,7 @@ from ghirbal.application.use_cases.batch_score import (
 )
 from ghirbal.domain.errors import TooManyActiveJobs
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
 
 
 def _ports() -> AnalysisPorts:  # never exercised — score_batch is patched out below
@@ -39,7 +39,9 @@ def _ports() -> AnalysisPorts:  # never exercised — score_batch is patched out
 
 def _rubric() -> Rubric:
     return Rubric(
-        (Requirement("R1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
+        (Requirement(RequirementId("R1"), "python", RequirementCategory.MUST_HAVE),),
+        RubricVersion("v1"),
+        approved=True,
     )
 
 

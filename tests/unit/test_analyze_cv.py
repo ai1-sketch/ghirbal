@@ -14,7 +14,7 @@ from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.errors import ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BLOCKS
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
 
 
 def test_single_newline_lines_become_separate_blocks() -> None:
@@ -40,8 +40,8 @@ def test_an_absurd_block_count_fails_closed_not_a_pathological_grammar() -> None
 
 def _rubric() -> Rubric:
     return Rubric(
-        requirements=(Requirement("r1", "python", RequirementCategory.MUST_HAVE),),
-        version="v1",
+        requirements=(Requirement(RequirementId("r1"), "python", RequirementCategory.MUST_HAVE),),
+        version=RubricVersion("v1"),
         approved=True,
     )
 

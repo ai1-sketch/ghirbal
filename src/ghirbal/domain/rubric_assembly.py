@@ -15,7 +15,12 @@ from ghirbal.domain.errors import EmptyRubric, ResourceLimitExceeded
 from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.untrusted_text import has_injection_markers
-from ghirbal.domain.value_objects import RequirementCategory, RubricSource
+from ghirbal.domain.value_objects import (
+    RequirementCategory,
+    RequirementId,
+    RubricSource,
+    RubricVersion,
+)
 
 
 @dataclass(frozen=True)
@@ -50,7 +55,7 @@ def jd_injection_suspected(jd_context: str) -> bool:
     return has_injection_markers(jd_context) if jd_context else False
 
 
-def rubric_version(requirements: tuple[Requirement, ...], jd_context: str = "") -> str:
+def rubric_version(requirements: tuple[Requirement, ...], jd_context: str = "") -> RubricVersion:
     """The version of a rubric IS the hash of its content — the one definition of that (INV-6).
 
     Public because the read path recomputes it: a stored rubric whose content no longer hashes to
@@ -68,7 +73,7 @@ def rubric_version(requirements: tuple[Requirement, ...], jd_context: str = "") 
     )
     if jd_context:
         canonical += "\x1e" + jd_context
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return RubricVersion(hashlib.sha256(canonical.encode("utf-8")).hexdigest())
 
 
 def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") -> Rubric:
@@ -81,7 +86,7 @@ def assemble_rubric(drafts: tuple[RequirementDraft, ...], jd_context: str = "") 
         )
     ordered = sorted(drafts, key=_order_key)  # stable: input order preserved within each category
     requirements = tuple(
-        Requirement(f"R{i}", d.text, d.category, source=d.source)
+        Requirement(RequirementId(f"R{i}"), d.text, d.category, source=d.source)
         for i, d in enumerate(ordered, start=1)
     )
     return Rubric(

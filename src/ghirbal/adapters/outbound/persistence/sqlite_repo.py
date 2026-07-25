@@ -25,6 +25,7 @@ from ghirbal.adapters.outbound.persistence.serde import (
 )
 from ghirbal.domain.errors import CorruptScorecard, PersistenceError
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.value_objects import ScorecardId
 
 _INSERT = (
     "INSERT INTO scorecards "
@@ -42,8 +43,8 @@ class SqliteScorecardRepository:
         self._conn = open_connection(db_path)
         self._owner = owner_key
 
-    def save(self, scorecard: Scorecard) -> str:
-        scorecard_id = uuid.uuid4().hex
+    def save(self, scorecard: Scorecard) -> ScorecardId:
+        scorecard_id = ScorecardId(uuid.uuid4().hex)  # a fresh row id is born here (str -> id)
         created_at = datetime.now(tz=UTC).isoformat()
         payload = json.dumps(scorecard_to_dict(scorecard))
         with self._lock:

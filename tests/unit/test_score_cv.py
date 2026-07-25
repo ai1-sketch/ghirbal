@@ -14,7 +14,14 @@ from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import InvalidBlockIds, RubricNotApproved
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory, ReviewReason, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    ReviewReason,
+    RubricVersion,
+    Verdict,
+)
 
 _BLOCKS = (Block(BlockId("B1"), "Python for 6 years"), Block(BlockId("B2"), "Led a team"))
 
@@ -22,10 +29,10 @@ _BLOCKS = (Block(BlockId("B1"), "Python for 6 years"), Block(BlockId("B2"), "Led
 def _rubric(*, approved: bool = True) -> Rubric:
     return Rubric(
         requirements=(
-            Requirement("r1", "5y python", RequirementCategory.MUST_HAVE),
-            Requirement("r2", "leadership", RequirementCategory.NICE_TO_HAVE),
+            Requirement(RequirementId("r1"), "5y python", RequirementCategory.MUST_HAVE),
+            Requirement(RequirementId("r2"), "leadership", RequirementCategory.NICE_TO_HAVE),
         ),
-        version="v1",
+        version=RubricVersion("v1"),
         approved=approved,
     )
 

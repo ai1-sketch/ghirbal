@@ -31,7 +31,12 @@ from ghirbal.domain.errors import (
     UnsupportedFormat,
 )
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+)
 
 _CANNED = json.dumps(
     {
@@ -55,7 +60,9 @@ def _ports() -> AnalysisPorts:
 
 def _rubric() -> Rubric:
     return Rubric(
-        (Requirement("R1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
+        (Requirement(RequirementId("R1"), "python", RequirementCategory.MUST_HAVE),),
+        RubricVersion("v1"),
+        approved=True,
     )
 
 

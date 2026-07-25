@@ -21,6 +21,7 @@ from ghirbal.adapters.outbound.persistence.rubric_serde import (
 )
 from ghirbal.domain.errors import CorruptRubric, PersistenceError, RubricNotFound
 from ghirbal.domain.rubric import Rubric
+from ghirbal.domain.value_objects import RubricVersion
 
 
 class SqliteRubricStore:
@@ -29,7 +30,7 @@ class SqliteRubricStore:
         self._conn = open_connection(db_path)
         self._owner = owner_key
 
-    def save(self, rubric: Rubric) -> str:
+    def save(self, rubric: Rubric) -> RubricVersion:
         created_at = datetime.now(tz=UTC).isoformat()
         payload = json.dumps(requirements_to_dict(rubric))
         with self._lock:

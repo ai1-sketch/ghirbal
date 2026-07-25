@@ -15,9 +15,12 @@ from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import (
     BlockId,
     Coverage,
+    CvId,
     GroundingRegime,
     ProvenanceTrust,
+    RequirementId,
     ReviewReason,
+    RubricVersion,
     Verdict,
 )
 
@@ -101,7 +104,7 @@ def _parse(data: dict[str, Any]) -> Scorecard:
     provenance = Provenance(
         model_id=_req_str(prov, "model_id"),
         model_sha256=_req_str(prov, "model_sha256"),
-        rubric_version=_req_str(prov, "rubric_version"),
+        rubric_version=RubricVersion(_req_str(prov, "rubric_version")),
         prompt_version=_req_str(prov, "prompt_version"),
         schema_version=_req_str(prov, "schema_version"),
         # A row written before model_trust existed genuinely lacks it — read it as UNVERIFIED (the
@@ -123,7 +126,7 @@ def _parse(data: dict[str, Any]) -> Scorecard:
         input_hash=_optional_str(prov, "input_hash", "unknown"),
     )
     return Scorecard(
-        _req_str(data, "cv_id"),
+        CvId(_req_str(data, "cv_id")),  # stored row str -> the CV identity (INV-9 read boundary)
         scored,
         coverage,
         provenance,
@@ -149,7 +152,7 @@ def _parse_review_reasons(data: dict[str, Any]) -> frozenset[ReviewReason]:
 
 def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
     return ScoredRequirement(
-        requirement_id=_req_str(item, "requirement_id"),
+        requirement_id=RequirementId(_req_str(item, "requirement_id")),
         verdict=Verdict(_req_str(item, "verdict")),
         # Strict indexing (not .get) — scorecard_to_dict ALWAYS writes both keys, so an absent one
         # means a corrupt/tampered row and must fail closed to CorruptScorecard, not silently drop

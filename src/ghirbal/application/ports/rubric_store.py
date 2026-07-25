@@ -10,10 +10,13 @@ from __future__ import annotations
 from typing import Protocol
 
 from ghirbal.domain.rubric import Rubric
+from ghirbal.domain.value_objects import RubricVersion
 
 
 class RubricStore(Protocol):
-    def save(self, rubric: Rubric) -> str: ...  # store as pending; returns the content-hash version
+    def save(
+        self, rubric: Rubric
+    ) -> RubricVersion: ...  # store as pending; returns the content-hash version
 
     def get(self, version: str) -> Rubric | None: ...  # its ``approved`` reflects the stored state
 

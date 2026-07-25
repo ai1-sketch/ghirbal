@@ -14,7 +14,13 @@ from ghirbal.application.use_cases.scoring_grammar import worst_case_output
 from ghirbal.application.use_cases.scoring_prompt import _TEMPLATE
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+    Verdict,
+)
 
 
 class CapturingBackend:
@@ -38,8 +44,10 @@ class CapturingBackend:
 
 
 def _rubric(*ids: str) -> Rubric:
-    reqs = tuple(Requirement(i, f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids)
-    return Rubric(reqs, "v1", approved=True)
+    reqs = tuple(
+        Requirement(RequirementId(i), f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids
+    )
+    return Rubric(reqs, RubricVersion("v1"), approved=True)
 
 
 def _blocks(n: int) -> tuple[Block, ...]:
@@ -81,10 +89,10 @@ def test_token_budget_never_treats_a_character_as_a_token() -> None:
 def test_conforming_output_resolves_to_the_intended_scorecard() -> None:
     rubric = Rubric(
         (
-            Requirement("R1", "backend experience", RequirementCategory.MUST_HAVE),
-            Requirement("R2", "python", RequirementCategory.NICE_TO_HAVE),
+            Requirement(RequirementId("R1"), "backend experience", RequirementCategory.MUST_HAVE),
+            Requirement(RequirementId("R2"), "python", RequirementCategory.NICE_TO_HAVE),
         ),
-        "v1",
+        RubricVersion("v1"),
         approved=True,
     )
     blocks = (
@@ -99,10 +107,13 @@ def test_conforming_output_resolves_to_the_intended_scorecard() -> None:
     )
     card = score_cv(ParsedCv("cv1", blocks), rubric, CapturingBackend(out))
     by_id = {s.requirement_id: s for s in card.scored}
-    assert by_id["R1"].verdict is Verdict.SUPPORTED
-    assert by_id["R1"].evidence_block_ids == (BlockId("B1"), BlockId("B3"))
-    assert by_id["R1"].evidence_quotes == ("senior developer since 2019", "led a team of five")
-    assert by_id["R2"].verdict is Verdict.UNSUPPORTED
+    assert by_id[RequirementId("R1")].verdict is Verdict.SUPPORTED
+    assert by_id[RequirementId("R1")].evidence_block_ids == (BlockId("B1"), BlockId("B3"))
+    assert by_id[RequirementId("R1")].evidence_quotes == (
+        "senior developer since 2019",
+        "led a team of five",
+    )
+    assert by_id[RequirementId("R2")].verdict is Verdict.UNSUPPORTED
     assert card.provenance.prompt_version == PROMPT_VERSION  # bumped to 3 by ADR-0022 (think first)
 
 

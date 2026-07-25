@@ -11,10 +11,11 @@ from __future__ import annotations
 from typing import Protocol
 
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.value_objects import ScorecardId
 
 
 class ScorecardRepository(Protocol):
-    def save(self, scorecard: Scorecard) -> str: ...
+    def save(self, scorecard: Scorecard) -> ScorecardId: ...
 
     def get(self, scorecard_id: str) -> Scorecard | None: ...
 

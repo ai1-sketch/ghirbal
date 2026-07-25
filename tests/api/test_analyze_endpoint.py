@@ -18,6 +18,7 @@ from ghirbal.application.ports.inference import InferenceBackend, InferenceReque
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.domain.errors import BackendUnavailable, PersistenceError
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.value_objects import ScorecardId
 
 _CANNED = json.dumps(
     {
@@ -61,7 +62,7 @@ class _UnavailableBackend(FakeInferenceBackend):
 class _SaveFailsRepo(InMemoryScorecardRepository):
     """save() hits a durable-storage fault — the /analyze 500 mapping (F021: not a 422)."""
 
-    def save(self, scorecard: Scorecard) -> str:
+    def save(self, scorecard: Scorecard) -> ScorecardId:
         raise PersistenceError("disk full")
 
 

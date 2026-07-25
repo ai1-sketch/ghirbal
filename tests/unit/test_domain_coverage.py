@@ -7,6 +7,7 @@ import pytest
 from ghirbal.domain.value_objects import (
     _POINTS,
     RequirementCategory,
+    RequirementId,
     RequirementResult,
     Verdict,
     compute_coverage,
@@ -28,7 +29,7 @@ def _req(
     category: RequirementCategory = RequirementCategory.NICE_TO_HAVE,
     weight: float = 1.0,
 ) -> RequirementResult:
-    return RequirementResult("r", category, verdict, weight)
+    return RequirementResult(RequirementId("r"), category, verdict, weight)
 
 
 def test_full_coverage() -> None:
@@ -57,12 +58,16 @@ def test_fail_closed_when_all_weights_zero() -> None:
 
 def test_negative_weight_is_rejected() -> None:
     with pytest.raises(ValueError, match="non-negative"):
-        RequirementResult("r", RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, -1.0)
+        RequirementResult(
+            RequirementId("r"), RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, -1.0
+        )
 
 
 def test_nan_weight_is_rejected() -> None:
     with pytest.raises(ValueError, match="finite"):
-        RequirementResult("r", RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, float("nan"))
+        RequirementResult(
+            RequirementId("r"), RequirementCategory.NICE_TO_HAVE, Verdict.SUPPORTED, float("nan")
+        )
 
 
 def test_missing_must_have_is_flagged_not_rejected() -> None:

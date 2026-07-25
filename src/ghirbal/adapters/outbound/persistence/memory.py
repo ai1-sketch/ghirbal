@@ -7,6 +7,7 @@ from dataclasses import replace
 from ghirbal.domain.errors import RubricNotFound
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Scorecard
+from ghirbal.domain.value_objects import RubricVersion, ScorecardId
 
 
 class InMemoryScorecardRepository:
@@ -14,9 +15,9 @@ class InMemoryScorecardRepository:
         self._store: dict[str, Scorecard] = {}
         self._counter = 0
 
-    def save(self, scorecard: Scorecard) -> str:
+    def save(self, scorecard: Scorecard) -> ScorecardId:
         self._counter += 1
-        scorecard_id = f"mem-{self._counter}"
+        scorecard_id = ScorecardId(f"mem-{self._counter}")  # a fresh row id is born here
         self._store[scorecard_id] = scorecard
         return scorecard_id
 
@@ -32,7 +33,7 @@ class InMemoryRubricStore:
     def __init__(self) -> None:
         self._store: dict[str, Rubric] = {}
 
-    def save(self, rubric: Rubric) -> str:
+    def save(self, rubric: Rubric) -> RubricVersion:
         # Idempotent — keep an existing entry (it may already be approved).
         self._store.setdefault(rubric.version, rubric)
         return rubric.version

@@ -24,7 +24,7 @@ from ghirbal.application.ports.entailment import (
 )
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import ScoredRequirement
-from ghirbal.domain.value_objects import Verdict
+from ghirbal.domain.value_objects import RequirementId, Verdict
 
 # Only verdicts that CLAIM the CV shows the requirement can be ungrounded in the dangerous
 # direction: they are what raises coverage. ``contradicted`` also cites a block, but an attacker
@@ -36,8 +36,8 @@ _CLAIMING = frozenset({Verdict.SUPPORTED, Verdict.PARTIAL})
 class GroundingFindings:
     """Claiming requirements that disagreed with grounding or could not be checked."""
 
-    ungrounded_requirement_ids: tuple[str, ...]
-    errored_requirement_ids: tuple[str, ...]
+    ungrounded_requirement_ids: tuple[RequirementId, ...]
+    errored_requirement_ids: tuple[RequirementId, ...]
 
 
 def grounding_findings(
@@ -53,8 +53,8 @@ def grounding_findings(
     if checker is None:
         return GroundingFindings((), ())
     requirement_text = {r.id: r.text for r in rubric.requirements}
-    ungrounded: list[str] = []
-    errored: list[str] = []
+    ungrounded: list[RequirementId] = []
+    errored: list[RequirementId] = []
     for item in scored:
         if item.verdict not in _CLAIMING or not item.evidence_quotes:
             continue
@@ -77,6 +77,6 @@ def ungrounded_requirement_ids(
     scored: Sequence[ScoredRequirement],
     rubric: Rubric,
     checker: EntailmentChecker | None,
-) -> tuple[str, ...]:
+) -> tuple[RequirementId, ...]:
     """Ids whose claiming verdict its own cited text actively fails to support."""
     return grounding_findings(scored, rubric, checker).ungrounded_requirement_ids

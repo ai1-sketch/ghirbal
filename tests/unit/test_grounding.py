@@ -23,17 +23,24 @@ from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.scorecard import Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, GroundingRegime, RequirementCategory, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    GroundingRegime,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+    Verdict,
+)
 
-_REQ = Requirement("r1", "AWS certification", RequirementCategory.MUST_HAVE)
-_RUBRIC = Rubric((_REQ,), "v1", approved=True)
+_REQ = Requirement(RequirementId("r1"), "AWS certification", RequirementCategory.MUST_HAVE)
+_RUBRIC = Rubric((_REQ,), RubricVersion("v1"), approved=True)
 
 
 def _scored(verdict: Verdict, quotes: tuple[str, ...]) -> list[ScoredRequirement]:
     # One anchor per quote, so the helper always satisfies the ScoredRequirement invariant
     # (len(block_ids) == len(quotes)) whatever a future caller passes — not just for <=1 quote.
     blocks = tuple(BlockId(f"B{i + 1}") for i in range(len(quotes)))
-    return [ScoredRequirement("r1", verdict, blocks, quotes)]
+    return [ScoredRequirement(RequirementId("r1"), verdict, blocks, quotes)]
 
 
 def test_no_checker_is_a_no_op() -> None:

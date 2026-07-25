@@ -12,7 +12,12 @@ from typing import Any, cast
 from ghirbal.domain.errors import CorruptRubric, DuplicateRequirementIds
 from ghirbal.domain.rubric import Requirement, Rubric
 from ghirbal.domain.rubric_assembly import jd_injection_suspected, rubric_version
-from ghirbal.domain.value_objects import RequirementCategory, RubricSource
+from ghirbal.domain.value_objects import (
+    RequirementCategory,
+    RequirementId,
+    RubricSource,
+    RubricVersion,
+)
 
 
 def requirements_to_dict(rubric: Rubric) -> list[dict[str, Any]]:
@@ -50,7 +55,11 @@ def rubric_from_stored(
         # JD-injection review trigger (red-team, INV-4/9). Deriving on read makes the flag as
         # tamper-safe as the content it depends on.
         injection_suspected = jd_injection_suspected(jd_context)
-        rubric = Rubric(requirements, version, approved, jd_context, injection_suspected)
+        # The stored version column becomes the rubric's typed version here (row str -> id); the
+        # hash recompute below then proves that id actually matches the content (INV-6/8).
+        rubric = Rubric(
+            requirements, RubricVersion(version), approved, jd_context, injection_suspected
+        )
     except (KeyError, ValueError, TypeError, DuplicateRequirementIds) as exc:
         raise CorruptRubric(str(exc) or "malformed rubric payload") from exc
     # The version IS the content hash of (requirements + jd_context); recomputing it verifies THAT
@@ -70,7 +79,7 @@ def _parse_req(item: dict[str, Any]) -> Requirement:
     # above as a typed CorruptRubric. float() coerces the stored JSON value; a non-numeric one
     # raises the same ValueError and is caught the same way (INV-9 read-time-untrusted).
     return Requirement(
-        str(item["id"]),
+        RequirementId(str(item["id"])),
         str(item["text"]),
         RequirementCategory(str(item["category"])),
         float(item["weight"]),

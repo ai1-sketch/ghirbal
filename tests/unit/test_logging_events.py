@@ -15,7 +15,12 @@ from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import RubricNotApproved
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+)
 
 _SCORE_LOGGER = "ghirbal.application.use_cases.score_cv"
 
@@ -38,7 +43,9 @@ def _isolate_root_logging() -> Iterator[None]:
 
 def _rubric(*, approved: bool = True) -> Rubric:
     return Rubric(
-        (Requirement("R1", "python", RequirementCategory.MUST_HAVE),), "vX", approved=approved
+        (Requirement(RequirementId("R1"), "python", RequirementCategory.MUST_HAVE),),
+        RubricVersion("vX"),
+        approved=approved,
     )
 
 

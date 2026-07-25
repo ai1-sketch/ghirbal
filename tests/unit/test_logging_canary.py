@@ -26,7 +26,7 @@ from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv
 from ghirbal.bootstrap.logging_config import configure_logging
 from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
 
 SENTINEL = "Zx9CANARYcv7Qw"  # a CV sentinel; must never reach a log line
 
@@ -76,7 +76,9 @@ def test_no_cv_content_reaches_the_logs(tmp_path: Path, _isolate_root_logging: N
     backend = _SentinelBackend()
     repo = InMemoryScorecardRepository()
     rubric = Rubric(
-        (Requirement("R1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
+        (Requirement(RequirementId("R1"), "python", RequirementCategory.MUST_HAVE),),
+        RubricVersion("v1"),
+        approved=True,
     )
     body = f"{SENTINEL} >>>>> injected".encode()  # sentinel + a fence -> injection_suspected path
 

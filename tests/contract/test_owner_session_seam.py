@@ -15,18 +15,23 @@ from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.value_objects import (
     BlockId,
     Coverage,
+    CvId,
     RequirementCategory,
+    RequirementId,
     RubricSource,
+    RubricVersion,
     Verdict,
 )
 
 
 def _scorecard() -> Scorecard:
     return Scorecard(
-        cv_id="cv1",
-        scored=(ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("claim",)),),
+        cv_id=CvId("cv1"),
+        scored=(
+            ScoredRequirement(RequirementId("r1"), Verdict.SUPPORTED, (BlockId("B1"),), ("claim",)),
+        ),
         coverage=Coverage(percent=100.0, assessed=1, unassessable=0, must_have_gap=False),
-        provenance=Provenance("fake", "0" * 64, "v1", "1", "1"),
+        provenance=Provenance("fake", "0" * 64, RubricVersion("v1"), "1", "1"),
         needs_review=False,
     )
 

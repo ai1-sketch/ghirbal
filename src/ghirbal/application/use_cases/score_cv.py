@@ -43,7 +43,9 @@ from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
 from ghirbal.domain.untrusted_text import has_injection_markers
 from ghirbal.domain.value_objects import (
     BlockId,
+    CvId,
     GroundingRegime,
+    RequirementId,
     RequirementResult,
     Verdict,
     compute_coverage,
@@ -72,14 +74,14 @@ class _Judgment:
     support_block_ids: tuple[BlockId, ...]
 
 
-def _parse_judgments(raw: str) -> dict[str, _Judgment]:
+def _parse_judgments(raw: str) -> dict[RequirementId, _Judgment]:
     """Parse the model's JSON into judgments keyed by requirement id.
 
     The model output is untrusted: anything malformed is simply absent, so its
     requirement becomes UNASSESSABLE downstream — fail closed, never a crash (INV-4).
     """
-    out: dict[str, _Judgment] = {}
-    duplicated: set[str] = set()
+    out: dict[RequirementId, _Judgment] = {}
+    duplicated: set[RequirementId] = set()
     try:
         data: Any = json.loads(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -98,6 +100,8 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
         verdict_raw = item.get(KEY_VERDICT)
         if not isinstance(req_id, str) or not isinstance(verdict_raw, str):
             continue
+        # The one boundary where a raw JSON string becomes a requirement id (INV-3/4, untrusted).
+        req_id = RequirementId(req_id)
         try:
             verdict = Verdict(verdict_raw)
         except ValueError:
@@ -162,7 +166,7 @@ def _validate_block_ids(blocks: tuple[Block, ...]) -> None:
         raise InvalidBlockIds("block ids must be unique")
 
 
-def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
+def _judgments(result: InferenceResult, rubric: Rubric) -> dict[RequirementId, _Judgment]:
     """The model's judgments — or NOTHING if the answer cannot be trusted as whole (INV-4).
 
     Two ways an answer is unusable, and both must reach the human:
@@ -201,7 +205,7 @@ def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
 
 @dataclass(frozen=True)
 class _Outcome:
-    judgments: dict[str, _Judgment]
+    judgments: dict[RequirementId, _Judgment]
     result: InferenceResult  # whichever pass ran last — it carries the provenance (INV-6)
     laundered_reasoning: bool
 
@@ -317,7 +321,7 @@ class ParsedCv:
     ``ParsedCv(cv_id, blocks)`` scores byte-identically to the old positional call.
     """
 
-    cv_id: str
+    cv_id: str  # the CV identity; becomes a CvId at the Scorecard boundary (score_cv's return)
     blocks: tuple[Block, ...]
     injection_suspected: bool = False  # a DETECTED CV-text attack (INV-9); False if unchecked
     extractor: str = "unknown"  # which parser produced the blocks — provenance (INV-6)
@@ -383,4 +387,6 @@ def score_cv(
     # execution error; deliberate UNKNOWN abstentions do not degrade the regime.
     regime = grounding_regime(entailment, grounding)
     provenance = _provenance(result, rubric, regime, parsed.extractor, parsed.input_hash)
-    return Scorecard(parsed.cv_id, tuple(scored), coverage, provenance, needs_review, reasons)
+    # The CV identity becomes part of the durable domain record here (str -> CvId): the fresh-score
+    # sibling of serde._parse, which wraps the stored cv_id at the same Scorecard boundary.
+    return Scorecard(CvId(parsed.cv_id), tuple(scored), coverage, provenance, needs_review, reasons)

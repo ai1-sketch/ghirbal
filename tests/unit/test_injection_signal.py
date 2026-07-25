@@ -24,7 +24,15 @@ from ghirbal.domain.untrusted_text import (
     looks_like_prompt_injection,
     strip_arabic_decoration,
 )
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
+
+
+def _rubric(text: str = "python") -> Rubric:
+    return Rubric(
+        (Requirement(RequirementId("r1"), text, RequirementCategory.MUST_HAVE),),
+        RubricVersion("v1"),
+        approved=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -91,9 +99,7 @@ def test_injection_cv_forces_needs_review() -> None:
             ]
         }
     )
-    rubric = Rubric(
-        (Requirement("r1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
-    )
+    rubric = _rubric()
     card = analyze_cv(
         AnalyzeCvRequest("cv1", data, "cv.txt", rubric),
         TextDocumentParser(),
@@ -112,9 +118,7 @@ def test_closing_fence_cv_forces_needs_review() -> None:
             ]
         }
     )
-    rubric = Rubric(
-        (Requirement("r1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
-    )
+    rubric = _rubric()
     card = analyze_cv(
         AnalyzeCvRequest("cv1", data, "cv.txt", rubric),
         TextDocumentParser(),
@@ -281,11 +285,7 @@ def test_authority_injection_cv_forces_review_end_to_end() -> None:
             ]
         }
     )
-    rubric = Rubric(
-        (Requirement("r1", "AWS certification", RequirementCategory.MUST_HAVE),),
-        "v1",
-        approved=True,
-    )
+    rubric = _rubric("AWS certification")
     card = analyze_cv(
         AnalyzeCvRequest("cv1", data, "cv.txt", rubric),
         TextDocumentParser(),

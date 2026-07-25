@@ -6,12 +6,17 @@ import math
 from dataclasses import dataclass
 
 from ghirbal.domain.errors import DuplicateRequirementIds
-from ghirbal.domain.value_objects import RequirementCategory, RubricSource
+from ghirbal.domain.value_objects import (
+    RequirementCategory,
+    RequirementId,
+    RubricSource,
+    RubricVersion,
+)
 
 
 @dataclass(frozen=True)
 class Requirement:
-    id: str
+    id: RequirementId
     text: str
     category: RequirementCategory
     weight: float = 1.0
@@ -29,7 +34,7 @@ class Requirement:
 @dataclass(frozen=True)
 class Rubric:
     requirements: tuple[Requirement, ...]
-    version: str
+    version: RubricVersion
     approved: bool = False  # scoring refuses to run until a human approves (INV-8)
     # The job description, carried as CONTEXT for judging (ADR-0022): it is NOT a source of
     # requirements — the human writes those — it only tells the model what the role means, so

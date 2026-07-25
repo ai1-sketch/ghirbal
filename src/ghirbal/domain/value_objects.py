@@ -8,6 +8,14 @@ from enum import Enum
 from typing import NewType
 
 BlockId = NewType("BlockId", str)
+# The other domain identifiers, each its own zero-cost typing alias (R-CODE-2, banned-smells:
+# primitive obsession -> NewType). requirement_id ("R1") and block_id ("B1") flow through the SAME
+# score_cv functions as near-identical short strings, so a swapped id is exactly what pyright could
+# not catch while all were bare str. A NewType(str) IS the str at runtime, so nothing changes.
+RequirementId = NewType("RequirementId", str)  # a rubric requirement's id ("R1")
+CvId = NewType("CvId", str)  # the candidate/CV identity a scorecard is for
+RubricVersion = NewType("RubricVersion", str)  # a rubric's content-hash version (INV-6)
+ScorecardId = NewType("ScorecardId", str)  # the stored scorecard's row id
 
 # The "no hash" sentinel: a model file's SHA-256 is 64 hex chars, so all-zeros can never collide
 # with a real digest. Single-sourced here (settings default, the supervisor's mismatch-skip, the
@@ -116,7 +124,7 @@ _MAX_PERCENT = 100.0
 
 @dataclass(frozen=True)
 class RequirementResult:
-    requirement_id: str
+    requirement_id: RequirementId
     category: RequirementCategory
     verdict: Verdict
     weight: float = 1.0

@@ -7,9 +7,12 @@ from dataclasses import dataclass
 from ghirbal.domain.value_objects import (
     BlockId,
     Coverage,
+    CvId,
     GroundingRegime,
     ProvenanceTrust,
+    RequirementId,
     ReviewReason,
+    RubricVersion,
     Verdict,
     requires_evidence,
 )
@@ -29,7 +32,7 @@ class Provenance:
 
     model_id: str
     model_sha256: str
-    rubric_version: str
+    rubric_version: RubricVersion  # real domain id (Rubric.version), typed across the boundary
     prompt_version: str
     schema_version: str
     model_trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED
@@ -42,7 +45,7 @@ class Provenance:
 
 @dataclass(frozen=True)
 class ScoredRequirement:
-    requirement_id: str
+    requirement_id: RequirementId
     verdict: Verdict
     evidence_block_ids: tuple[BlockId, ...]  # validated anchors only (INV-3)
     evidence_quotes: tuple[str, ...]  # the anchored block TEXTS — the applicant's claim (INV-3)
@@ -63,7 +66,7 @@ class ScoredRequirement:
 
 @dataclass(frozen=True)
 class Scorecard:
-    cv_id: str
+    cv_id: CvId
     scored: tuple[ScoredRequirement, ...]
     coverage: Coverage
     provenance: Provenance

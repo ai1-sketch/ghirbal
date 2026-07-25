@@ -15,18 +15,27 @@ from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRep
 from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.domain.errors import CorruptScorecard, PersistenceError
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    Coverage,
+    CvId,
+    RequirementId,
+    RubricVersion,
+    Verdict,
+)
 
 
 def _sample() -> Scorecard:
     return Scorecard(
-        cv_id="cv1",
+        cv_id=CvId("cv1"),
         scored=(
-            ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("Python for 6 years",)),
-            ScoredRequirement("r2", Verdict.UNASSESSABLE, (), ()),
+            ScoredRequirement(
+                RequirementId("r1"), Verdict.SUPPORTED, (BlockId("B1"),), ("Python for 6 years",)
+            ),
+            ScoredRequirement(RequirementId("r2"), Verdict.UNASSESSABLE, (), ()),
         ),
         coverage=Coverage(percent=50.0, assessed=1, unassessable=1, must_have_gap=False),
-        provenance=Provenance("fake", "0" * 64, "v1", "1", "1"),
+        provenance=Provenance("fake", "0" * 64, RubricVersion("v1"), "1", "1"),
         needs_review=True,
     )
 
