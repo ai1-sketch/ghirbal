@@ -46,7 +46,7 @@ from ghirbal.application.ports.repository import ScorecardRepository
 from ghirbal.application.ports.rubric_store import RubricStore
 from ghirbal.application.use_cases.batch_runner import BatchJobRunner
 from ghirbal.application.use_cases.batch_score import AnalysisPorts, Band
-from ghirbal.domain.limits import LOOPBACK_HOSTS
+from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_CV_BYTES
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource, Verdict
 
 _DEFAULT_HOSTS = list(LOOPBACK_HOSTS)  # single-sourced from domain.limits (SSOT audit)
@@ -75,8 +75,14 @@ def _register_routes(api: FastAPI, deps: Deps, csrf_token: str) -> None:
         return HTMLResponse(index_html)
 
     @api.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health() -> Response:
+        # A REAL liveness probe (F008): ask the injected backend (the port method — works for the
+        # fake AND the real llama-server, which GETs its /health). 200 when the model can serve, 503
+        # when it can't. A fixed body only — never the backend's internals (R-PII-1); the supervisor
+        # auto-restart monitor is a separate bootstrap concern, this endpoint just tells the truth.
+        if deps.backend.health():
+            return JSONResponse({"status": "ok"})
+        return JSONResponse({"status": "unavailable"}, status_code=503)
 
     register_rubric_routes(api, deps)
     register_analysis_routes(api, deps)
@@ -106,7 +112,7 @@ async def _secure_error(_request: Request, _exc: Exception) -> Response:
     )
 
 
-def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-config knobs
+def create_app(  # noqa: PLR0913 — composition root: five ports + three edge-config knobs
     parser: DocumentParser,
     backend: InferenceBackend,
     repo: ScorecardRepository,
@@ -115,6 +121,9 @@ def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-con
     entailment: EntailmentChecker | None = None,
     allowed_hosts: list[str] | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
+    # The per-CV byte budget (GHIRBAL_MAX_CV_BYTES). Defaults to the domain constant so nothing else
+    # breaks; composition passes settings.max_cv_bytes so ONE limit governs admission AND parsing.
+    max_cv_bytes: int = MAX_CV_BYTES,
 ) -> FastAPI:
     hosts = allowed_hosts if allowed_hosts is not None else list(_DEFAULT_HOSTS)
     api = FastAPI(title="Ghirbal", docs_url=None, redoc_url=None, openapi_url=None)
@@ -132,5 +141,6 @@ def create_app(  # noqa: PLR0913 — composition root: five ports + two edge-con
     # BaseHTTPMiddleware guards (which mishandle an early response); it logs its own 413.
     api.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
     runner = BatchJobRunner(AnalysisPorts(parser, backend, repo, entailment))  # bounds live jobs
-    _register_routes(api, Deps(parser, backend, repo, rubric_store, runner, entailment), csrf_token)
+    deps = Deps(parser, backend, repo, rubric_store, runner, entailment, max_cv_bytes=max_cv_bytes)
+    _register_routes(api, deps, csrf_token)
     return api

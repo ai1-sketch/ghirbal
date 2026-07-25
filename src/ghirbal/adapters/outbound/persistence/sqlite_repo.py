@@ -31,6 +31,9 @@ _INSERT = (
     "(id, cv_id, created_at, schema_version, needs_review, coverage_percent, payload_json, "
     "owner_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
+# Owner-scoped like get: a session can only erase what it owns (R-ARCH-12), so a shared store stays
+# isolated. rowcount>0 tells the caller a row actually existed (True) vs. nothing to delete (False).
+_DELETE = "DELETE FROM scorecards WHERE id = ? AND owner_key = ?"
 
 
 class SqliteScorecardRepository:
@@ -88,6 +91,19 @@ class SqliteScorecardRepository:
         if schema_version != int(SERDE_SCHEMA_VERSION):
             raise CorruptScorecard(f"unsupported scorecard schema_version {schema_version!r}")
         return scorecard_from_json(payload_json)
+
+    def delete(self, scorecard_id: str) -> bool:
+        # Real PII erasure (F004/F037, R-PII-1): the row's payload holds the evidence quotes lifted
+        # from the CV, so this physically removes them. commit-or-rollback like save — a failed
+        # delete never leaves an open write transaction (R-DATA-3). rowcount>0 iff a row existed.
+        with self._lock:
+            try:
+                with self._conn:
+                    cursor = self._conn.execute(_DELETE, (scorecard_id, self._owner))
+            except sqlite3.Error as exc:
+                # R-ARCH-2: the port never leaks a library exception — same typed category as save.
+                raise PersistenceError("scorecard could not be deleted") from exc
+        return cursor.rowcount > 0
 
     def close(self) -> None:
         with self._lock:

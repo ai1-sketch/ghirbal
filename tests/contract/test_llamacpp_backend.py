@@ -205,6 +205,23 @@ def test_default_client_ignores_an_ambient_proxy_so_the_prompt_stays_on_box(
     assert backend.health() is False
 
 
+def test_ctor_timeout_is_applied_to_the_client() -> None:
+    # F068: composition passes settings.inference_timeout_seconds into this ctor; the value must
+    # reach the httpx client's read timeout (the seam that bounds one inference round trip). Built
+    # with a MockTransport so no network call is made — the client is inspected, never used.
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": "{}"})
+
+    backend = LlamaCppBackend(
+        "http://127.0.0.1:9999",
+        "gemma-test",
+        "a" * 64,
+        transport=httpx.MockTransport(handler),
+        timeout=5.0,
+    )
+    assert backend._client.timeout.read == 5.0  # noqa: SLF001 — white-box: pins the wiring seam
+
+
 def test_the_client_is_always_ours_and_trust_env_false_even_with_an_injected_transport() -> None:
     # INV-1 is now STRUCTURAL: the backend builds its own client, so an injected transport (tests)
     # can never smuggle in a trust_env=True (proxy-reading) client. A caller CANNOT pass a whole

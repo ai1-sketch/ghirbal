@@ -23,6 +23,10 @@ class InMemoryScorecardRepository:
     def get(self, scorecard_id: str) -> Scorecard | None:
         return self._store.get(scorecard_id)
 
+    def delete(self, scorecard_id: str) -> bool:
+        # Mirror the sqlite contract: True iff a row existed, idempotent otherwise (the port).
+        return self._store.pop(scorecard_id, None) is not None
+
 
 class InMemoryRubricStore:
     def __init__(self) -> None:

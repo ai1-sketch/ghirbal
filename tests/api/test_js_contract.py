@@ -115,6 +115,10 @@ _JS_IGNORES = {
     "extractor",
     "input_hash",
     "approved",
+    # Server-only (F032/F036): the JobFailure cause on a FAILED batch. The poller branches on
+    # `status`, not this field — it is stamped for the durable record / a future localised message,
+    # so it is a reviewed server-only exception like the provenance fields above.
+    "failure",
 }
 
 _RESPONSE_DTOS = [

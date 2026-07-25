@@ -95,6 +95,20 @@ def test_parse_timeout_must_be_finite_and_positive() -> None:
             Settings(parse_timeout_seconds=timeout)
 
 
+def test_inference_timeout_must_be_finite_and_positive() -> None:
+    # F068/R-SEC-2: the inference HTTP hard wall is now a settings knob. Zero/negative would make
+    # every inference fail instantly; NaN/inf would remove the wall so a wedged server hangs.
+    for timeout in (0.0, -1.0, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(inference_timeout_seconds=timeout)
+
+
+def test_inference_timeout_defaults_to_120_and_accepts_a_positive_override() -> None:
+    # The default matches the backend ctor default (F068); a positive override is honoured.
+    assert Settings().inference_timeout_seconds == 120.0
+    assert Settings(inference_timeout_seconds=5.0).inference_timeout_seconds == 5.0
+
+
 def test_non_positive_model_context_size_is_rejected() -> None:
     # R-SEC-2: an unusable context budget must fail before model process construction.
     for context_size in (-1, 0):

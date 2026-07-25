@@ -129,6 +129,7 @@ def build_application(
             trust=_sha_trust(settings, supervisor_hashed=supervisor_hashed),
             model_quantization=_model_quantization(settings),
             llama_cpp_build=_llama_cpp_build(settings, supervisor_hashed=supervisor_hashed),
+            timeout=settings.inference_timeout_seconds,  # F068: operator knob, not a hardcode
         )
         closables.append(llamacpp)
         backend: InferenceBackend = llamacpp
@@ -171,6 +172,7 @@ def build_application(
             rubric_store,
             entailment=entailment,
             allowed_hosts=settings.allowed_hosts,
+            max_cv_bytes=settings.max_cv_bytes,  # F033: ONE budget governs admission AND parsing
         )
         return Application(settings=settings, api=api, closables=tuple(closables))
     except Exception:

@@ -33,14 +33,28 @@ MAX_BATCH_CVS = 500  # per-batch CV count budget (R-SEC-2)
 # Injected as a <meta> like MAX_BATCH_CVS so the client threshold can't drift from the server's.
 TEST_GATE_MIN_CVS = 5
 
-# Binary (PDF/DOCX) upload budgets (ADR-0019). MAX_CV_BYTES is single-sourced in domain.limits (the
-# parsers and Settings import the same value — no drift). MAX_CV_B64_CHARS bounds the base64 field
-# before any decode is allocated (4 base64 chars per 3 bytes, rounded up). These are PER-CV budgets
-# enforced in _cv_bytes (app.py), NOT pydantic field caps: a DTO cap would reject the whole /batch
-# when one CV is oversize, dropping the rest (INV-5, red-team D2). The aggregate request body is
-# bounded separately by BodySizeLimitMiddleware.
-MAX_CV_B64_CHARS = 4 * ((MAX_CV_BYTES + 2) // 3)
+# Binary (PDF/DOCX) upload budgets (ADR-0019). The AUTHORITATIVE per-CV byte budget is the operator
+# knob GHIRBAL_MAX_CV_BYTES (settings.max_cv_bytes): create_app threads it into admission (cv_bytes)
+# AND the parsers so ONE limit governs both (F033). MAX_CV_BYTES here is only the DEFAULT the domain
+# publishes, used when no override is threaded. These are PER-CV budgets, NOT pydantic field caps: a
+# DTO cap would reject the whole /batch when one CV is oversize, dropping the rest (INV-5, red-team
+# D2). The aggregate request body is bounded separately by BodySizeLimitMiddleware.
 _BASE64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+
+def b64_char_cap(max_cv_bytes: int) -> int:
+    """The base64-char ceiling for a byte budget — 4 chars per 3 bytes, rounded up.
+
+    Bounds the ``content_b64`` field BEFORE any decode is allocated. The ONE authority for the
+    formula so the admission decoder (cv_bytes) and the batch pre-decode sizing can never diverge on
+    the per-CV budget (F042/F033).
+    """
+    return 4 * ((max_cv_bytes + 2) // 3)
+
+
+# The base64-char cap for the DEFAULT byte budget — the value admission uses when create_app is left
+# on its default (no operator override). The per-request cap is recomputed from the threaded budget.
+MAX_CV_B64_CHARS = b64_char_cap(MAX_CV_BYTES)
 
 # An aggregate in-flight WIRE-byte ceiling, not a resident-memory guarantee. BodySizeLimitMiddleware
 # counts bytes across concurrent requests as they arrive; JSON strings, pydantic objects, and up to
@@ -235,7 +249,7 @@ class BatchRequest(BaseModel):
     cvs: list[BatchCvIn] = Field(min_length=1, max_length=MAX_BATCH_CVS)
 
 
-def _declared_cv_decoded_bytes(item: BatchCvIn) -> int:
+def _declared_cv_decoded_bytes(item: BatchCvIn, max_cv_bytes: int) -> int:
     """Decoded-size upper bound without allocating a base64 result; invalid items stay per-item."""
     if (item.content is None) == (item.content_b64 is None):
         return 0
@@ -246,13 +260,13 @@ def _declared_cv_decoded_bytes(item: BatchCvIn) -> int:
             return len(item.content.encode("utf-8"))
         except UnicodeEncodeError:
             return 0  # same per-item failure path as _cv_bytes (INV-4/5)
-    return _declared_base64_decoded_bytes(item.content_b64 or "")
+    return _declared_base64_decoded_bytes(item.content_b64 or "", max_cv_bytes)
 
 
-def _declared_base64_decoded_bytes(encoded: str) -> int:
+def _declared_base64_decoded_bytes(encoded: str, max_cv_bytes: int) -> int:
     """Exact for valid base64; a safe allocation upper bound for malformed input."""
     b64_chars = len(encoded)
-    if b64_chars > MAX_CV_B64_CHARS:
+    if b64_chars > b64_char_cap(max_cv_bytes):
         return 0  # _cv_bytes rejects before decode; it consumes no decoded-byte budget
     upper_bound = 3 * ((b64_chars + 3) // 4)
     if b64_chars % 4:
@@ -266,11 +280,16 @@ def _declared_base64_decoded_bytes(encoded: str) -> int:
     return max(0, (b64_chars // 4) * 3 - padding)
 
 
-def declared_batch_decoded_bytes(cvs: list[BatchCvIn]) -> int:
-    """Sum the bytes a valid batch could decode before any base64 decode is attempted."""
+def declared_batch_decoded_bytes(cvs: list[BatchCvIn], max_cv_bytes: int) -> int:
+    """Sum the bytes a valid batch could decode before any base64 decode is attempted.
+
+    Uses the SAME per-CV byte budget the admission decoder (cv_bytes) enforces, so an item this
+    preflight ignores (over the per-CV cap -> a downstream review row) is exactly the one cv_bytes
+    would reject — no drift between the aggregate-413 estimate and reality (F033/F042).
+    """
     total = 0
     for cv in cvs:
-        total += _declared_cv_decoded_bytes(cv)
+        total += _declared_cv_decoded_bytes(cv, max_cv_bytes)
         if total > MAX_BATCH_DECODED_BYTES:
             return total  # enough for the HTTP 413 decision; do no more hostile-input work
     return total
@@ -300,6 +319,10 @@ class BatchStatusOut(BaseModel):
     status: str
     done: int
     total: int
+    # A JobFailure value ("model_unavailable" | "internal") when status is "failed", else None — so
+    # the client can tell the model server going away (retry once it's back) from an internal crash
+    # (F032/F036). Server-only for now: the poller branches on status, not this field (JS-contract).
+    failure: str | None
     items: list[BatchItemOut]
 
 
@@ -309,6 +332,7 @@ def batch_status_to_out(snap: BatchJobSnapshot) -> BatchStatusOut:
         status=snap.status,
         done=snap.done,
         total=snap.total,
+        failure=snap.failure,
         items=[
             BatchItemOut(
                 cv_id=i.cv_id,

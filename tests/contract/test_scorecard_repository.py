@@ -144,3 +144,51 @@ def test_unsupported_schema_version_fails_closed(tmp_path: Path) -> None:
     repo._conn.commit()
     with pytest.raises(CorruptScorecard):
         repo.get(scorecard_id)
+
+
+def test_delete_removes_the_row_and_is_idempotent(repo: ScorecardRepository) -> None:
+    # F004/F037: real PII erasure. delete() returns True the first time (a row existed), the record
+    # is then gone (get -> None), and a second delete is an idempotent no-op returning False.
+    scorecard_id = repo.save(_sample())
+    assert repo.delete(scorecard_id) is True
+    assert repo.get(scorecard_id) is None
+    assert repo.delete(scorecard_id) is False  # already gone -> False, never an error
+
+
+def test_delete_missing_returns_false(repo: ScorecardRepository) -> None:
+    assert repo.delete("does-not-exist") is False
+
+
+def test_sqlite_delete_wraps_and_rolls_back_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A storage fault on delete must cross the port as the typed PersistenceError (R-ARCH-2), and
+    # the failed statement must ROLL BACK — no dangling write transaction (R-DATA-3), like save. A
+    # BEFORE DELETE trigger stands in for the driver fault.
+    repo = SqliteScorecardRepository(tmp_path / "failed-delete.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.executescript(
+        "CREATE TRIGGER reject_delete BEFORE DELETE ON scorecards "
+        "BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;"
+    )
+
+    with pytest.raises(PersistenceError) as error:
+        repo.delete(scorecard_id)
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert repo._conn.in_transaction is False  # rolled back — no dangling write transaction
+    assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (1,)  # row survived
+    repo.close()
+
+
+def test_sqlite_delete_is_owner_scoped(tmp_path: Path) -> None:
+    # R-ARCH-12: a session can only erase what it owns. Owner B cannot delete owner A's row (returns
+    # False, the row stays); owner A then deletes its own row (True). A shared store stays isolated.
+    db_path = tmp_path / "owners.db"
+    repo_a = SqliteScorecardRepository(db_path, owner_key="owner-a")
+    repo_b = SqliteScorecardRepository(db_path, owner_key="owner-b")
+    scorecard_id = repo_a.save(_sample())
+
+    assert repo_b.delete(scorecard_id) is False  # not B's row -> no-op
+    assert repo_a.get(scorecard_id) is not None  # A's row untouched
+    assert repo_a.delete(scorecard_id) is True
+    assert repo_a.get(scorecard_id) is None
+    repo_a.close()
+    repo_b.close()

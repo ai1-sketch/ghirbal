@@ -68,6 +68,10 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"  # -> GHIRBAL_LOG_LEVEL; DEBUG..CRITICAL (ADR-0020)
     parse_timeout_seconds: float = 10.0  # hard wall for a binary parse in its subprocess (ADR-0019)
+    # Hard wall for one inference HTTP round trip to the local llama-server (F068). 120 matches the
+    # backend ctor default; composition passes this so an operator can widen it for a slow CPU box
+    # or tighten it, instead of it being hardcoded in the adapter.
+    inference_timeout_seconds: float = 120.0
 
     # Managed model runtime (ADR-0021). model_path set -> the app starts + supervises a local
     # llama-server; empty -> the fake backend (or a manually-run server via inference_url).
@@ -122,6 +126,18 @@ class Settings(BaseSettings):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(
                 "parse_timeout_seconds must be finite and positive "
+                f"(R-CFG-1, R-SEC-2); got {value!r}"
+            )
+        return value
+
+    @field_validator("inference_timeout_seconds")
+    @classmethod
+    def _positive_finite_inference_timeout(cls, value: float) -> float:
+        # Zero/negative would make every inference fail instantly; NaN/inf removes the hard wall so
+        # a wedged server hangs the request forever (R-CFG-1, R-SEC-2), like the parse timeout.
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(
+                "inference_timeout_seconds must be finite and positive "
                 f"(R-CFG-1, R-SEC-2); got {value!r}"
             )
         return value
