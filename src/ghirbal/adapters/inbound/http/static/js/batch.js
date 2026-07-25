@@ -7,14 +7,17 @@ import { maxBatchBytes, maxBatchCvs } from "./config.js";
 import { cvsEl } from "./dom.js";
 import { renderFailure, renderResults, renderRunning } from "./results.js";
 import { terminalIntent } from "./terminal.js";
+import { overBatchBytes, overBatchCap, readFilesSequential, readOne } from "./upload.js";
 import {
+  BATCH_COMPLETE_FAILED,
+  BATCH_POLL_FAILED,
+  BATCH_START_FAILED,
+  BATCH_TOO_BIG_MSG,
+  LOCAL_CONNECTION_ERROR,
+  PICK_AT_LEAST_ONE_CV,
+  SESSION_STALE_MSG,
   batchCapMessage,
-  overBatchBytes,
-  overBatchCap,
-  readFilesSequential,
-  readOne,
-} from "./upload.js";
-import { BATCH_TOO_BIG_MSG, SESSION_STALE_MSG } from "./vocab.js";
+} from "./vocab.js";
 
 // The ONE INV-8 approval call — the only way a stored rubric becomes scorable (ADR-0016). Returns ok.
 export async function approveRubric(version) {
@@ -75,7 +78,7 @@ export async function analyzeAll(version, isCurrent, onRestart) {
   const cvs = await readFiles(files);
   if (!isCurrent()) return; // superseded during the file read — drop, paint nothing
   if (!cvs.length) {
-    renderFailure("اختر ملف سيرة واحدًا على الأقل.", { retryable: false });
+    renderFailure(PICK_AT_LEAST_ONE_CV, { retryable: false });
     return;
   }
   try {
@@ -89,7 +92,7 @@ export async function analyzeAll(version, isCurrent, onRestart) {
         renderFailure(SESSION_STALE_MSG, { retryable: false });
         return;
       }
-      const msg = start.status === 413 ? BATCH_TOO_BIG_MSG : "تعذّر بدء الفرز.";
+      const msg = start.status === 413 ? BATCH_TOO_BIG_MSG : BATCH_START_FAILED;
       renderFailure(msg, { retryable: start.status !== 413 });
       return;
     }
@@ -99,7 +102,7 @@ export async function analyzeAll(version, isCurrent, onRestart) {
     const st = await pollBatch(jobId, isCurrent, setProgress);
     if (st && isCurrent()) renderTerminal(st);
   } catch {
-    if (isCurrent()) renderFailure("خطأ في الاتصال المحلي.");
+    if (isCurrent()) renderFailure(LOCAL_CONNECTION_ERROR);
   }
 }
 
@@ -113,7 +116,7 @@ function renderTerminal(st) {
     renderResults(st.items, { notice: intent.notice, alert: intent.alert });
     return;
   }
-  renderFailure("تعذّر إكمال الفرز."); // internal/unknown failure — no trustworthy partial roster
+  renderFailure(BATCH_COMPLETE_FAILED); // internal/unknown failure — no trustworthy partial roster
 }
 
 // Read the selection ONE FILE AT A TIME (upload.js), so we never hold every file's bytes in memory at
@@ -134,7 +137,7 @@ async function pollBatch(jobId, isCurrent, setProgress) {
         renderFailure(SESSION_STALE_MSG, { retryable: false }); // stale token, not a retry (F069)
         return null;
       }
-      renderFailure("تعذّرت متابعة الفرز."); // job gone — never spin, never dead-end (INV-4/5)
+      renderFailure(BATCH_POLL_FAILED); // job gone — never spin, never dead-end (INV-4/5)
       return null;
     }
     const st = await resp.json();

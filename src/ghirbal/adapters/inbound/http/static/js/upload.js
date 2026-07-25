@@ -24,10 +24,6 @@ export function overBatchBytes(files, maxBytes) {
   return total > maxBytes;
 }
 
-export function batchCapMessage(count, max) {
-  return "اخترت " + count + " ملفًا؛ الحد الأقصى " + max + " سيرة في الدفعة الواحدة — اختر " + max + " أو أقل.";
-}
-
 // Read ONE file's raw bytes and base64-encode them for upload. content_b64 becomes "" on ANY failure
 // — a read error (onerror) OR a throw INSIDE onload — so the promise ALWAYS settles and that one file
 // becomes an honest fail-closed review row (INV-4/5), never an unsettled promise that hangs the whole

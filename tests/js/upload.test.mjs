@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 
 import {
   acceptDrop,
-  batchCapMessage,
   overBatchBytes,
   overBatchCap,
   readFilesSequential,
@@ -16,11 +15,6 @@ test("overBatchCap: max is allowed, max+1 is not (matches server len <= max)", (
   assert.equal(overBatchCap(499, 500), false);
   assert.equal(overBatchCap(500, 500), false); // the cap itself is fine
   assert.equal(overBatchCap(501, 500), true); // one over -> refused
-});
-
-test("batchCapMessage names the actual count and the cap", () => {
-  const m = batchCapMessage(600, 500);
-  assert.ok(m.includes("600") && m.includes("500"));
 });
 
 test("readFilesSequential reads ONE file at a time (never concurrently)", async () => {

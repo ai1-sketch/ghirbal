@@ -1,7 +1,7 @@
 // Full-roster CSV export (client-side, offline — INV-1). csvCell/toCsv are pure (no DOM) so they are
 // unit-tested under node --test (Fix C); only exportCsv touches the DOM to trigger the download.
 
-import { BAND_AR, CSV_HEADERS, ERROR_AR, percentText } from "./vocab.js";
+import { BAND_AR, CSV_HEADERS, ERROR_AR, EXPORT_FAILED, NO, YES, exportedNotice, percentText } from "./vocab.js";
 
 // One cell: neutralize a spreadsheet formula/DDE first (a filename is attacker-influenced, INV-7),
 // THEN apply RFC-4180 quoting. Order matters — guarding after quoting would hide the leading char.
@@ -23,8 +23,8 @@ export function toCsv(items) {
         it.cv_id,
         BAND_AR[it.band] || it.band,
         pct, // blank for a null/unreadable coverage — never 0 (INV-4)
-        s ? (s.needs_review ? "نعم" : "لا") : "",
-        s ? (s.must_have_gap ? "نعم" : "لا") : "",
+        s ? (s.needs_review ? YES : NO) : "",
+        s ? (s.must_have_gap ? YES : NO) : "",
         // Honest per-cause note (F036): map the server's error category to its Arabic label, matching
         // the roster chip — a storage/model row must not read as "unreadable". Unknown token falls
         // back verbatim so a cause is never dropped from the export (INV-5).
@@ -44,7 +44,7 @@ export function exportCsv(items, status) {
   try {
     csv = toCsv(items);
   } catch {
-    status.textContent = "تعذّر التصدير.";
+    status.textContent = EXPORT_FAILED;
     return;
   }
   // A UTF-8 BOM so Excel renders the Arabic correctly; a Blob, never a network call (INV-1).
@@ -57,5 +57,5 @@ export function exportCsv(items, status) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-  status.textContent = "صُدِّرت " + items.length + " من " + items.length + " — القائمة كاملة.";
+  status.textContent = exportedNotice(items.length);
 }

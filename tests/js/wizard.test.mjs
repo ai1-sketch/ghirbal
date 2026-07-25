@@ -8,6 +8,8 @@ import {
   reduce,
   hasAtLeastOneCriterion,
   criteriaAreSuggested,
+  criteriaSuggestedSignal,
+  forceCriteria,
   showTest,
   canStart,
 } from "../../src/ghirbal/adapters/inbound/http/static/js/wizard.js";
@@ -316,4 +318,55 @@ test("restart returns a fresh context", () => {
 test("an unknown event is a no-op", () => {
   const c = initialContext();
   assert.deepEqual(reduce(c, ev("nope")).ctx, c);
+});
+
+// ---- F015/F084: the wrong-box override is a reducer flow rule (arm / scope / clear / consume) -------
+
+test("the override starts disarmed", () => {
+  assert.equal(initialContext().wrongBoxWarned, false);
+});
+
+test("a wrong-box (document) assemble result ARMS the override without leaving the edit screen", () => {
+  const c = { ...initialContext(), screen: "criteriaEdit", must: "a whole CV pasted into the box" };
+  const r = reduce(c, ev("assembleResult", { isDocument: true })).ctx;
+  assert.equal(r.screen, "criteriaEdit"); // stays put to show the warning
+  assert.equal(r.wrongBoxWarned, true); // armed: pressing «review» again now forces it through (INV-8)
+});
+
+test("the armed override forces assembly AND drops the criteria_suggested claim (never conflated, ADR-0015)", () => {
+  const suggested = { must: "A", nice: "" };
+  const base = { ...initialContext(), screen: "criteriaEdit", suggested, must: "A", nice: "" };
+  assert.equal(criteriaSuggestedSignal(base), true); // untouched suggestion => server may skip classify
+  assert.equal(forceCriteria(base), false);
+  const armed = reduce(base, ev("assembleResult", { isDocument: true })).ctx;
+  assert.equal(forceCriteria(armed), true); // the human override
+  assert.equal(criteriaSuggestedSignal(armed), false); // must NOT also claim "suggested" while forcing
+});
+
+test("editing the criteria CLEARS a pending override (any edit re-arms the classify)", () => {
+  const armed = { ...initialContext(), screen: "criteriaEdit", wrongBoxWarned: true, must: "x" };
+  const edited = reduce(armed, ev("criteriaChanged", { must: "x y", nice: "" })).ctx;
+  assert.equal(edited.wrongBoxWarned, false);
+});
+
+test("leaving the edit screen disarms the override — it is scoped to that screen", () => {
+  const armed = { ...initialContext(), screen: "criteriaEdit", wrongBoxWarned: true, must: "x" };
+  assert.equal(reduce(armed, ev("back")).ctx.wrongBoxWarned, false); // navigation to jd disarms it
+});
+
+test("a clean assemble CONSUMES the override and advances to review", () => {
+  const armed = { ...initialContext(), screen: "criteriaEdit", wrongBoxWarned: true, must: "x" };
+  const r = reduce(
+    armed,
+    ev("assembleResult", { isDocument: false, version: "v2", requirements: [{ id: "r1" }] }),
+  ).ctx;
+  assert.equal(r.screen, "criteriaReview");
+  assert.equal(r.wrongBoxWarned, false); // cleared on a successful assemble
+});
+
+test("a stale wrong-box result off the edit screen never arms the override", () => {
+  const onReview = { ...initialContext(), screen: "criteriaReview", rubricVersion: "v1" };
+  const r = reduce(onReview, ev("assembleResult", { isDocument: true })).ctx;
+  assert.equal(r.wrongBoxWarned, false); // the screen guard returns before arming
+  assert.equal(r.screen, "criteriaReview");
 });

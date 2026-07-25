@@ -4,7 +4,7 @@
 import { getJson } from "./api.js";
 import { chip } from "./dom.js";
 import { rubricById } from "./state.js";
-import { VERDICT_AR } from "./vocab.js";
+import { EVIDENCE_FAILED, LOADING_EVIDENCE, VERDICT_AR } from "./vocab.js";
 
 // Turn a scored row into an expandable one: a caret + a lazily-loaded detail panel.
 export function attachEvidence(item, wrap, row) {
@@ -43,7 +43,7 @@ async function toggleDetail(item, row, detail, caret) {
 
 async function loadEvidence(item, detail) {
   detail.dataset.loaded = "1"; // set before the await so a fast double-click can't double-fetch
-  detail.textContent = "يقرأ الأدلّة…";
+  detail.textContent = LOADING_EVIDENCE;
   try {
     const resp = await getJson("/scorecard/" + item.scorecard_id);
     if (!resp.ok) throw new Error("scorecard unreadable");
@@ -56,7 +56,7 @@ async function loadEvidence(item, detail) {
     detail.textContent = "";
     const err = document.createElement("p");
     err.className = "review";
-    err.textContent = "تعذّرت قراءة الأدلّة.";
+    err.textContent = EVIDENCE_FAILED;
     detail.appendChild(err);
   }
 }

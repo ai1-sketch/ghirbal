@@ -21,6 +21,11 @@ export function initialContext() {
     requirements: [], // the assembled criteria, shown on the review screen
     rubricApproved: false, // the ONE INV-8 gate; only an approve response sets this
     tested: false,
+    // The wrong-box override (F015/F084): a document-shaped criteria box makes assemble WARN instead of
+    // advancing; this arms so the NEXT assemble forces it through (the human decides, INV-8). Scoped to
+    // the edit screen — leaving it or editing the boxes disarms it. Owned here, not the controller, so
+    // the whole arm/scope/clear/consume cycle is a pure, node-tested flow rule (ADR-0024).
+    wrongBoxWarned: false,
   };
 }
 
@@ -42,6 +47,18 @@ export function showTest(ctx, testGate) {
   return ctx.nCvs > testGate;
 }
 
+// The two rubric-request origin signals, derived PURELY from ctx (ADR-0024/0015). force_criteria is the
+// human's wrong-box override; criteria_suggested may let the server SKIP the wrong-box classify — but
+// ONLY when not overriding AND the boxes are still byte-identical to the suggestion. Kept here, not in
+// the controller, so the "never conflate the override with the honest-origin signal" coupling ADR-0015
+// warns about is one pure, node-tested rule rather than two lines of controller arithmetic.
+export function forceCriteria(ctx) {
+  return ctx.wrongBoxWarned;
+}
+export function criteriaSuggestedSignal(ctx) {
+  return !ctx.wrongBoxWarned && criteriaAreSuggested(ctx);
+}
+
 export function canStart(ctx, testGate) {
   return ctx.rubricApproved && (!showTest(ctx, testGate) || ctx.tested);
 }
@@ -49,7 +66,8 @@ export function canStart(ctx, testGate) {
 // Changing a score-affecting input invalidates everything downstream (INV-8, ADR-0024): a stale
 // approved version must never be scored, nor may its quick-test preview survive.
 function _invalidateRubric(ctx) {
-  return { ...ctx, rubricVersion: null, requirements: [], rubricApproved: false, tested: false };
+  // A score-affecting edit also disarms a pending wrong-box override (any edit re-arms the classify).
+  return { ...ctx, rubricVersion: null, requirements: [], rubricApproved: false, tested: false, wrongBoxWarned: false };
 }
 
 // When the JD that produced a suggestion is changed or abandoned, drop the now-stale suggested criteria
@@ -134,9 +152,18 @@ const HANDLERS = {
 
   assembleResult: (ctx, e) => {
     if (ctx.screen !== "criteriaEdit") return { ctx }; // a stale assemble result is ignored
-    if (e.isDocument) return { ctx }; // stay; the screen shows the wrong-box warning + an override
+    // The box looks like a whole document, not a criteria list: stay and ARM the override so pressing
+    // "review" again forces it through (the controller shows the warning note). Consumed by the next
+    // assemble, disarmed by any edit/navigation (see _invalidateRubric + reduce's screen scope).
+    if (e.isDocument) return { ctx: { ...ctx, wrongBoxWarned: true } };
     return {
-      ctx: { ...ctx, screen: "criteriaReview", rubricVersion: e.version, requirements: e.requirements ?? [] },
+      ctx: {
+        ...ctx,
+        screen: "criteriaReview",
+        rubricVersion: e.version,
+        requirements: e.requirements ?? [],
+        wrongBoxWarned: false, // a clean assemble consumes/clears any pending override
+      },
     };
   },
 
@@ -171,5 +198,10 @@ function _back(screen) {
 export function reduce(ctx, event) {
   const handler = HANDLERS[event.type];
   const next = handler ? handler(ctx, event) : { ctx };
-  return { ctx: next.ctx, effect: next.effect ?? null };
+  let c = next.ctx;
+  // The wrong-box override is scoped to the edit screen: any navigation off it disarms the override,
+  // just as it is consumed only by a re-assemble ON that screen. One central rule mirrors the line the
+  // controller used to run on every dispatch, now pure + node-tested (F015/F084).
+  if (c.screen !== "criteriaEdit" && c.wrongBoxWarned) c = { ...c, wrongBoxWarned: false };
+  return { ctx: c, effect: next.effect ?? null };
 }

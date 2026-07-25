@@ -3,14 +3,20 @@
 
 import { announce, button, chip, resultEl } from "./dom.js";
 import {
+  BAND_EMPTY,
   ERROR_AR,
+  EXPORT_LABEL,
+  RETRY_LABEL,
   RUNNING_TITLE,
+  RUN_STARTING,
   SECTIONS,
   START_OVER_LABEL,
   STOPPING_LABEL,
   STOP_LABEL,
   completedNotice,
   percentText,
+  progressText,
+  resultsHeader,
 } from "./vocab.js";
 import { rowsForSection } from "./bands.js";
 import { attachEvidence } from "./evidence.js";
@@ -31,7 +37,7 @@ export function renderRunning({ onStop, onRestart }) {
   head.textContent = RUNNING_TITLE;
   const prog = document.createElement("p");
   prog.className = "muted";
-  prog.textContent = "يبدأ التحليل…";
+  prog.textContent = RUN_STARTING;
   const nav = document.createElement("div");
   nav.className = "wizard-nav";
   const restart = button(START_OVER_LABEL, "secondary", "run-restart");
@@ -46,7 +52,7 @@ export function renderRunning({ onStop, onRestart }) {
   resultEl.append(head, prog, nav);
   head.focus();
   return (done, total) => {
-    prog.textContent = "يقرأ السِّيَر… " + done + " من " + total;
+    prog.textContent = progressText(done, total);
   };
 }
 
@@ -61,7 +67,7 @@ export function renderResults(items, { notice = "", alert = false } = {}) {
   const head = document.createElement("h2");
   head.className = "lbl roster-head";
   head.tabIndex = -1;
-  head.textContent = "النتائج (" + items.length + " مرشّح) — كل مرشّح ظاهر، القرار لك:";
+  head.textContent = resultsHeader(items.length);
   resultEl.appendChild(head);
   resultEl.appendChild(exportBar(items));
   for (const section of SECTIONS) {
@@ -76,7 +82,7 @@ export function renderResults(items, { notice = "", alert = false } = {}) {
 function exportBar(items) {
   const bar = document.createElement("div");
   bar.className = "export-bar";
-  const btn = button("تصدير القائمة كاملة (CSV)", "export-btn");
+  const btn = button(EXPORT_LABEL, "export-btn");
   const status = document.createElement("span");
   status.className = "export-status muted";
   btn.addEventListener("click", () => exportCsv(items, status));
@@ -119,7 +125,7 @@ export function renderFailure(msg, { retryable = true } = {}) {
   const nav = document.createElement("div");
   nav.className = "wizard-nav";
   nav.appendChild(button(START_OVER_LABEL, "secondary", "result-restart"));
-  if (retryable) nav.appendChild(button("أعد المحاولة", "primary", "result-retry"));
+  if (retryable) nav.appendChild(button(RETRY_LABEL, "primary", "result-retry"));
   resultEl.append(p, nav);
   p.focus();
   announce(msg);
@@ -141,7 +147,7 @@ function renderBand(section, rows) {
   if (!rows.length) {
     const empty = document.createElement("p");
     empty.className = "band-empty";
-    empty.textContent = "لا أحد في هذه الفئة";
+    empty.textContent = BAND_EMPTY;
     box.appendChild(empty);
     return box;
   }

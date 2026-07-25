@@ -4,15 +4,37 @@
 
 import * as dom from "./dom.js";
 import { hasAtLeastOneCriterion, criteriaAreSuggested, showTest, canStart } from "./wizard.js";
-import { batchCapMessage } from "./upload.js";
-import { CATEGORY_GROUPS, SOURCE_AR, VERDICT_AR, percentText } from "./vocab.js";
+import { previewRows } from "./preview.js";
+import {
+  APPROVE_CRITERIA_LABEL,
+  CATEGORY_GROUPS,
+  CONFIRM_TRUST,
+  CRITERIA_REVIEW_HEAD,
+  CRITERIA_SUGGESTED_HINT,
+  EDIT_CRITERIA_LABEL,
+  JD_CONTINUE_ANYWAY_LABEL,
+  JD_NEXT_LABEL,
+  JD_NOT_JD_WARNING,
+  MUST_BADGE,
+  MUST_GAP_LABEL,
+  NEEDS_REVIEW_LABEL,
+  NO_FILES_YET,
+  PREVIEW_COVERAGE,
+  PREVIEW_PREFIX,
+  PREVIEW_TIP,
+  SOURCE_AR,
+  STEP_LABELS,
+  VERDICT_AR,
+  batchCapMessage,
+  criteriaReviewMeta,
+  cvsSelected,
+  percentText,
+  runIntroGated,
+  runIntroReady,
+} from "./vocab.js";
 
-const STEPS = [
-  { key: "upload", label: "السِّيَر" },
-  { key: "jd", label: "الوصف" },
-  { key: "criteria", label: "المعايير" },
-  { key: "run", label: "التحليل" },
-];
+// The step `key`s pair with reducer screen keys (non-user-visible); the labels are UI copy (vocab).
+const STEPS = [{ key: "upload" }, { key: "jd" }, { key: "criteria" }, { key: "run" }];
 // Which step-dot is "current" for each reducer screen; results marks all done.
 const DOT_FOR = { upload: 0, jd: 1, criteriaEdit: 2, criteriaReview: 2, run: 3, results: 4 };
 
@@ -23,7 +45,7 @@ export function renderStepper(ctx) {
     const dot = document.createElement("span");
     dot.className = "step" + (i === at ? " current" : i < at ? " done" : "");
     if (i === at) dot.setAttribute("aria-current", "step");
-    dot.textContent = step.label;
+    dot.textContent = STEP_LABELS[step.key];
     dom.stepperEl.appendChild(dot);
   });
 }
@@ -76,7 +98,7 @@ export function renderUpload(ctx, max) {
     dom.uploadNextEl.disabled = true;
     return;
   }
-  dom.uploadCountEl.textContent = ctx.nCvs ? `${ctx.nCvs} سيرة مختارة` : "لم تُختَر ملفات بعد.";
+  dom.uploadCountEl.textContent = ctx.nCvs ? cvsSelected(ctx.nCvs) : NO_FILES_YET;
   dom.uploadNextEl.disabled = ctx.nCvs < 1;
 }
 
@@ -88,11 +110,11 @@ export function renderJd(ctx) {
   // "ابدأ من جديد" sets jdText="" and this clears the stale textarea instead of leaving old prose.
   if (dom.jdEl.value !== ctx.jdText) dom.jdEl.value = ctx.jdText;
   if (ctx.jdIsNotJd) {
-    _note(dom.jdNoteEl, "اكتشف الذكاء الاصطناعي أنّ النصّ لا يبدو وصفًا وظيفيًّا (قد يكون سيرة). قد تكون النتائج غير دقيقة. أتريد المتابعة؟", "review");
-    dom.jdNextEl.textContent = "متابعة رغم ذلك ←";
+    _note(dom.jdNoteEl, JD_NOT_JD_WARNING, "review");
+    dom.jdNextEl.textContent = JD_CONTINUE_ANYWAY_LABEL;
   } else {
     dom.jdNoteEl.hidden = true;
-    dom.jdNextEl.textContent = "التالي: المعايير ←";
+    dom.jdNextEl.textContent = JD_NEXT_LABEL;
   }
 }
 
@@ -103,7 +125,7 @@ export function renderCriteriaEdit(ctx) {
   if (dom.mustsEl.value !== ctx.must) dom.mustsEl.value = ctx.must;
   if (dom.nicesEl.value !== ctx.nice) dom.nicesEl.value = ctx.nice;
   if (criteriaAreSuggested(ctx) && (ctx.must || ctx.nice)) {
-    _note(dom.criteriaSuggestedNoteEl, "هذه مسوّدة مقترَحة من الوصف — راجِعها وعدّلها بحرّية؛ القرار لك.", "hint");
+    _note(dom.criteriaSuggestedNoteEl, CRITERIA_SUGGESTED_HINT, "hint");
   } else {
     dom.criteriaSuggestedNoteEl.hidden = true;
   }
@@ -117,11 +139,11 @@ export function renderCriteriaReview(ctx) {
   box.innerHTML = "";
   const head = document.createElement("p");
   head.className = "lbl";
-  head.textContent = "راجِع المعايير قبل الاعتماد — القرار لك:";
+  head.textContent = CRITERIA_REVIEW_HEAD;
   box.appendChild(head);
   const meta = document.createElement("p");
   meta.className = "confirm-meta muted";
-  meta.textContent = `${ctx.requirements.length} معايير · ${ctx.nCvs} سيرة · النسخة ${(ctx.rubricVersion || "").slice(0, 8)}`;
+  meta.textContent = criteriaReviewMeta(ctx.requirements.length, ctx.nCvs, ctx.rubricVersion);
   box.appendChild(meta);
   for (const group of CATEGORY_GROUPS) {
     const reqs = ctx.requirements.filter((r) => r.category === group.key);
@@ -129,7 +151,7 @@ export function renderCriteriaReview(ctx) {
   }
   const trust = document.createElement("p");
   trust.className = "confirm-trust";
-  trust.textContent = "لن يُرفض أحد تلقائيًا — القرار النهائي لك.";
+  trust.textContent = CONFIRM_TRUST;
   box.appendChild(trust);
   box.appendChild(_reviewActions());
   // A VISIBLE slot on the review screen for an approve failure — the controller writes here, not to
@@ -147,9 +169,7 @@ export function renderRun(ctx, gate) {
   // CV's coverage %, verdicts, and verbatim quotes don't linger for a candidate not in this run.
   if (!ctx.tested) dom.runTestResultEl.innerHTML = "";
   const gated = showTest(ctx, gate);
-  dom.runIntroEl.textContent = gated
-    ? `لديك ${ctx.nCvs} سيرة. جرّب سيرةً واحدة أوّلًا لترى نتيجةً حقيقيّة قبل تحليل الكل.`
-    : `جاهز لتحليل ${ctx.nCvs} سيرة.`;
+  dom.runIntroEl.textContent = gated ? runIntroGated(ctx.nCvs) : runIntroReady(ctx.nCvs);
   dom.runTestEl.hidden = !gated || ctx.tested;
   dom.runStartEl.hidden = !canStart(ctx, gate);
   dom.runStartEl.disabled = false; // enabled whenever shown; re-derives doRun's in-flight disable here
@@ -164,7 +184,8 @@ export function renderTestCard(card, filename) {
   // Verbatim server value, single-sourced with the roster + export (was Math.round'd here alone).
   const pct = percentText(card.coverage.percent, "—");
   const flags =
-    (card.coverage.must_have_gap ? " · نقص إلزامي" : "") + (card.needs_review ? " · بحاجة مراجعة" : "");
+    (card.coverage.must_have_gap ? " · " + MUST_GAP_LABEL : "") +
+    (card.needs_review ? " · " + NEEDS_REVIEW_LABEL : "");
   const h = document.createElement("p");
   h.className = "lbl";
   // Build with bidi-ISOLATED nodes, not one RTL template string: a filename (LTR/mixed) and the "45%"
@@ -173,14 +194,20 @@ export function renderTestCard(card, filename) {
   fn.textContent = filename;
   const pctBdi = document.createElement("bdi");
   pctBdi.textContent = pct;
-  h.append("معاينة: ", fn, " — التغطية ", pctBdi, flags);
+  h.append(PREVIEW_PREFIX, fn, PREVIEW_COVERAGE, pctBdi, flags);
   el.appendChild(h);
   const ul = document.createElement("ul");
   ul.className = "criteria";
-  for (const s of card.scored) {
+  // Each verdict is paired with the requirement it judged (F071/F072) — a bare chip list is unusable
+  // for the card's own advice ("go fix the offending criterion"). Label via previewRows, like evidence.
+  for (const row of previewRows(card)) {
     const li = document.createElement("li");
-    li.appendChild(dom.chip("v-" + s.verdict, VERDICT_AR[s.verdict] || s.verdict)); // shared chip()
-    for (const q of s.evidence) {
+    const label = document.createElement("bdi");
+    label.className = "req-label";
+    label.textContent = row.label; // requirement text, falling back to its id (preview.js)
+    li.appendChild(label);
+    li.appendChild(dom.chip("v-" + row.verdict, VERDICT_AR[row.verdict] || row.verdict)); // shared chip()
+    for (const q of row.quotes) {
       const bdi = document.createElement("bdi");
       bdi.className = "quote";
       bdi.textContent = q; // textContent — XSS-safe
@@ -191,7 +218,7 @@ export function renderTestCard(card, filename) {
   el.appendChild(ul);
   const tip = document.createElement("p");
   tip.className = "muted";
-  tip.textContent = "معاينة لسيرة واحدة — إن بدت خاطئة فارجع وعدّل المعايير، ثم ابدأ تحليل الكل.";
+  tip.textContent = PREVIEW_TIP;
   el.appendChild(tip);
 }
 
@@ -206,8 +233,8 @@ function _note(el, text, cls) {
 function _reviewActions() {
   const actions = document.createElement("div");
   actions.className = "wizard-nav";
-  const back = dom.button("→ عدّل المعايير", "secondary", "criteria-review-back");
-  const approve = dom.button("اعتمد المعايير ←", "primary", "criteria-approve");
+  const back = dom.button(EDIT_CRITERIA_LABEL, "secondary", "criteria-review-back");
+  const approve = dom.button(APPROVE_CRITERIA_LABEL, "primary", "criteria-approve");
   const mid = document.createElement("span");
   mid.className = "nav-mid";
   mid.appendChild(approve);
@@ -236,7 +263,7 @@ function _group(group, reqs) {
     if (group.must) {
       const badge = document.createElement("span");
       badge.className = "must-badge";
-      badge.textContent = "إلزامي";
+      badge.textContent = MUST_BADGE;
       li.appendChild(badge);
     }
     const bdi = document.createElement("bdi");

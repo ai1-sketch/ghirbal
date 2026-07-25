@@ -5,10 +5,23 @@
 import { assertContract } from "./contract.js";
 import { maxBatchCvs, testGate } from "./config.js";
 import { onForbidden, postJson } from "./api.js";
-import { reduce, initialContext, criteriaAreSuggested } from "./wizard.js";
+import { reduce, initialContext, criteriaSuggestedSignal, forceCriteria } from "./wizard.js";
 import { approveRubric, analyzeAll, analyzeOne } from "./batch.js";
 import { acceptDrop } from "./upload.js";
-import { SESSION_STALE_MSG } from "./vocab.js";
+import { makeGenerationGuard } from "./gen.js";
+import {
+  ASSEMBLE_FAILED,
+  ASSEMBLING_HINT,
+  APPROVE_FAILED,
+  DRAFT_MAYBE_TRUNCATED,
+  NEED_ONE_CRITERION,
+  SERVER_ERR,
+  SESSION_STALE_MSG,
+  SUGGESTING_HINT,
+  TESTING_ONE_HINT,
+  TEST_FAILED,
+  WRONG_BOX_WARNING,
+} from "./vocab.js";
 import { setRubric } from "./state.js";
 import * as dom from "./dom.js";
 import * as view from "./wizard_view.js";
@@ -16,12 +29,11 @@ import * as view from "./wizard_view.js";
 assertContract(); // fail loud at startup if the UI vocab drifted from the server enums (ADR-0018)
 
 let ctx = initialContext();
-let forceAssemble = false; // set after a wrong-box warning so the NEXT assemble uses the human override
-// A monotonically-rising generation stamp. Every dispatch bumps it; an in-flight effect captures the
-// value at launch and, after its await, drops its result if the world moved on since (the user typed,
-// navigated, or Skipped). This is the PRIMARY defense against stale-response races (red-team U1/U2/U3);
-// the reducer's screen-guards are the backstop.
-let gen = 0;
+// The stale-response race guard (gen.js): every dispatch bumps it; an in-flight effect stamps it at
+// launch and drops its result after each await if the world moved on (the user typed, navigated, or
+// Skipped). PRIMARY defense against the U1/U2/U3 races; the reducer's screen-guards are the backstop.
+// Extracted so the staleness decision is node-tested without the DOM (ADR-0024, F073/F074).
+const guard = makeGenerationGuard();
 const GATE = testGate();
 
 function render() {
@@ -34,10 +46,9 @@ function render() {
 }
 
 async function dispatch(event) {
-  gen += 1;
+  guard.bump(); // supersede any in-flight effect; the wrong-box override is now scoped in the reducer
   const out = reduce(ctx, event);
   ctx = out.ctx;
-  if (ctx.screen !== "criteriaEdit") forceAssemble = false; // the override is scoped to the edit screen
   render();
   if (out.effect) await perform(out.effect);
 }
@@ -57,17 +68,15 @@ function note(el, text, cls) {
 }
 
 // A network/server failure during a wizard step (e.g. the local server was stopped): show recovery
-// guidance instead of leaving the "…reading/assembling" hint stuck, and swallow the rejection so it
-// isn't an unhandled promise (the batch path already does this; the wizard steps did not — red-team).
-const SERVER_ERR = "تعذّر الاتصال بالخادم المحلّي — حاوِل مجدّدًا.";
-
+// guidance (vocab.SERVER_ERR) instead of leaving the "…reading/assembling" hint stuck, and swallow the
+// rejection so it isn't an unhandled promise (the batch path already does this; the steps did not).
 async function doSuggest() {
-  const started = gen;
+  const started = guard.stamp();
   dom.jdNextEl.disabled = true;
-  note(dom.jdNoteEl, "…يقرأ الوصف ويقترح المعايير", "hint");
+  note(dom.jdNoteEl, SUGGESTING_HINT, "hint");
   try {
     const resp = await postJson("/rubric/suggest", { jd_text: ctx.jdText.trim() });
-    if (started !== gen) return void (dom.jdNoteEl.hidden = true); // dropped — clear the "…reading" hint
+    if (!guard.isCurrent(started)) return void (dom.jdNoteEl.hidden = true); // dropped — clear the hint
     // fetch does NOT reject on 4xx/5xx (a stale session credential 403s after a server restart), so
     // an HTTP failure lands HERE, not in the catch below. Show recovery and do NOT advance with an
     // empty suggestion the human would misread as "the JD produced nothing" (red-team).
@@ -78,7 +87,7 @@ async function doSuggest() {
       return note(dom.jdNoteEl, SERVER_ERR, "review");
     }
     const d = await resp.json();
-    if (started !== gen) return void (dom.jdNoteEl.hidden = true); // same-screen JD edit raced here too
+    if (!guard.isCurrent(started)) return void (dom.jdNoteEl.hidden = true); // same-screen JD edit raced here
     await dispatch({
       type: "suggestResult",
       notJd: !!d.not_a_job_description,
@@ -87,26 +96,29 @@ async function doSuggest() {
     });
     // A cut draft is flagged so the human knows to complete it (the suggestion may be partial).
     if (!d.not_a_job_description && d.truncated) {
-      note(dom.criteriaSuggestedNoteEl, "مسوّدة مقترَحة — قد تكون ناقصة، أكمِلها وعدّلها؛ القرار لك.", "hint");
+      note(dom.criteriaSuggestedNoteEl, DRAFT_MAYBE_TRUNCATED, "hint");
     }
   } catch {
-    if (started === gen) note(dom.jdNoteEl, SERVER_ERR, "review");
+    if (guard.isCurrent(started)) note(dom.jdNoteEl, SERVER_ERR, "review");
   } finally {
     dom.jdNextEl.disabled = false;
   }
 }
 
 async function doAssemble() {
-  const started = gen;
+  const started = guard.stamp();
   dom.criteriaNextEl.disabled = true;
-  note(dom.criteriaNoteEl, "…جاري تحضير المعايير", "hint");
+  note(dom.criteriaNoteEl, ASSEMBLING_HINT, "hint");
   try {
     const resp = await postJson("/rubric", {
       must_have_text: ctx.must,
       nice_to_have_text: ctx.nice,
       jd_context: ctx.jdText,
-      criteria_suggested: !forceAssemble && criteriaAreSuggested(ctx),
-      force_criteria: forceAssemble,
+      // The origin signals are PURE functions of ctx now (wizard.js) — the wrong-box override lives in
+      // reducer state, never a controller flag. force_criteria forces past a wrong-box warning;
+      // criteria_suggested may let the server skip the classify only when NOT overriding (ADR-0015).
+      criteria_suggested: criteriaSuggestedSignal(ctx),
+      force_criteria: forceCriteria(ctx),
       // The suggestion snapshot, so the server badges each kept-verbatim line "from the JD" at the
       // approval gate (ADR-0015). null before any suggest — or after a shed (wizard.js
       // _shedStaleSuggestion) once the human edited a box — => "" => those lines read as typed. That
@@ -114,34 +126,31 @@ async function doAssemble() {
       suggested_must_have: ctx.suggested?.must ?? "",
       suggested_nice_to_have: ctx.suggested?.nice ?? "",
     });
-    if (started !== gen) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
-    if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");
+    if (!guard.isCurrent(started)) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
+    if (resp.status === 422) return note(dom.criteriaNoteEl, NEED_ONE_CRITERION, "review");
     // A 403 is a stale-session restart — the onForbidden banner explains it; don't stack a generic note.
     if (resp.status === 403) return void (dom.criteriaNoteEl.hidden = true);
-    if (!resp.ok) return note(dom.criteriaNoteEl, "تعذّر تحضير المعايير.", "review");
+    if (!resp.ok) return note(dom.criteriaNoteEl, ASSEMBLE_FAILED, "review");
     const d = await resp.json();
-    if (started !== gen) return void (dom.criteriaNoteEl.hidden = true);
+    if (!guard.isCurrent(started)) return void (dom.criteriaNoteEl.hidden = true);
     if (d.criteria_look_like_document) {
-      forceAssemble = true; // pressing "review" again now overrides the warning (INV-8)
-      return note(
-        dom.criteriaNoteEl,
-        "ما كتبتَه يبدو مستندًا كاملًا (سيرة أو وصف)، لا قائمة معايير. عدّله — أو اضغط «راجِع» مجدّدًا لاستخدامه كما هو.",
-        "review",
-      );
+      // Let the reducer ARM the override (pressing "review" again forces it, INV-8), then show the
+      // warning. The flow rule lives in wizard.js; the controller only dispatches + renders the note.
+      await dispatch({ type: "assembleResult", isDocument: true });
+      return note(dom.criteriaNoteEl, WRONG_BOX_WARNING, "review");
     }
-    forceAssemble = false;
     setRubric(d.requirements); // labels for the evidence panel (S3)
     dom.criteriaNoteEl.hidden = true;
     await dispatch({ type: "assembleResult", isDocument: false, version: d.version, requirements: d.requirements });
   } catch {
-    if (started === gen) note(dom.criteriaNoteEl, SERVER_ERR, "review");
+    if (guard.isCurrent(started)) note(dom.criteriaNoteEl, SERVER_ERR, "review");
   } finally {
     dom.criteriaNextEl.disabled = false;
   }
 }
 
 async function doApprove() {
-  const started = gen;
+  const started = guard.stamp();
   const btn = document.getElementById("criteria-approve");
   // Approve happens on the REVIEW screen, so its failure note must live there too. dom.criteriaNoteEl
   // belongs to the (hidden) EDIT view, so a message written there is invisible (red-team). Look the
@@ -150,47 +159,47 @@ async function doApprove() {
   if (btn) btn.disabled = true; // guard the await window against a double-approve (red-team finding 4)
   try {
     const ok = await approveRubric(ctx.rubricVersion);
-    if (started !== gen) return; // the human went back to edit while it ran — drop the approval
+    if (!guard.isCurrent(started)) return; // the human went back to edit while it ran — drop the approval
     if (ok) await dispatch({ type: "approveOk" });
-    else if (noteEl) note(noteEl, "تعذّر الاعتماد.", "review");
+    else if (noteEl) note(noteEl, APPROVE_FAILED, "review");
   } catch {
-    if (started === gen && noteEl) note(noteEl, SERVER_ERR, "review");
+    if (guard.isCurrent(started) && noteEl) note(noteEl, SERVER_ERR, "review");
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
 async function doTest() {
-  const started = gen;
+  const started = guard.stamp();
   const files = dom.cvsEl.files || [];
   if (!files.length) return;
   const file = files[0]; // deterministic (first CV) — reproducible, unlike a random pick (Codex)
   dom.runTestEl.disabled = true;
-  dom.runTestResultEl.innerHTML = "<p class='muted'>…يحلّل سيرة واحدة</p>";
+  dom.runTestResultEl.innerHTML = "<p class='muted'>" + TESTING_ONE_HINT + "</p>";
   try {
     const card = await analyzeOne(file, ctx.rubricVersion);
-    if (started !== gen) return; // the human navigated away while it ran — drop the preview
+    if (!guard.isCurrent(started)) return; // the human navigated away while it ran — drop the preview
     if (!card) {
-      dom.runTestResultEl.innerHTML = "<p class='review'>تعذّر الاختبار.</p>";
+      dom.runTestResultEl.innerHTML = "<p class='review'>" + TEST_FAILED + "</p>";
       return;
     }
     view.renderTestCard(card, file.name);
     await dispatch({ type: "testOk" });
   } catch {
-    if (started === gen) dom.runTestResultEl.textContent = SERVER_ERR;
+    if (guard.isCurrent(started)) dom.runTestResultEl.textContent = SERVER_ERR;
   } finally {
     dom.runTestEl.disabled = false;
   }
 }
 
 function doRun() {
-  // Capture the generation so an abandoned run (a later restart / fresh start bumps `gen`) drops its
-  // late poll instead of painting over the current roster — retry made this path re-entrant.
-  const started = gen;
+  // Capture the generation so an abandoned run (a later restart / fresh start bumps it) drops its late
+  // poll instead of painting over the current roster — retry made this path re-entrant.
+  const started = guard.stamp();
   dom.runStartEl.disabled = true; // terminal; the roster renders into #result (screen already = results)
   // The run screen's start-over control resets the whole wizard without a page reload (F078), and the
   // batch layer also cancels the live server job before it fires (F013) so nothing is left orphaned.
-  return analyzeAll(ctx.rubricVersion, () => started === gen, restartWizard);
+  return analyzeAll(ctx.rubricVersion, () => guard.isCurrent(started), restartWizard);
 }
 
 // Reset to a fresh screening with no page reload: drop the stale file selection so the count matches,
@@ -201,7 +210,8 @@ function restartWizard() {
 }
 
 function onCriteriaInput() {
-  forceAssemble = false; // any edit clears a pending wrong-box override
+  // The reducer clears any pending wrong-box override on criteriaChanged (_invalidateRubric) — the
+  // controller only reports the edit.
   dispatch({ type: "criteriaChanged", must: dom.mustsEl.value, nice: dom.nicesEl.value });
 }
 
