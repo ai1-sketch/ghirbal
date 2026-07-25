@@ -36,6 +36,7 @@ from ghirbal.adapters.inbound.http.routes.common import Deps
 from ghirbal.adapters.inbound.http.routes.rubric import register_rubric_routes
 from ghirbal.adapters.inbound.http.schemas import (
     MAX_BATCH_CVS,
+    MAX_BATCH_DECODED_BYTES,
     MAX_BODY_BYTES,
     TEST_GATE_MIN_CVS,
 )
@@ -67,6 +68,9 @@ def _register_routes(api: FastAPI, deps: Deps, csrf_token: str) -> None:
         .replace("{{CATEGORIES}}", ",".join(c.value for c in RequirementCategory))
         .replace("{{SOURCES}}", ",".join(s.value for s in RubricSource))
         .replace("{{MAX_BATCH_CVS}}", str(MAX_BATCH_CVS))
+        # The aggregate decoded-bytes cap, so the UI refuses an over-budget selection BEFORE reading
+        # a byte (F024); the server 413 stays the authority. Same constant routes/batch enforces.
+        .replace("{{MAX_BATCH_DECODED_BYTES}}", str(MAX_BATCH_DECODED_BYTES))
         .replace("{{TEST_GATE}}", str(TEST_GATE_MIN_CVS))
     )
 

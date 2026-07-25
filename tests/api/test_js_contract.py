@@ -22,7 +22,8 @@ from ghirbal.adapters.outbound.persistence.memory import (
     InMemoryRubricStore,
     InMemoryScorecardRepository,
 )
-from ghirbal.application.use_cases.batch_runner import JobStatus
+from ghirbal.application.use_cases.batch_runner import JobFailure, JobStatus
+from ghirbal.application.use_cases.batch_score import BatchItemError
 
 _JS_DIR = Path(__file__).resolve().parents[2] / "src/ghirbal/adapters/inbound/http/static/js"
 _JS_SOURCE = "\n".join(p.read_text(encoding="utf-8") for p in _JS_DIR.glob("*.js"))
@@ -90,6 +91,29 @@ def test_js_job_status_values_are_defined_by_the_enum() -> None:
     assert js_statuses <= known, f"JS status(es) {js_statuses - known} not in JobStatus {known}"
 
 
+def test_js_batch_failure_values_are_defined_by_the_enum() -> None:
+    # terminal.js branches on `st.failure === "model_unavailable"` to show the model-down banner
+    # (F036); every such literal must be a JobFailure value, so a server rename fails HERE.
+    js_failures = set(re.findall(r'failure\s*[!=]==\s*"([a-z_]+)"', _JS_SOURCE))
+    assert js_failures, "no JS failure comparisons found — terminal.js or the regex moved"
+    known = {f.value for f in JobFailure}
+    assert js_failures <= known, f"JS failure(s) {js_failures - known} not in JobFailure {known}"
+
+
+def test_js_error_category_labels_cover_exactly_the_server_enum() -> None:
+    # vocab.ERROR_AR localises each BatchItem.error category token (results.js/export.js do
+    # ERROR_AR[item.error]). Its keys must be EXACTLY the server BatchItemError values — a new
+    # server category would otherwise render forever as the "other" fallback, and a JS key is dead.
+    vocab = (_JS_DIR / "vocab.js").read_text(encoding="utf-8")
+    block = re.search(r"export const ERROR_AR\s*=\s*\{(.*?)\}", vocab, re.DOTALL)
+    assert block, "ERROR_AR object not found in vocab.js"
+    error_keys = set(re.findall(r"(\w+)\s*:", block.group(1)))
+    server_tokens = {e.value for e in BatchItemError}
+    assert error_keys == server_tokens, (
+        f"ERROR_AR keys {error_keys} != server BatchItemError {server_tokens} (category drift)"
+    )
+
+
 # Response-DTO fields the browser deliberately does NOT read (server-only). Anything here is an
 # explicit, reviewed exception; everything else MUST appear in the JS, so a field rename breaks CI.
 _JS_IGNORES = {
@@ -115,10 +139,9 @@ _JS_IGNORES = {
     "extractor",
     "input_hash",
     "approved",
-    # Server-only (F032/F036): the JobFailure cause on a FAILED batch. The poller branches on
-    # `status`, not this field — it is stamped for the durable record / a future localised message,
-    # so it is a reviewed server-only exception like the provenance fields above.
-    "failure",
+    # NOTE: `failure` used to live here (server-only) but terminal.js now READS it to show the
+    # model-down banner (F036), so it is verified by the response-field test like any read field,
+    # and its VALUES are pinned by test_js_batch_failure_values_are_defined_by_the_enum.
 }
 
 _RESPONSE_DTOS = [

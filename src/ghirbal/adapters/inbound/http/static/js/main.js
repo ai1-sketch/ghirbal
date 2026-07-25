@@ -4,9 +4,11 @@
 
 import { assertContract } from "./contract.js";
 import { maxBatchCvs, testGate } from "./config.js";
-import { postJson } from "./api.js";
+import { onForbidden, postJson } from "./api.js";
 import { reduce, initialContext, criteriaAreSuggested } from "./wizard.js";
 import { approveRubric, analyzeAll, analyzeOne } from "./batch.js";
+import { acceptDrop } from "./upload.js";
+import { SESSION_STALE_MSG } from "./vocab.js";
 import { setRubric } from "./state.js";
 import * as dom from "./dom.js";
 import * as view from "./wizard_view.js";
@@ -69,7 +71,12 @@ async function doSuggest() {
     // fetch does NOT reject on 4xx/5xx (a stale session credential 403s after a server restart), so
     // an HTTP failure lands HERE, not in the catch below. Show recovery and do NOT advance with an
     // empty suggestion the human would misread as "the JD produced nothing" (red-team).
-    if (!resp.ok) return note(dom.jdNoteEl, SERVER_ERR, "review");
+    if (!resp.ok) {
+      // A 403 is a stale-session restart: the global onForbidden banner already gives the honest
+      // "reload the page" guidance (F069), so don't also show the misleading "…try again" here.
+      if (resp.status === 403) return void (dom.jdNoteEl.hidden = true);
+      return note(dom.jdNoteEl, SERVER_ERR, "review");
+    }
     const d = await resp.json();
     if (started !== gen) return void (dom.jdNoteEl.hidden = true); // same-screen JD edit raced here too
     await dispatch({
@@ -109,6 +116,8 @@ async function doAssemble() {
     });
     if (started !== gen) return void (dom.criteriaNoteEl.hidden = true); // dropped — clear the hint
     if (resp.status === 422) return note(dom.criteriaNoteEl, "أضِف متطلبًا واحدًا على الأقل.", "review");
+    // A 403 is a stale-session restart — the onForbidden banner explains it; don't stack a generic note.
+    if (resp.status === 403) return void (dom.criteriaNoteEl.hidden = true);
     if (!resp.ok) return note(dom.criteriaNoteEl, "تعذّر تحضير المعايير.", "review");
     const d = await resp.json();
     if (started !== gen) return void (dom.criteriaNoteEl.hidden = true);
@@ -179,7 +188,16 @@ function doRun() {
   // late poll instead of painting over the current roster — retry made this path re-entrant.
   const started = gen;
   dom.runStartEl.disabled = true; // terminal; the roster renders into #result (screen already = results)
-  return analyzeAll(ctx.rubricVersion, () => started === gen);
+  // The run screen's start-over control resets the whole wizard without a page reload (F078), and the
+  // batch layer also cancels the live server job before it fires (F013) so nothing is left orphaned.
+  return analyzeAll(ctx.rubricVersion, () => started === gen, restartWizard);
+}
+
+// Reset to a fresh screening with no page reload: drop the stale file selection so the count matches,
+// then dispatch the reducer's `restart`. Shared by the run screen (F078) and the roster delegation.
+function restartWizard() {
+  dom.cvsEl.value = "";
+  dispatch({ type: "restart" });
 }
 
 function onCriteriaInput() {
@@ -187,11 +205,32 @@ function onCriteriaInput() {
   dispatch({ type: "criteriaChanged", must: dom.mustsEl.value, nice: dom.nicesEl.value });
 }
 
+// A 403 on ANY call proves the CSRF token baked into this page no longer matches a restarted local
+// server (F069): show a persistent, honest, actionable banner. No retry can succeed — only a reload.
+onForbidden(() => {
+  dom.sessionBannerEl.hidden = false;
+  dom.sessionBannerEl.textContent = SESSION_STALE_MSG;
+});
+
+function onFilesChanged() {
+  dispatch({ type: "filesChanged", nCvs: dom.cvsEl.files ? dom.cvsEl.files.length : 0 });
+}
+
 // ---- wiring ---------------------------------------------------------------------------------------
 
-dom.cvsEl.addEventListener("change", () => {
-  dispatch({ type: "filesChanged", nCvs: dom.cvsEl.files ? dom.cvsEl.files.length : 0 });
-});
+dom.cvsEl.addEventListener("change", onFilesChanged);
+// Drag-and-drop onto the zone (F006): the copy advertises it, so implement it. Without preventDefault
+// the browser NAVIGATES to a dropped file and destroys all client-held wizard state. The zone copies
+// the drop into the real input and runs the SAME filesChanged path as a click-select; a document-level
+// guard swallows a stray drop ANYWHERE else so it can't navigate away either.
+const dropZone = dom.cvsEl.closest(".drop");
+dropZone.addEventListener("dragover", (e) => e.preventDefault());
+dropZone.addEventListener("drop", (e) => acceptDrop(e, dom.cvsEl, onFilesChanged));
+// Swallow a stray FILE drop anywhere else so it can't navigate the tab away — but ONLY for files, so
+// dragging selected text within/between the textareas still works natively (not a file, left alone).
+const isFileDrag = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+document.addEventListener("dragover", (e) => isFileDrag(e) && e.preventDefault());
+document.addEventListener("drop", (e) => isFileDrag(e) && e.preventDefault());
 dom.uploadNextEl.addEventListener("click", () => dispatch({ type: "toJd", max: maxBatchCvs() }));
 dom.jdEl.addEventListener("input", () => dispatch({ type: "jdChanged", text: dom.jdEl.value }));
 dom.jdBackEl.addEventListener("click", () => dispatch({ type: "back" }));
@@ -217,10 +256,7 @@ dom.resultEl.addEventListener("click", (e) => {
   // No double-submit guard needed here: analyzeAll's first line synchronously replaces #result
   // (removing this button) before its first await, so a second click can't land (see batch.js).
   if (e.target.id === "result-retry") doRun();
-  else if (e.target.id === "result-restart") {
-    dom.cvsEl.value = "";
-    dispatch({ type: "restart" });
-  }
+  else if (e.target.id === "result-restart") restartWizard();
 });
 
 render(); // paint the first screen

@@ -15,6 +15,10 @@
   <meta name="ghirbal-max-batch" content="{{MAX_BATCH_CVS}}" />
   <!-- Above this many CVs the wizard offers a quick single-CV test before the full batch (ADR-0024). -->
   <meta name="ghirbal-test-gate" content="{{TEST_GATE}}" />
+  <!-- Aggregate per-batch decoded-bytes budget, injected by app.py (F024). The UI refuses an
+       over-budget selection BEFORE reading a byte; the server 413 stays the authoritative gate, and
+       config.maxBatchBytes() degrades to skipping the pre-check if this ever fails to inject. -->
+  <meta name="ghirbal-max-bytes" content="{{MAX_BATCH_DECODED_BYTES}}" />
   <title>غِربال</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>
@@ -25,13 +29,17 @@
   </header>
 
   <main>
+    <!-- A stale-session alert (F069): unhidden when a 403 proves the CSRF token no longer matches a
+         restarted local server. role="alert" announces it the moment it appears. -->
+    <p id="session-banner" role="alert" hidden></p>
+
     <!-- The stepper dots (rendered + kept current by the controller). One step at a time keeps the
          recruiter's focus on exactly one task (ADR-0024). -->
     <nav class="stepper" id="stepper" aria-label="خطوات المعالج"></nav>
 
     <!-- Screen 1 — upload the CVs -->
     <section id="screen-upload" class="panel screen" aria-labelledby="screen-upload-h">
-      <p id="screen-upload-h" class="screen-h">١ · اختر السِّيَر الذاتية</p>
+      <h2 id="screen-upload-h" class="screen-h">١ · اختر السِّيَر الذاتية</h2>
       <label class="drop" for="cvs">
         <span class="drop-icon" aria-hidden="true">📂</span>
         <span class="drop-text">اسحب الملفات هنا أو اضغط للاختيار — PDF · DOCX · TXT · MD (عدّة ملفات)</span>
@@ -46,9 +54,11 @@
 
     <!-- Screen 2 — the job description (optional; a Skip makes criteria mandatory) -->
     <section id="screen-jd" class="panel screen" hidden aria-labelledby="screen-jd-h">
-      <p id="screen-jd-h" class="screen-h">٢ · الوصف الوظيفي</p>
+      <h2 id="screen-jd-h" class="screen-h">٢ · الوصف الوظيفي</h2>
       <label class="lbl" for="jd">الصِق الوصف الوظيفي — نستخرج منه مسوّدة معايير تُراجعها. للسياق فقط، لا يُعدّ متطلبات.</label>
-      <textarea id="jd" rows="7" placeholder="الصِق الوصف الوظيفي هنا…"></textarea>
+      <!-- dir="auto" so an English JD picks its own base direction inside the RTL page — otherwise its
+           trailing punctuation/numbers visually jump (F031, R-I18N-1). -->
+      <textarea id="jd" rows="7" dir="auto" placeholder="الصِق الوصف الوظيفي هنا…"></textarea>
       <p id="jd-note" class="hint" hidden aria-live="polite"></p>
       <div class="wizard-nav">
         <button id="jd-back" type="button" class="secondary">→ رجوع</button>
@@ -61,13 +71,14 @@
 
     <!-- Screen 3 — criteria: an edit view, then a review-and-approve view -->
     <section id="screen-criteria" class="panel screen" hidden aria-labelledby="screen-criteria-h">
-      <p id="screen-criteria-h" class="screen-h">٣ · المعايير الإلزامية</p>
+      <h2 id="screen-criteria-h" class="screen-h">٣ · المعايير الإلزامية</h2>
       <div id="criteria-edit">
         <p id="criteria-suggested-note" class="hint" hidden></p>
         <label class="lbl" for="musts">المتطلبات الإلزامية (متطلب في كل سطر — أيّ متطلب غير محقّق يذهب للمراجعة)</label>
-        <textarea id="musts" rows="5" placeholder="متطلب إلزامي في كل سطر"></textarea>
+        <!-- dir="auto" so English criteria lines render correctly in the RTL page (F031). -->
+        <textarea id="musts" rows="5" dir="auto" placeholder="متطلب إلزامي في كل سطر"></textarea>
         <label class="lbl" for="nices">المتطلبات المفضّلة (اختياري — تُحسب في النسبة لكنها لا تُسقِط أحدًا)</label>
-        <textarea id="nices" rows="3" placeholder="متطلب مفضّل في كل سطر"></textarea>
+        <textarea id="nices" rows="3" dir="auto" placeholder="متطلب مفضّل في كل سطر"></textarea>
         <p id="criteria-note" class="hint" hidden aria-live="polite"></p>
         <div class="wizard-nav">
           <button id="criteria-back" type="button" class="secondary">→ رجوع</button>
@@ -79,7 +90,7 @@
 
     <!-- Screen 4 — quick test (if > gate CVs), then start the full run -->
     <section id="screen-run" class="panel screen" hidden aria-labelledby="screen-run-h">
-      <p id="screen-run-h" class="screen-h">٤ · التحليل</p>
+      <h2 id="screen-run-h" class="screen-h">٤ · التحليل</h2>
       <p class="muted" id="run-intro"></p>
       <div id="run-test-result"></div>
       <div class="wizard-nav">
@@ -93,6 +104,10 @@
 
     <!-- Terminal — the roster (reuses results.js / evidence.js) -->
     <section id="result" class="result" hidden></section>
+
+    <!-- A persistent polite live region (F038): screen changes and batch completion write a short line
+         here so assistive tech is announced without spamming every 300ms progress tick. -->
+    <p id="live-status" class="visually-hidden" role="status" aria-live="polite"></p>
   </main>
 
   <footer class="foot">أداة مساعدة — القرار النهائي للإنسان. لا شيء يغادر جهازك.</footer>

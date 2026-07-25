@@ -36,6 +36,36 @@ export function showScreen(ctx) {
   dom.criteriaEditEl.hidden = ctx.screen !== "criteriaEdit";
   dom.criteriaReviewEl.hidden = ctx.screen !== "criteriaReview";
   renderStepper(ctx);
+  _focusScreenHeading(ctx);
+}
+
+// The heading to focus for each wizard screen (F038). criteriaEdit/criteriaReview share one heading;
+// `results` has no static heading — the roster/running renders (results.js) move focus themselves once
+// their content exists, so it is deliberately absent here.
+const _HEADING_FOR = {
+  upload: "screen-upload-h",
+  jd: "screen-jd-h",
+  criteriaEdit: "screen-criteria-h",
+  criteriaReview: "screen-criteria-h",
+  run: "screen-run-h",
+};
+
+let _focusedScreen; // the screen focus last MOVED to — so same-screen re-renders (a keystroke) never
+//                     steal focus from a textarea mid-type, and the first paint doesn't grab focus.
+
+// Move focus to the incoming screen's heading on a REAL transition, so a keyboard/SR user lands on the
+// new screen instead of dropping to <body> when the old section is hidden (F038). Skipped on a
+// same-screen re-render (typing) and on the very first paint (no jarring auto-focus on load).
+function _focusScreenHeading(ctx) {
+  if (ctx.screen === _focusedScreen) return;
+  const firstPaint = _focusedScreen === undefined;
+  _focusedScreen = ctx.screen;
+  if (firstPaint) return;
+  const el = _HEADING_FOR[ctx.screen] && document.getElementById(_HEADING_FOR[ctx.screen]);
+  if (el) {
+    el.tabIndex = -1; // headings are not focusable by default; make it programmatically focusable
+    el.focus();
+  }
 }
 
 // Single writer for the upload count/message (Fable F2): over the batch cap, show WHY advance is
