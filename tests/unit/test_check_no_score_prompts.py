@@ -44,5 +44,25 @@ def test_main_fails_closed_when_the_dir_holds_no_prompt(
     assert _MOD.main() == 1
 
 
+def test_a_direct_number_ask_is_caught_without_the_word_score(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Red-team: INV-2 is "never ask the model for a number", but the guard only knew the
+    # score/rate/rank/percent vocabulary — every one of these asks for a number and passed green.
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for text in (
+        "Return a number between 0 and 100 for the match.",
+        "Output the match level as an integer.",
+        "Report your confidence as a decimal from 0 to 1.",
+        "Estimate the probability the candidate qualifies.",
+        "How many of the requirements does the candidate meet?",
+        "Judge the candidate out of 5.",
+    ):
+        (prompts / "p.txt").write_text(text + "\n", encoding="utf-8")
+        monkeypatch.setattr(_MOD, "PROMPTS_DIR", prompts)
+        assert _MOD.main() == 1, f"should refuse: {text!r}"
+
+
 def test_main_passes_on_the_real_prompts_tree() -> None:
     assert _MOD.main() == 0  # the shipped prompts ask the model for no number (INV-2)

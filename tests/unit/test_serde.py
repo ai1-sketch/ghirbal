@@ -30,7 +30,8 @@ from ghirbal.domain.value_objects import (
 )
 
 
-def _card(*, percent: float | None = 80.0) -> Scorecard:
+# One SUPPORTED requirement: 100.0 is the ONLY percent compute_coverage can produce for this card,
+def _card(*, percent: float | None = 100.0) -> Scorecard:
     return Scorecard(
         cv_id=CvId("cv1"),
         scored=(
@@ -69,31 +70,9 @@ def test_round_trip_preserves_every_field() -> None:
     assert scorecard_from_dict(scorecard_to_dict(_card(percent=None))).coverage.percent is None
 
 
-def test_old_payload_without_new_provenance_fields_reads_without_data_loss() -> None:
-    card = _card()
-    data = scorecard_to_dict(card)
-    data["provenance"]["schema_version"] = "3"
-    for field in ("model_quantization", "llama_cpp_build", "extractor", "input_hash"):
-        del data["provenance"][field]
-
-    restored = scorecard_from_dict(data)
-    expected_provenance = replace(
-        card.provenance,
-        schema_version="3",
-        model_quantization="unknown",
-        llama_cpp_build="unknown",
-        extractor="unknown",
-        input_hash="unknown",
-    )
-    assert restored == replace(card, provenance=expected_provenance)
-
-
-def test_absent_model_trust_reads_as_unverified() -> None:
-    # A row written before model_trust existed genuinely lacks it — the truthful, safe reading is
-    # UNVERIFIED (we can't claim a hash was verified when the record never said so), not a crash.
-    data = scorecard_to_dict(_card())
-    del data["provenance"]["model_trust"]
-    assert scorecard_from_dict(data).provenance.model_trust is ProvenanceTrust.UNVERIFIED
+# The "an old row lacking field X reads as its documented default" cases live in
+# test_serde_eras.py, against FROZEN payload literals: derived from the current writer they only
+# proved the reader tolerates a key the writer just wrote, not that a real stored row still opens.
 
 
 def test_forged_model_trust_fails_closed() -> None:
@@ -221,6 +200,19 @@ def test_scored_values_are_not_coerced(field: str, bad: object) -> None:
         scorecard_from_dict(data)
 
 
+@pytest.mark.parametrize("block_ids", [[""], ["   "], ["B1", "B1"]])
+def test_anchors_no_scoring_run_could_emit_fail_closed(block_ids: list[str]) -> None:
+    # A blank (or whitespace-only) anchor names no block; a duplicate makes ONE block carry two
+    # DIFFERENT quotes. score_cv._validate_block_ids rejects blanks and _resolve dedups, so no run
+    # can emit either — yet the read boundary served both, showing a reviewer the same cited block
+    # saying two different things (INV-3/9, red-team).
+    data = scorecard_to_dict(_card())
+    data["scored"][0]["evidence_block_ids"] = block_ids
+    data["scored"][0]["evidence_quotes"] = ["real text", "FABRICATED"][: len(block_ids)]
+    with pytest.raises(CorruptScorecard):
+        scorecard_from_dict(data)
+
+
 def test_evidence_fields_must_be_lists_not_iterable_strings() -> None:
     data = scorecard_to_dict(_card())
     data["scored"][0]["evidence_block_ids"] = "B"
@@ -299,7 +291,7 @@ def test_old_payload_without_review_reasons_reads_as_empty_without_changing_revi
 
 def test_review_reasons_present_but_not_review_fails_closed() -> None:
     # A tampered row carrying review CAUSES while claiming needs_review=False would hide a flagged
-    # candidate as a clean pass. Here coverage does NOT force review (80%, no gap, all supported),
+    # candidate as a clean pass. Here coverage does NOT force review (100%, no gap, all supported),
     # so only the reasons->review guard can catch it — the causes can't be silently disowned.
     card = replace(
         _card(), needs_review=True, review_reasons=frozenset({ReviewReason.INJECTION_SUSPECTED})
@@ -310,15 +302,31 @@ def test_review_reasons_present_but_not_review_fails_closed() -> None:
         scorecard_from_dict(data)
 
 
-def test_a_forged_review_reason_fails_closed() -> None:
-    # A row cannot invent a cause: an unknown value is CorruptScorecard, mirroring model_trust.
-    card = replace(
-        _card(), needs_review=True, review_reasons=frozenset({ReviewReason.MUST_HAVE_GAP})
-    )
-    data = scorecard_to_dict(card)
-    data["review_reasons"] = ["definitely-a-real-reason"]
+def test_review_reasons_drop_an_unknown_value_but_reject_a_malformed_field(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The lifecycle event the enum is designed for: a NEWER build adds a reason, then a rollback.
+    # Failing closed destroyed the whole card — a 500 for a record whose verdicts, quotes and
+    # coverage were intact — while defending nothing (an invented reason can only ADD review): drop
+    # the unknown, keep the known, leave needs_review alone, and REPORT the drop (INV-4).
+    data = scorecard_to_dict(replace(_card(), needs_review=True))
+    data["review_reasons"] = ["must_have_gap", "a_reason_from_a_newer_build"]
+    with caplog.at_level("WARNING"):
+        restored = scorecard_from_dict(data)
+    assert restored.review_reasons == frozenset({ReviewReason.MUST_HAVE_GAP})
+    assert restored.needs_review is True
+    assert "event=unknown_review_reason count=1" in caplog.text
+    data["review_reasons"] = ["a_reason_from_a_newer_build"]  # the ONLY cause is unknown
+    stripped = scorecard_from_dict(data)
+    assert stripped.review_reasons == frozenset() and stripped.needs_review is True
+    data["review_reasons"] = [7]  # a malformed FIELD is corruption; only unknown VALUES drop
     with pytest.raises(CorruptScorecard):
         scorecard_from_dict(data)
+
+
+# The coverage policy restated INDEPENDENTLY of the implementation (domain._POINTS x 100).
+_VERDICT_PERCENT = {Verdict.SUPPORTED: 100.0, Verdict.PARTIAL: 50.0}
+_VERDICT_PERCENT |= dict.fromkeys((Verdict.UNSUPPORTED, Verdict.CONTRADICTED), 0.0)  # score nothing
 
 
 @st.composite
@@ -328,13 +336,18 @@ def _scorecards(draw: st.DrawFn) -> Scorecard:
     chars = st.characters(codec="utf-8")
     text = st.text(chars, max_size=6)
     ids = st.text(chars, min_size=1, max_size=6)
+    # Anchors a scoring run could actually emit: non-blank and unique within one requirement — the
+    # rule score_cv owns and serde re-enforces at the read boundary. Drawing blank or duplicate ids
+    # would encode impossible cards as the contract, the mistake the percent draw made (red-team).
+    anchors = st.lists(
+        ids.filter(lambda value: bool(value.strip())), min_size=1, max_size=3, unique=True
+    )
     scored: list[ScoredRequirement] = []
     for _ in range(draw(st.integers(min_value=1, max_value=4))):
         verdict = draw(st.sampled_from(list(Verdict)))
         if requires_evidence(verdict):
-            count = draw(st.integers(min_value=1, max_value=3))
-            block_ids = tuple(BlockId(draw(ids)) for _ in range(count))
-            quotes = tuple(draw(text) for _ in range(count))
+            block_ids = tuple(BlockId(value) for value in draw(anchors))
+            quotes = tuple(draw(text) for _ in range(len(block_ids)))
         else:
             block_ids, quotes = (), ()
         scored.append(ScoredRequirement(RequirementId(draw(ids)), verdict, block_ids, quotes))
@@ -344,7 +357,11 @@ def _scorecards(draw: st.DrawFn) -> Scorecard:
     if assessed == 0:
         percent: float | None = None  # serde forbids a percent with nothing assessed
     else:
-        percent = draw(st.one_of(st.none(), st.floats(min_value=0, max_value=100, allow_nan=False)))
+        # percent/100 is a weighted MEAN of the assessed verdicts' points, so it is drawn from the
+        # range those verdicts REACH — drawing it independently encoded impossible cards as the
+        # contract (red-team).
+        reachable = [_VERDICT_PERCENT[s.verdict] for s in scored_t if s.verdict in _VERDICT_PERCENT]
+        percent = draw(st.one_of(st.none(), st.floats(min(reachable), max(reachable))))
     must_have_gap = draw(st.booleans())
     coverage = Coverage(percent, assessed, len(scored_t) - assessed, must_have_gap)
     reasons = draw(st.frozensets(st.sampled_from(list(ReviewReason))))

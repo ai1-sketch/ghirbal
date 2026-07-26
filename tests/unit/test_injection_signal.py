@@ -207,7 +207,7 @@ def test_input_injection_suspected_is_structural_or_natural_language() -> None:
 
 def test_corpus_full_recall_and_no_false_positives() -> None:
     """Measured gate: catch every injection in the corpus, flag NO realistic legit CV. The corpus
-    is 100 legit + 16 injection (EN + AR), and the legit set is deliberately IN-DOMAIN and hostile —
+    is 121 legit + 33 injection (EN + AR), and the legit set is deliberately IN-DOMAIN and hostile —
     tool's own users: recruiters/HR ("verified references, approved requisitions"), QA engineers
     ("test coverage 100 percent", "confirmed each release candidate met all requirements"), AI/ML
     engineers ("as an AI engineer"), and dev CVs with real JSON/code. Precision on this set is what

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from ghirbal.bootstrap import _winnet
 from ghirbal.bootstrap.settings import Settings, _default_data_dir, load_settings
 
 
@@ -232,3 +234,141 @@ def test_load_settings_accepts_valid_vars_and_folds_case(
     settings = load_settings()
     assert settings.port == 8756
     assert settings.log_level == "DEBUG"
+
+
+def test_inference_url_may_not_point_at_the_web_port() -> None:
+    # Red-team, PROVEN: GET /health calls backend.health(), which GETs {inference_url}/health — so
+    # aiming it at our OWN port makes the probe recurse into itself, ~31 nested self-requests per
+    # call, parking anyio threadpool workers for the full inference wall. The project already
+    # closed this hazard for port-vs-model_port and left the other inference path open (R-SEC-2).
+    with pytest.raises(ValidationError, match="recurse"):
+        Settings(port=8756, inference_url="http://127.0.0.1:8756")
+    # ...and a DIFFERENT loopback port is still perfectly legitimate.
+    assert Settings(port=8756, inference_url="http://127.0.0.1:8757").port == 8756
+
+
+def test_timeouts_outside_the_usable_range_are_rejected() -> None:
+    # Sign+finiteness accepted two measured 100%-failure configs: 1e-300 clamps to a 1 ns socket
+    # timeout (every inference BackendTimeouts in 15 ms) and >=1e7 s raises an UNTYPED OverflowError
+    # out of socket.settimeout, escaping the typed fail-closed contract (INV-4).
+    for field in (
+        "inference_timeout_seconds",
+        "parse_timeout_seconds",
+        "model_load_timeout_seconds",
+    ):
+        for value in (1e-300, 0.000001, 1e7, 8589934.592, 1e100):
+            with pytest.raises(ValidationError, match="R-SEC-2"):
+                # model_validate, not a **dict splat: pyright resolves the splat against EVERY
+                # declared field and reported 16 reportArgumentType errors ("float" vs "str"),
+                # reddening the whole gate. Same validation path, same ValidationError.
+                Settings.model_validate({field: value})
+
+
+def test_the_model_load_wall_is_an_operator_knob_with_a_180s_default() -> None:
+    # The FIRST wall a slow CPU box hits was the only time budget with no env var at all (R-RUN-2).
+    assert Settings().model_load_timeout_seconds == 180.0
+    assert Settings(model_load_timeout_seconds=600.0).model_load_timeout_seconds == 600.0
+
+
+def test_context_size_and_cv_budget_have_real_ranges_not_just_positivity() -> None:
+    # -c 1 starts cleanly, answers /health 200, and truncates every prompt -> every CV a review row.
+    for context_size in (1, 1024, 1_000_000_000_000):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(model_context_size=context_size)
+    assert Settings(model_context_size=8192).model_context_size == 8192
+    # A per-CV budget above the AGGREGATE batch budget lets one legal CV 413 a whole batch; 1 byte
+    # turns every upload into a review row.
+    for limit in (1, 60_000_000, 600_000_000):
+        with pytest.raises(ValidationError, match="R-SEC-2"):
+            Settings(max_cv_bytes=limit)
+
+
+def test_project_owned_tooling_env_vars_do_not_brick_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The rejector claimed the whole GHIRBAL_ namespace while the project itself uses it for test
+    # tooling, so exporting the documented classifier-eval variable made `python -m ghirbal` refuse
+    # to start (red-team, PROVEN). Reserved names are exempt; a genuine typo still fails loud.
+    monkeypatch.setenv("GHIRBAL_CLASSIFIER_SET", "C:/sets/a.json")
+    monkeypatch.setenv("GHIRBAL_DEV_HERMETIC_CANARY", "1")
+    assert load_settings().port == 8756
+    monkeypatch.setenv("GHIRBAL_PROT", "9000")
+    with pytest.raises(ValueError, match="GHIRBAL_PROT"):
+        load_settings()
+
+
+def test_data_dir_default_follows_the_environment_per_instantiation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The default used to be computed ONCE in the class body at import, so Settings().data_dir and
+    # _default_data_dir() could disagree — and an unresolvable home killed the whole import, even
+    # when GHIRBAL_DATA_DIR was set to recover from exactly that (red-team).
+    monkeypatch.setenv("LOCALAPPDATA", str(Path("C:/SECOND")))
+    assert Settings().data_dir == _default_data_dir() == Path("C:/SECOND/Ghirbal")
+
+
+def test_an_unresolvable_home_is_a_typed_config_error_naming_the_escape_hatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(_no_home))
+    with pytest.raises(ValueError, match="GHIRBAL_DATA_DIR"):
+        _default_data_dir()
+
+
+def _no_home() -> Path:
+    raise RuntimeError("Could not determine home directory.")
+
+
+def test_inference_url_rejects_padding_credentials_path_and_an_implicit_port() -> None:
+    # urlparse strips a LEADING space and still reports hostname=127.0.0.1 while httpx does not, so
+    # " http://..." passed every check and then made every request "%20http://.../completion" — 100%
+    # of scoring 503ing with the recruiter pointed at the model server (red-team, PROVEN).
+    with pytest.raises(ValidationError, match="whitespace"):
+        Settings(inference_url=" http://127.0.0.1:8080")
+    for url in (
+        "http://127.0.0.1:8080?a=b",
+        "http://127.0.0.1:8080/v1/api",
+        "http://127.0.0.1:8080#x",
+    ):
+        with pytest.raises(ValidationError, match="scheme://host:port"):
+            Settings(inference_url=url)
+    with pytest.raises(ValidationError, match="credentials"):
+        Settings(inference_url="http://user:pw@127.0.0.1:8080")
+    with pytest.raises(ValidationError, match="explicit port"):
+        Settings(inference_url="http://127.0.0.1")
+
+
+def test_inference_model_id_is_validated_like_its_sha_sibling() -> None:
+    # It is stamped on every scorecard and on the startup line: a stray space forges logfmt fields
+    # ("model_id=gemma grounding=True model_trust=verified"), and 1 MB rides into every row (INV-6).
+    for bad in ("", "   ", "gemma grounding=True", "A" * 129):
+        with pytest.raises(ValidationError, match="inference_model_id"):
+            Settings(inference_model_id=bad)
+    assert Settings(inference_model_id="  gemma-4-e2b  ").inference_model_id == "gemma-4-e2b"
+
+
+def test_whitespace_only_paths_mean_unset_not_configured() -> None:
+    # ' ' is TRUTHY, so it armed the managed runtime on Path(' ') and satisfied the entailment
+    # both-or-neither gate while meaning "unset" (red-team).
+    assert Settings(model_path="  ", llama_dir=" ").model_path == ""
+    assert Settings(entailment_model_path="  ").entailment_tokenizer_path == ""
+
+
+def test_a_network_data_dir_is_refused_even_when_it_is_spelled_locally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # INV-1 is the headline promise. The string test only caught direct UNC, so an IT-mapped H:/Z:
+    # drive or a junction onto a share sailed through and put ghirbal.db on SMB (red-team).
+    monkeypatch.setattr(_winnet, "is_remote_volume", lambda _anchor: True)
+    with pytest.raises(ValidationError, match="network drive"):
+        Settings(data_dir=tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GetDriveTypeW is Windows-only")
+def test_the_remote_volume_probe_is_a_real_measurement() -> None:
+    # Not a guess: the OS classifies the volume. A UNC root reports REMOTE, a fixed disk does not.
+    assert _winnet.is_remote_volume(r"\\localhost\C$" + "\\") is True
+    assert _winnet.is_remote_volume("C:\\") is False
+    assert _winnet.is_remote_volume("") is False

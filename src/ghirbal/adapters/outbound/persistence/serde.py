@@ -7,6 +7,7 @@ raises a typed ``CorruptScorecard`` rather than crashing the request.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from typing import Any, cast
 
@@ -18,26 +19,41 @@ from ghirbal.domain.value_objects import (
     CvId,
     GroundingRegime,
     ProvenanceTrust,
+    RequirementCategory,
     RequirementId,
+    RequirementResult,
     ReviewReason,
     RubricVersion,
     Verdict,
+    compute_coverage,
 )
+
+logger = logging.getLogger(__name__)
 
 # Version of THIS payload shape (distinct from the DB migration version). Additive fields do NOT
 # bump it: old rows omit them and read as a safe default — the four provenance strings as unknown,
 # and review_reasons (F053) as the empty set (R-DATA-2). A bump is only for a NON-additive change.
+# It stays 1 because no non-additive change has landed since: a bump whose "v2" parser is a copy of
+# v1 would stamp rows with a version that identifies no distinct shape, destroying the one thing the
+# number means. What a version gate cannot do anyway is catch a build that TIGHTENS a rule without
+# bumping (evidence_quotes did exactly that) — so that guard is tests/unit/test_serde_eras.py, which
+# freezes one payload literal per shape this build promises to read.
 SERDE_SCHEMA_VERSION = 1  # the DB column is INTEGER; both consumers want an int (no cast)
 _MAX_PERCENT = 100.0
+# compute_coverage rounds to one decimal, so a legitimate percent can sit half a tenth outside the
+# exact bound below. Float representation noise is ~1e-13, far under this.
+_ROUNDING_SLACK = 0.05
+_BOUND_PROBE = RequirementId("coverage-bound-probe")
 
 
 def scorecard_to_dict(card: Scorecard) -> dict[str, Any]:
     return {
         "cv_id": card.cv_id,
         "needs_review": card.needs_review,
-        # WHY the card needs review (F053), sorted for a byte-stable form — the cache key is exactly
-        # the provenance (ADR-0022 §11), so serialization must be deterministic. Additive: an old
-        # reader that never saw the key is unaffected; a new reader treats its absence as empty.
+        # WHY the card needs review (F053), sorted so the stored bytes are a DETERMINISTIC function
+        # of the card: a frozenset has no order, and an append-only record (R-DATA-2) whose bytes
+        # change on re-serialization cannot be diffed or hashed. Additive: an old reader that never
+        # saw the key is unaffected; a new reader treats its absence as empty.
         "review_reasons": [r.value for r in sorted(card.review_reasons, key=lambda r: r.value)],
         "coverage": {
             "percent": card.coverage.percent,
@@ -140,14 +156,36 @@ def _parse_review_reasons(data: dict[str, Any]) -> frozenset[ReviewReason]:
 
     A row written before this field existed genuinely lacks it — read it as an EMPTY set (its causes
     are unknowable, but needs_review is untouched), NOT CorruptScorecard, so a real user's existing
-    scorecards keep opening. A present-but-invalid value still fails closed via the enum ctor.
+    scorecards keep opening.
+
+    A value this build does not KNOW is dropped rather than fatal, and the drop is reported. The
+    asymmetry is deliberate and it is the safe direction: the enum is an openly growing list, so a
+    newer build's reason arriving after a rollback used to make the ENTIRE card permanently
+    unreadable (a 500) even though every verdict, quote and coverage number in it was intact
+    (red-team). ``needs_review`` is stored independently and is untouched here, so the card still
+    reaches the human — only the label is lost, and never silently (INV-4). Strictness stays where
+    it defends something: an invented ``model_trust`` or ``grounding`` would let an unverifiable
+    claim masquerade as proven; an invented review REASON can only ADD review, never remove one.
+
+    What the drop is NOT is a defense against a local TAMPERER — and no unkeyed rule here could be.
+    A stored row is text on the operator's own disk, so "no causes were recorded" and "the causes
+    were deleted" are indistinguishable, and an edit that clears the causes AND ``needs_review`` AND
+    the promoted column (sqlite_repo._check_promoted_columns) is served as a clean pass. Requiring
+    the key, or making Scorecard's reasons->review implication an equality, would not close that —
+    one edit satisfies both — while it WOULD break the rollback case above. Recorded, open: the
+    closure is authenticating the row, not a fourth consistency rule (INV-5).
     """
     if "review_reasons" not in data:
         return frozenset()
     values = _req_list(data, "review_reasons")
     if any(not isinstance(value, str) for value in values):
         raise TypeError("every review_reasons item must be a string")
-    return frozenset(ReviewReason(cast(str, value)) for value in values)
+    known = {reason.value: reason for reason in ReviewReason}
+    unknown = sum(1 for value in values if value not in known)
+    if unknown:
+        # The COUNT only — a value from a future build is untrusted text (R-PII-1, INV-9).
+        logger.warning("event=unknown_review_reason count=%d", unknown)
+    return frozenset(known[cast(str, value)] for value in values if value in known)
 
 
 def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
@@ -157,11 +195,31 @@ def _parse_scored(item: dict[str, Any]) -> ScoredRequirement:
         # Strict indexing (not .get) — scorecard_to_dict ALWAYS writes both keys, so an absent one
         # means a corrupt/tampered row and must fail closed to CorruptScorecard, not silently drop
         # the evidence to empty (core review, INV-3/INV-9), matching requirement_id/verdict above.
-        evidence_block_ids=tuple(
-            BlockId(block_id) for block_id in _req_str_list(item, "evidence_block_ids")
-        ),
+        evidence_block_ids=_parse_block_ids(item),
         evidence_quotes=_req_str_list(item, "evidence_quotes"),
     )
+
+
+def _parse_block_ids(item: dict[str, Any]) -> tuple[BlockId, ...]:
+    """Anchors that can identify exactly ONE source block — the rule the scorer owns (INV-3, INV-9).
+
+    ``score_cv._validate_block_ids`` rejects a blank anchor and ``_resolve`` dedups, so a blank,
+    whitespace-only or repeated id is a shape no scoring run can emit. The read boundary accepted
+    all three (red-team), i.e. it served scorecards no scorer could have produced — and a duplicated
+    anchor carrying two DIFFERENT quotes showed the reviewer the same cited block saying two
+    different things. Enforcing the scorer's own rule here costs nothing and keeps the two ends of
+    the boundary from disagreeing about what an anchor is.
+
+    What CANNOT be checked here: whether an anchor ever existed in the CV. Blocks are not persisted,
+    so this is a WELL-FORMEDNESS check, not a resolution one — an id that never named a block is
+    unreachable from the stored row alone.
+    """
+    raw = _req_str_list(item, "evidence_block_ids")
+    if any(not block_id.strip() for block_id in raw):
+        raise ValueError("evidence block ids must be non-empty")
+    if len(set(raw)) != len(raw):
+        raise ValueError("evidence block ids must be unique within a requirement")
+    return tuple(BlockId(block_id) for block_id in raw)
 
 
 def _parse_coverage(raw: dict[str, Any], scored: tuple[ScoredRequirement, ...]) -> Coverage:
@@ -178,7 +236,46 @@ def _parse_coverage(raw: dict[str, Any], scored: tuple[ScoredRequirement, ...]) 
         raise ValueError("coverage counts do not match the stored verdicts")
     if coverage.assessed == 0 and coverage.percent is not None:
         raise ValueError("coverage percent requires at least one assessed requirement")
+    _check_percent_against_verdicts(coverage.percent, scored)
     return coverage
+
+
+def _verdict_percent(verdict: Verdict) -> float:
+    """What ONE assessed requirement carrying this verdict scores.
+
+    Read from the domain's own computation rather than a second copy of the points table, so the
+    guard below and ``compute_coverage`` can never disagree about the coverage policy (INV-2/6).
+    """
+    percent = compute_coverage(
+        [RequirementResult(_BOUND_PROBE, RequirementCategory.NICE_TO_HAVE, verdict)]
+    ).percent
+    if percent is None:  # only UNASSESSABLE scores nothing, and the caller excludes it
+        raise ValueError(f"verdict {verdict.value} has no point value")
+    return percent
+
+
+def _check_percent_against_verdicts(
+    percent: float | None, scored: tuple[ScoredRequirement, ...]
+) -> None:
+    """The stored number must be REACHABLE from the stored verdicts (INV-2, INV-4, INV-5).
+
+    ``percent``/100 is a weighted MEAN of the assessed verdicts' point values, and every weight is
+    non-negative — so whatever the rubric's weights were (they are not persisted), the result cannot
+    fall outside [min points, max points]. A row claiming 100% while every verdict is `unsupported`
+    is therefore arithmetically impossible, and it was accepted and served as an authoritative clean
+    pass with needs_review=false: the count cross-checks above reconcile the COUNTS with the
+    verdicts, but nothing reconciled the one field the whole product exists to produce (red-team,
+    four reproductions). This closes it weight-free, with no extra stored data.
+
+    ``percent is None`` is legitimate (nothing assessable, or the assessable weights summed to zero)
+    and carries no claim, so there is nothing to bound.
+    """
+    assessed = {item.verdict for item in scored if item.verdict is not Verdict.UNASSESSABLE}
+    if percent is None or not assessed:
+        return
+    reachable = [_verdict_percent(verdict) for verdict in assessed]
+    if not min(reachable) - _ROUNDING_SLACK <= percent <= max(reachable) + _ROUNDING_SLACK:
+        raise ValueError("coverage percent is unreachable from the stored verdicts")
 
 
 def _parse_percent(raw: Any) -> float | None:

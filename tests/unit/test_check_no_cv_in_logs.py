@@ -144,6 +144,82 @@ def test_taint_follows_augmented_assignment_of_denied_content() -> None:
     assert scan_source(ok, "x.py") == []
 
 
+def test_flags_a_bare_content_bearing_aggregate() -> None:
+    # Red-team (PROVEN): the denylist named content FIELDS, so logging the OBJECT that CARRIES them
+    # was invisible — `logger.info("sc=%s", scorecard)` wrote evidence_quotes (the applicant's own
+    # words, a name and a phone number) into logs/ghirbal.log through the default dataclass repr.
+    for bad in (
+        'logger.info("sc=%s", scorecard)',
+        'logger.info("r=%r", rubric)',
+        'logger.info("b=%s", block)',
+        'logger.warning("d=%s", document)',
+        'logger.info("x=%s", self.result)',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+    # ...while a PROJECTION off an aggregate is the blessed safe-scalar pattern and stays green.
+    for ok in (
+        'logger.warning("rubric_version=%s", rubric.version)',
+        'logger.info("pct=%s", card.coverage.percent)',
+        'logger.info("done=%s", len(items))',
+    ):
+        assert scan_source(ok, "x.py") == [], f"should NOT flag: {ok!r}"
+
+
+def test_flags_every_shape_of_a_bounded_exception_message() -> None:
+    # Red-team (PROVEN): the check matched only a top-level Name or str()/repr() call, so the three
+    # most idiomatic ways to BOUND a message before logging it all passed — and bounding is exactly
+    # the safety instinct a contributor has. The sink does not strip a %-arg.
+    for bad in (
+        'logger.error("d=%s", str(exc)[:200])',
+        'logger.error("d=%s", f"{exc}")',
+        'logger.error("d=%s", exc.args[0])',
+        'logger.error("d=%s", "%s" % exc)',
+        'logger.error("d=%s", list(err.args))',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+
+
+def test_the_exception_name_comes_from_the_handler_not_a_fixed_list() -> None:
+    # Red-team on the fix: making the shapes structural left the NAMES a hardcoded four, and `e` —
+    # the commonest binding in Python — was not among them, so a one-character rename walked every
+    # shape above straight past the guard. The names are now derived from the module's own
+    # `except ... as <name>` clauses, which is exact rather than a longer guess (R-PII-1).
+    for bad in (
+        'try:\n    f()\nexcept ValueError as e:\n    logger.error("d=%s", str(e)[:200])',
+        'try:\n    f()\nexcept ValueError as e:\n    logger.error("d=%s", f"{e}")',
+        'try:\n    f()\nexcept OSError as oserr:\n    logger.warning("d=%s", oserr.args[0])',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+    # ...and a module that binds no handler name must not start flagging its own loop variables.
+    ok = 'for e in events:\n    logger.info("n=%s", e)'
+    assert scan_source(ok, "x.py") == [], f"should NOT flag: {ok!r}"
+
+
+def test_a_logger_bound_to_any_name_is_still_inspected() -> None:
+    # Red-team (PROVEN): the receiver test was a five-NAME allowlist, so `lg = getLogger(__name__)`
+    # made the guard skip the call entirely while the sink still wrote it — the one shape where
+    # NEITHER layer fires. Receivers now come from the binding, not from a naming convention.
+    for bad in (
+        'lg = logging.getLogger(__name__)\nlg.info("cv=%s", text)',
+        'LOG = logging.getLogger(__name__)\nLOG.warning("p=%s", premise)',
+        'audit_log = logging.getLogger("ghirbal.audit")\naudit_log.info("h=%s", hypothesis)',
+        'self._audit = logging.getLogger("x")\nself._audit.info("p=%s", premise)',
+    ):
+        assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
+
+
+def test_main_fails_closed_when_it_recognised_no_log_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Red-team: main() counted FILES, so "scanned 78 files, 0 offenses" read identically whether it
+    # inspected 62 log calls or none at all. A rename of every receiver must be loud (INV-4).
+    src = tmp_path / "ghirbal"
+    src.mkdir()
+    (src / "quiet.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(_MOD, "SRC", src)
+    assert _MOD.main() == 1
+
+
 def test_main_fails_closed_when_it_scans_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

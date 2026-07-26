@@ -27,8 +27,13 @@ backstops them all):
 - unvocalised "قيم" (evaluate) collides with "قيم" = values; plural "نسب" with "نَسَب" (lineage);
   "ترتيب" (ranking) with "ترتيب" (arrangement); "علامة" (mark) with "إعلامات" (media).
 - the Arabic "out of N" idiom "من ١٠" has NO clean pattern — "من" is a general preposition ("من ١٠
-  سنوات" = of 10 years), unlike the specific English "out of 10" that IS caught. English
+  سنوات" = of 10 years), unlike the English "out of N" that IS caught. English
   "evaluate"/"assess"/"points"/"weight" are also left out: judging words, not number-asks.
+- the ARABIC forms of the direct number-asks below ("كم عدد", "عدد", "احتمال") are left out for the
+  same homograph reason — "عدد" (count) is ordinary prose ("عدد المتطلبات" = the requirements' count
+  appears in safe instructions), so a pattern wide enough to catch the ask would trip on the prose.
+A prompt CAN violate INV-2 without saying score/rate/rank — "Return a number between 0 and 100",
+"Report your confidence as a decimal" — so the direct number-asks are matched too (red-team).
 Conversely the bare Arabic substrings over-match harmlessly (our own files only): "رتب" hits inside
 "مرتب" (salary), "درج(?:ة|ات)" inside "مدرجات" (tiers) — a false CI trip a dev reworks.
 """
@@ -52,7 +57,16 @@ PATTERNS = [
     r"\bpercent\w*",  # percent, percentage(s), percentile — nothing innocent starts with "percent"
     r"\bon a scale\b",  # "on a scale of 1 to 10" — the rating idiom (specific, not bare "scale")
     r"%",
-    r"\bout of (?:100|ten|10)\b",
+    # The direct number-asks the score/rate/rank vocabulary never covered: a prompt can violate
+    # INV-2 without ever saying "score" ("Return a number between 0 and 100", "Report your
+    # confidence as a decimal"). All are zero-ambiguity INSIDE a prompt asset, which holds only
+    # instructions to the model and never product prose (ADR-0025 precision-first).
+    r"\ba number\b",
+    r"\bas an? (?:integer|number|decimal|float)\b",
+    r"\bhow many\b",
+    r"\bprobabilit(?:y|ies)\b",
+    r"\bconfidence\b",
+    r"\bout of (?:\d+|five|ten|twenty|a hundred)\b",  # was only 100/ten/10 — "out of 5" slipped
     # Arabic — substrings (a prefixed form like النسبة/بنسبة is covered). See the docstring's KNOWN
     # GAPS for the homograph-blocked forms deliberately left uncaught.
     r"نسبة",  # percentage/ratio

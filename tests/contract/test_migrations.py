@@ -164,8 +164,12 @@ def test_v6_rejects_a_corrupt_v5_approval_without_modifying_the_database(
     _insert_rubric(conn, 5, rubric, 2)
     conn.commit()
 
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+    # The refusal is the ONE typed MigrationError (R-ARCH-2/R-CODE-3) — the apply stage used to let
+    # the raw driver exception escape — with the driver error kept as its cause for diagnosis.
+    with pytest.raises(MigrationError) as error:
         M.apply_migrations(conn)
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert "CHECK constraint failed" in str(error.value.__cause__)
     assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone() == (5,)
     assert conn.execute(
         "SELECT approved FROM rubrics WHERE version = ?", (rubric.version,)
@@ -248,8 +252,9 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     patched[5] = broken_v6
     monkeypatch.setattr(M, "_MIGRATIONS", tuple(patched))
     conn = sqlite3.connect(db)
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(MigrationError) as error:  # typed refusal, driver error kept as the cause
         M.apply_migrations(conn)
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
     conn.close()
     monkeypatch.undo()
 

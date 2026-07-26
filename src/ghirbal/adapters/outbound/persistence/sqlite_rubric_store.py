@@ -37,7 +37,12 @@ class SqliteRubricStore:
             try:
                 with self._conn:
                     self._insert_pending(rubric, created_at, payload)
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ValueError) as exc:
+                # R-ARCH-2: the port never leaks a library exception. ValueError is in the net
+                # because the driver ENCODES bound strings — a jd_context carrying a lone surrogate
+                # raised a raw builtins UnicodeEncodeError (a ValueError) straight through a
+                # sqlite3-only guard (red-team). The boundary is defined by POSITION, not by one
+                # library's exception taxonomy; the sibling scorecard repo catches the same pair.
                 raise PersistenceError("rubric could not be stored") from exc
         return rubric.version
 
@@ -71,7 +76,7 @@ class SqliteRubricStore:
                     "WHERE version = ? AND owner_key = ?",
                     (version, self._owner),
                 ).fetchone()
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ValueError) as exc:
                 # R-ARCH-2: a storage fault on read is a typed PersistenceError, never a raw leak.
                 raise PersistenceError("rubric could not be read") from exc
         if row is None:
@@ -95,7 +100,7 @@ class SqliteRubricStore:
                         "UPDATE rubrics SET approved = 1 WHERE version = ? AND owner_key = ?",
                         (version, self._owner),
                     )
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ValueError) as exc:
                 # R-ARCH-2: the port never leaks a library exception.
                 raise PersistenceError("rubric approval could not be stored") from exc
         if cursor.rowcount == 0:

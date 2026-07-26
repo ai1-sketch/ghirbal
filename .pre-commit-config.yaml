@@ -1,21 +1,36 @@
 # Local git-hook enforcement (R-CI-7, ADR-0030). There is no GitHub remote yet, so `ci.yml` never
-# fires; until one exists these hooks are the mechanical gate. `pre-commit install` wires BOTH the
-# commit hook (fast: ruff + format + hygiene + the two stdlib guards) and the pre-push hook (the
-# heavier gate that mirrors ci.yml). Secret scanning at commit is `detect-private-key`; the fuller
-# Gitleaks scan needs a network-fetched binary, so it runs in ci.yml (F039), not this offline set.
+# fires; until one exists these hooks are the mechanical gate. ARM THEM ONCE per clone with
+# `uv run pre-commit install` — that wires BOTH the commit hook (fast: ruff + hygiene + the stdlib
+# guards) and the pre-push hook (the heavier gate that mirrors ci.yml). An un-armed checkout is not
+# a silent state: `scripts/check_hooks_installed.py` runs inside `uv run pytest` and reds the suite
+# (red-team: the hooks had NEVER been installed, so twelve audit commits landed unenforced).
+# Secret scanning at commit is `detect-private-key`; the fuller Gitleaks scan needs a
+# network-fetched binary, so it runs in ci.yml (F039), not this offline set.
+#
+# Every `uv run` below is `uv run --locked`: bare `uv run` SILENTLY REWRITES uv.lock to match a
+# drifted pyproject.toml, which would repair R-CI-4's evidence in the working tree and push an
+# inconsistent pair (red-team). `--locked` asserts the lock instead of fixing it.
 default_install_hook_types: [pre-commit, pre-push]
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.21  # pinned in lockstep with uv.lock's ruff (F043) — ONE formatter governs the code
-    hooks:
-      - id: ruff
-        args: [--fix]
-      - id: ruff-format
+  # TODO (build-release): freeze this rev to a full commit SHA (`pre-commit autoupdate --freeze`)
+  # before public release — a git TAG is mutable and this hook repo executes on every commit.
+  # Same policy as ci.yml's "pin every Action by full commit SHA" TODO; one policy, two channels.
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
+      # Mutating hygiene: commit stage ONLY. At pre-push a fix cannot enter the commits being
+      # pushed — it just dirties the tree and fails the push (red-team).
       - id: trailing-whitespace
+        stages: [pre-commit]
       - id: end-of-file-fixer
+        stages: [pre-commit]
+      - id: mixed-line-ending
+        args: ["--fix=lf"]  # .gitattributes mandates LF; without this the worktree drifts to CRLF
+        # ...and the same commit builds two different wheels (R-PKG-1). Commit stage is enough
+        # DESPITE only seeing staged files: a change reaches a commit only through the index, so
+        # every file that lands has passed here. ruff's `format.line-ending = "lf"` re-checks the
+        # .py half at pre-push; docs/JSON have no pre-push counterpart (see pyproject's note).
+        stages: [pre-commit]
       - id: check-yaml
       - id: check-toml
       - id: detect-private-key
@@ -23,7 +38,22 @@ repos:
         args: ["--maxkb=1024"]  # blocks accidental commit of the GGUF model
   - repo: local
     hooks:
-      # --- commit stage (fast; stdlib-only guards, no venv needed) ---
+      # --- commit stage (fast) ---
+      # Ruff runs from uv.lock, NOT from the astral-sh/ruff-pre-commit repo: two independently
+      # sourced ruffs kept equal by a comment is a formatter fight waiting for the next
+      # `uv lock --upgrade`. One lock, one formatter, true by construction (F043).
+      - id: ruff
+        name: lint + autofix (ruff, from uv.lock)
+        entry: uv run --locked ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        stages: [pre-commit]
+      - id: ruff-format
+        name: format (ruff, from uv.lock)
+        entry: uv run --locked ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        stages: [pre-commit]
       - id: file-length
         name: file length <= 400 (CON-SIZE)
         entry: python scripts/check_file_length.py
@@ -35,36 +65,60 @@ repos:
         language: system
         pass_filenames: false
       # --- pre-push stage (the heavier gate — mirrors ci.yml so a push can't outrun CI, R-CI-7) ---
+      - id: uv-lock-check
+        name: uv.lock matches pyproject.toml (R-CI-4)
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        stages: [pre-push]  # FIRST: ci.yml's `uv sync --locked` had no hook counterpart at all
+      - id: ruff-check-push
+        name: lint, no autofix (mirrors ci.yml)
+        entry: uv run --locked ruff check .
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+      - id: ruff-format-check-push
+        name: format check, no rewrite (mirrors ci.yml)
+        entry: uv run --locked ruff format --check .
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
       - id: no-cv-in-logs
         name: no CV/rubric/model content in logs (R-PII-1, ADR-0020)
-        entry: uv run python scripts/check_no_cv_in_logs.py
+        entry: uv run --locked python scripts/check_no_cv_in_logs.py
         language: system
         pass_filenames: false
         stages: [pre-push]
       - id: core-purity
-        name: core imports only stdlib + ghirbal (R-ARCH-1)
-        entry: uv run python scripts/check_core_purity.py
+        name: core imports only the allowlisted stdlib + ghirbal (R-ARCH-1)
+        entry: uv run --locked python scripts/check_core_purity.py
         language: system
         pass_filenames: false
         stages: [pre-push]
       - id: import-linter
         name: hexagonal layer direction (R-ARCH-1)
-        entry: uv run lint-imports
+        entry: uv run --locked lint-imports
         language: system
         pass_filenames: false
         stages: [pre-push]
       - id: pyright
         name: strict type check (R-CODE)
-        entry: uv run pyright
+        entry: uv run --locked pyright
         language: system
         pass_filenames: false
         stages: [pre-push]
       - id: pytest
         name: unit + integration + coverage gate (R-TEST-4)
-        entry: uv run pytest --cov
+        entry: uv run --locked pytest --cov
         language: system
         pass_filenames: false
         stages: [pre-push]
+      - id: js-test-discovery
+        name: the JS glob matches test files (fail closed, ADR-0018)
+        entry: python scripts/check_js_tests.py
+        language: system
+        pass_filenames: false
+        stages: [pre-push]  # `node --test <glob>` exits 0 on ZERO matches — a silent green
       - id: js-tests
         name: front-end unit tests, zero deps (ADR-0018)
         entry: node --test "tests/js/**/*.test.mjs"

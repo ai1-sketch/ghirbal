@@ -8,10 +8,12 @@ on:
 permissions:
   contents: read
 
-# One in-flight run per ref: a fresh push cancels the superseded run instead of stacking a second,
-# so `push` + `pull_request` on a PR branch don't burn two runners on the same commit.
+# One in-flight run per PR (or per branch, for a direct push): a fresh push cancels the superseded
+# run. The key must be event-AWARE — `github.ref` is `refs/heads/<branch>` on a push but
+# `refs/pull/<n>/merge` on a pull_request, so keying on it alone put the two events in DIFFERENT
+# groups and the promised "don't burn two runners on the same commit" never happened (red-team).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # TODO (build-release): pin every action by full commit SHA before public release
@@ -25,11 +27,22 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A wedged test (a 120s inference wall, a black-holed probe, a deadlocked drain thread) would
+    # otherwise inherit GitHub's 6-HOUR default and burn both legs with no output.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      # Node BEFORE the Python gate: `uv run pyright` needs a Node runtime, and the PyPI pyright
+      # wrapper otherwise downloads one via nodeenv with NO checksum and NO signature — the one
+      # binary in this pipeline held to a lower bar than the model files setup_model.py SHA-verifies.
+      # Installing the pinned Node 22 first means Pyright runs on it (F039, R-PKG-1).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          version: "0.11.7"  # uv is the sole implementation of R-CI-4; the enforcer gets pinned too
           # Pin CI's interpreter to the one Pyright + Ruff analyze against (pythonVersion /
           # target-version = 3.12), so a runner-image bump can't silently run the tests on a newer
           # CPython than the types are checked for. (A repo-root .python-version would also pin local dev.)
@@ -44,9 +57,7 @@ jobs:
       - run: uv run lint-imports                          # R-ARCH-1 (layer direction)
       - run: uv run python scripts/check_core_purity.py   # R-ARCH-1 (core imports only stdlib+ghirbal)
       - run: uv run pytest --cov                          # offline guard (INV-1) + coverage gate (R-TEST-4)
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - run: uv run python scripts/check_js_tests.py      # the JS glob matches >0 files — fail closed
       - run: node --test "tests/js/**/*.test.mjs"         # front-end unit tests, zero deps (ADR-0018)
       # The golden / classifier / entailment evals (`pytest -m golden|classifier|entailment`) are
       # deliberately NOT run here: each needs a provisioned local model (a running llama-server / the
@@ -55,13 +66,15 @@ jobs:
       # AGENTS.md; provision the model via docs/RUNBOOK.md). Their PURE metric logic is still
       # CI-covered via tests/golden/test_metrics.py.
 
-  # Supply-chain gates (F039, R-CI-8). ADVISORY today (`continue-on-error`): they RUN and surface
-  # findings but do NOT red the pipeline, because a newly-disclosed CVE in a pinned wheel must not
-  # block a green product before the pre-release hardening milestone (CODING_STANDARDS Part VII
-  # toolchain-reconciliation note). Exception scope (R-CI-8): advisory until the first public
-  # release, at which point `continue-on-error` is removed and they become blocking.
+  # Supply-chain gates (F039, R-CI-8). The advisory exception applies to pip-audit ONLY, and its
+  # reasoning is why: a newly-disclosed CVE can appear overnight in an unchanged, correct pin, and
+  # that must not block a green product before the pre-release hardening milestone (CODING_STANDARDS
+  # Part VII toolchain-reconciliation note). A committed SECRET is the opposite — it is caused only
+  # by the change in front of you, and it is irreversible the moment this repo gets a public remote,
+  # which is exactly the transition this workflow is waiting for. So gitleaks BLOCKS (red-team).
   security:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,11 +82,31 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - name: gitleaks (secret scan)
-        continue-on-error: true
+          version: "0.11.7"
+      - name: gitleaks (secret scan) — BLOCKING
         uses: gitleaks/gitleaks-action@v2
-      - name: pip-audit (dependency vulnerabilities over the locked runtime deps)
+      # TODO (build-release): pin the scanner itself (`uvx pip-audit@<version>`) — same policy as the
+      # "pin every Action by full commit SHA" TODO above; it is the one unpinned executable here.
+      - name: pip-audit — RUNTIME deps (advisory until the first public release, R-CI-8)
+        id: audit_runtime
+        continue-on-error: true
+        # --no-dev: what ships to a recruiter is the 34-package runtime closure, not the 61-package
+        # dev toolchain. Auditing pytest/pyright/hypothesis here would, the day this flips to
+        # blocking, red a RELEASE over code that never reaches a user — the exact false-positive
+        # class the advisory hedge exists to avoid, and the reflex would be to weaken the gate.
+        run: |
+          uv export --locked --no-dev --format requirements-txt --no-emit-project > requirements.audit.txt
+          uvx pip-audit --requirement requirements.audit.txt
+      - name: pip-audit — dev toolchain (advisory permanently; never a release blocker)
+        id: audit_dev
         continue-on-error: true
         run: |
-          uv export --locked --format requirements-txt --no-emit-project > requirements.audit.txt
-          uvx pip-audit --requirement requirements.audit.txt
+          uv export --locked --only-dev --format requirements-txt --no-emit-project > requirements.audit-dev.txt
+          uvx pip-audit --requirement requirements.audit-dev.txt
+      # An advisory step that STOPS WORKING is indistinguishable from a clean pass, which is how
+      # advisory gates rot. Report both outcomes so "advisory failed" is visible without blocking.
+      - name: advisory outcomes
+        if: always()
+        run: |
+          echo "pip-audit runtime: ${{ steps.audit_runtime.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "pip-audit dev:     ${{ steps.audit_dev.outcome }}" >> "$GITHUB_STEP_SUMMARY"

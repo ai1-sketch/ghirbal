@@ -51,6 +51,7 @@ class LlamaCppBackend:
         llama_cpp_build: str = "unknown",
         transport: httpx.BaseTransport | None = None,  # a test MockTransport; the client is ours
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
+        api_key: str = "",
     ) -> None:
         self._base_url = base_url.rstrip("/")
         # INV-1 made STRUCTURAL: reject a non-loopback base_url so a DIRECT caller (bypassing the
@@ -72,8 +73,17 @@ class LlamaCppBackend:
         # prompt — through a corporate/system proxy, off the device. The client is ALWAYS built here
         # (a test injects only a transport, never a whole Client) so INV-1 is STRUCTURAL, not a
         # comment on a caller: there is no path that yields a proxy-reading client.
+        # The managed llama-server is launched with `--api-key` (bootstrap/model_server.py) because
+        # WITHOUT one its /completion answers any cross-origin browser tab and one request can hold
+        # the single --parallel 1 slot for a whole screening run (red-team, MEASURED). Sent as a
+        # default header so every request carries it; empty on the bring-your-own-server path, where
+        # there is no credential to send. /health is exempt server-side, so health() is unaffected.
         self._client = httpx.Client(
-            base_url=self._base_url, timeout=timeout, trust_env=False, transport=transport
+            base_url=self._base_url,
+            timeout=timeout,
+            trust_env=False,
+            transport=transport,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
         )
 
     def infer(self, request: InferenceRequest) -> InferenceResult:

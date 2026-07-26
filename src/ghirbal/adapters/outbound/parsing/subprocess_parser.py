@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import multiprocessing as mp
+import pickle
 from typing import TYPE_CHECKING
 
 from ghirbal.domain.cv import ParseResult
@@ -55,9 +56,11 @@ def _stop(proc: BaseProcess) -> None:
     IS terminate() (both call TerminateProcess: multiprocessing's Popen.kill is Popen.terminate), so
     the second stage only re-issues the same syscall; the terminate->kill escalation bites solely on
     POSIX (SIGTERM then SIGKILL). CEILING (documented, not covered): a truly unkillable child logs
-    parser_process_unreaped and stays a live non-daemon child, so multiprocessing's atexit reaper
-    joins it WITHOUT a timeout at interpreter shutdown — the in-request wall stays bounded, but that
-    residual hang is deferred to exit, not eliminated. Process-TREE containment is deferred on
+    parser_process_unreaped and stays alive, and multiprocessing's atexit reaper joins every live
+    child WITHOUT a timeout at interpreter shutdown — the in-request wall stays bounded, but that
+    residual hang is deferred to exit. It re-issues terminate() first (the child is daemonic, see
+    parse), so only a child that ignores TerminateProcess/SIGTERM can still hold exit. In-flight
+    parses of a WELL-BEHAVED child no longer do. Process-TREE containment is deferred on
     purpose: our parsers (PyMuPDF/lxml) spawn no children, so there is no tree to contain — add a
     Windows Job Object / POSIX process group (reusing bootstrap/_winjob) only if a forking parser is
     introduced.
@@ -80,6 +83,19 @@ class SubprocessDocumentParser:
     def __init__(self, inner: DocumentParser, *, timeout_seconds: float) -> None:
         # No default: the single source is Settings.parse_timeout_seconds, always injected by the
         # composition root — a default here would be a second copy that could silently drift.
+        # The spawn context PICKLES `inner` on every parse, so the wrapped parser MUST be picklable:
+        # a module-level class with no open handle, lock or client in its state. That contract is
+        # invisible in the port, and an adapter that breaks it (an OCR/vision parser holding a
+        # session, anything wrapping httpx.Client) starts cleanly and then reports EVERY CV of its
+        # format as "could not read the file" — a wrong cause, per CV, at request time (red-team).
+        # Prove it ONCE here so the mistake is a startup crash the developer reads, not a silent
+        # misdiagnosis the recruiter acts on (INV-4: never a confidently wrong answer).
+        try:
+            pickle.dumps(inner)
+        except Exception as exc:  # noqa: BLE001 -- pickle raises Pickling/Type/Attribute/RecursionError
+            raise ValueError(
+                f"{type(inner).__name__} is not picklable; the spawn worker requires it"
+            ) from exc
         self._inner = inner
         self._timeout = timeout_seconds
 
@@ -87,6 +103,13 @@ class SubprocessDocumentParser:
         parent_conn, child_conn = _CTX.Pipe(duplex=False)
         try:
             proc = _CTX.Process(target=_worker, args=(child_conn, self._inner, data, filename))
+            # DAEMONIC on purpose: multiprocessing's atexit reaper JOINS every non-daemon child with
+            # no timeout, so quitting mid-batch froze the app for the rest of the parse budget
+            # (measured: 5.5s of a 6s parse, up to the shipped 10s default) after "event=shutdown"
+            # was logged, with nothing to explain it. It TERMINATES a daemon child. Safe here:
+            # the child owns no state worth draining (one answer on one pipe) and spawns no children
+            # of its own, and our bounded _stop() below is still the primary reaper.
+            proc.daemon = True
             proc.start()
         except Exception as exc:  # noqa: BLE001 -- a spawn/pickle/OS start failure must not leak the
             parent_conn.close()  # pipe handles it opened; fail closed to a review row (INV-4).

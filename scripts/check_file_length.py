@@ -7,7 +7,24 @@ import sys
 from pathlib import Path
 
 MAX_LINES = 400
-EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".svelte"}  # .mjs: the project's node test modules
+# R-CODE-5 caps a FILE, with no extension carve-out. The client is a deliberately no-build
+# vanilla-JS app whose natural growth path is HTML and CSS (index.html already carries an inline
+# <script>), so those count too — a red-team grew app.html to 502 lines past a green gate.
+EXTS = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",  # the project's node test modules
+    ".cjs",
+    ".mts",
+    ".cts",
+    ".svelte",
+    ".vue",
+    ".html",
+    ".css",
+}
 EXCLUDE_DIRS = {".git", ".venv", "node_modules", "dist", "build", ".ruff_cache", ".pytest_cache"}
 
 
@@ -49,6 +66,7 @@ def main() -> int:
     if not tracked_files:
         print("no tracked files found — git and filesystem fallback produced nothing")
         return 1
+    scanned = 0
     for path, relpath in tracked_files:
         if path.suffix not in EXTS or any(part in EXCLUDE_DIRS for part in relpath.parts):
             continue
@@ -57,6 +75,7 @@ def main() -> int:
                 count = sum(1 for _ in handle)
         except OSError:
             continue
+        scanned += 1
         if count > MAX_LINES:
             offenders.append((path, count))
 
@@ -65,6 +84,14 @@ def main() -> int:
     if offenders:
         print(f"\n{len(offenders)} file(s) exceed {MAX_LINES} lines.")
         return 1
+    if scanned == 0:
+        # Fail CLOSED like its three sibling guards: tracked files existed but NONE had a scannable
+        # extension (a src/ move, an EXTS regression), so the guard verified nothing and printed
+        # nothing — a green on an empty scan is the failure mode this file was twice hardened
+        # against (INV-4, red-team).
+        print(f"no file with a {'/'.join(sorted(EXTS))} extension was scanned — did src/ move?")
+        return 1
+    print(f"{scanned} source files within the {MAX_LINES}-line cap")
     return 0
 
 

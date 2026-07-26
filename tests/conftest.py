@@ -9,10 +9,11 @@ test that reads it silently would pass in CI and fail (or worse, falsely pass) o
 
 from __future__ import annotations
 
+import _socket  # the C base module behind `socket` — guarded separately below (INV-1)
 import ipaddress
 import os
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,43 @@ def _blocked(where: str, address: object) -> RuntimeError:
     return RuntimeError(f"outbound network blocked (INV-1): {where} -> {address!r}")
 
 
+def _guarded_resolver(real: Callable[..., object]) -> Callable[..., object]:
+    """A DNS guard bound to one specific real resolver (``socket``'s or ``_socket``'s)."""
+
+    def guarded(host: object, *args: object, **kwargs: object) -> object:
+        if not _is_loopback(host):
+            raise _blocked("getaddrinfo", host)
+        return real(host, *args, **kwargs)
+
+    return guarded
+
+
+def _guarded_raw_socket(
+    on_connect: Callable[..., None],
+    on_connect_ex: Callable[..., int],
+    on_sendto: Callable[..., int],
+) -> type[_socket.socket]:
+    """A ``_socket.socket`` subclass carrying the same guards as the ``socket`` layer above it.
+
+    ``socket.socket`` SUBCLASSES ``_socket.socket``, so patching the subclass leaves the base
+    untouched: a red-team opened a real outbound connection with ``_socket.socket(...)`` while every
+    gate stayed green (INV-1). The base is an IMMUTABLE extension type — its methods cannot be
+    patched at all — so the module attribute is swapped for this guarded subclass instead.
+    """
+
+    class _GuardedRawSocket(_socket.socket):
+        def connect(self, address: object) -> None:
+            on_connect(self, address)
+
+        def connect_ex(self, address: object) -> int:
+            return on_connect_ex(self, address)
+
+        def sendto(self, *args: object) -> int:
+            return on_sendto(self, *args)
+
+    return _GuardedRawSocket
+
+
 @pytest.fixture(autouse=True)
 def block_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     real_connect = socket.socket.connect
@@ -99,13 +137,17 @@ def block_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             raise _blocked("sendto", args[-1] if args else None)
         return real_sendto(self, *args)  # type: ignore[arg-type]
 
-    def guarded_getaddrinfo(host: object, *args: object, **kwargs: object) -> object:
-        if not _is_loopback(host):
-            raise _blocked("getaddrinfo", host)
-        return real_getaddrinfo(host, *args, **kwargs)  # type: ignore[arg-type]
-
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
     monkeypatch.setattr(socket.socket, "sendto", guarded_sendto)
-    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    # Each resolver delegates to the real function AT ITS OWN LEVEL. `socket.getaddrinfo` is a thin
+    # wrapper over `_socket.getaddrinfo`, so a shared guard that always called back into the socket
+    # layer would recurse forever on an ALLOWED loopback lookup.
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded_resolver(real_getaddrinfo))
+    # Residual, stated honestly: a module that bound `from _socket import socket` BEFORE this
+    # fixture ran still holds the real class. That path is closed statically instead —
+    # scripts/check_core_purity.py forbids `_socket`/`_ssl` outright in the core.
+    raw = _guarded_raw_socket(guarded_connect, guarded_connect_ex, guarded_sendto)
+    monkeypatch.setattr(_socket, "socket", raw)
+    monkeypatch.setattr(_socket, "getaddrinfo", _guarded_resolver(_socket.getaddrinfo))
     yield

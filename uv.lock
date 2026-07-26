@@ -269,6 +269,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pymupdf" },
     { name = "python-docx" },
+    { name = "starlette" },
     { name = "tokenizers" },
     { name = "uvicorn" },
 ]
@@ -295,6 +296,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.3" },
     { name = "pymupdf", specifier = ">=1.28.0" },
     { name = "python-docx", specifier = ">=1.1" },
+    { name = "starlette", specifier = ">=1.3,<2" },
     { name = "tokenizers", specifier = ">=0.23.1" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]

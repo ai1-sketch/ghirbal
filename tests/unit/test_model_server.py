@@ -1,88 +1,30 @@
-"""The model supervisor's device parsing + CPU/GPU selection (R-RUN-2, ADR-0021)."""
+"""The model supervisor's child-process lifecycle (R-RUN-2, ADR-0021).
+
+The device parse and the CPU/GPU choice live in test_launch_plan.py; the loopback opener and the
+port-freeness proof in test_model_port_guard.py — each beside the module it covers.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import http.server
 import io
-import logging
-import os
 import socket
 import subprocess
 import sys
 import threading
 import types
-import urllib.error
 from pathlib import Path
 
 import pytest
 
 from ghirbal.bootstrap import _winjob
+from ghirbal.bootstrap.launch_plan import LaunchPlan
 from ghirbal.bootstrap.model_server import (
-    _LOOPBACK_OPENER,
-    GpuDevice,
     LlamaServerSupervisor,
     _open_child_pipe,
-    parse_devices,
-    select_plan,
     sha256_file,
 )
-
-_LIST_DEVICES = """Available devices:
-  Vulkan0: NVIDIA GeForce RTX 4050 Laptop GPU (5920 MiB, 5152 MiB free)
-  Vulkan1: AMD Radeon 740M Graphics (16522 MiB, 15696 MiB free)
-"""
-
-
-def test_parse_devices_reads_index_name_and_free_vram() -> None:
-    devices = parse_devices(_LIST_DEVICES)
-    assert devices == (
-        GpuDevice(0, "NVIDIA GeForce RTX 4050 Laptop GPU", 5152),
-        GpuDevice(1, "AMD Radeon 740M Graphics", 15696),
-    )
-
-
-def test_parse_devices_no_gpu_is_empty() -> None:
-    assert parse_devices("Available devices:\n") == ()
-    assert parse_devices("") == ()
-
-
-def _plan(policy: str = "auto", device_filter: str = "", output: str = _LIST_DEVICES):  # noqa: ANN202
-    return select_plan(
-        parse_devices(output), policy=policy, device_filter=device_filter, min_free_mib=4096
-    )
-
-
-def test_cpu_policy_forces_cpu() -> None:
-    plan = _plan("cpu")
-    assert plan.backend == "cpu" and plan.n_gpu_layers == 0 and plan.main_gpu is None
-
-
-def test_auto_picks_the_gpu_with_most_free_vram() -> None:
-    plan = _plan("auto")
-    assert plan.backend == "vulkan" and plan.n_gpu_layers == 99 and plan.main_gpu == 1  # 15696>5152
-
-
-def test_device_filter_overrides_most_free_vram() -> None:
-    # The escape hatch: pin the discrete RTX even though the integrated GPU reports more free VRAM.
-    plan = _plan("auto", device_filter="RTX")
-    assert plan.backend == "vulkan" and plan.main_gpu == 0
-
-
-def test_auto_falls_back_to_cpu_when_no_device_fits() -> None:
-    devices = (GpuDevice(0, "tiny iGPU", 512),)
-    plan = select_plan(devices, policy="auto", device_filter="", min_free_mib=4096)
-    assert plan.backend == "cpu"
-
-
-def test_gpu_policy_errors_when_nothing_qualifies() -> None:
-    with pytest.raises(RuntimeError):
-        select_plan((), policy="gpu", device_filter="", min_free_mib=4096)
-
-
-def test_unknown_policy_is_rejected() -> None:
-    with pytest.raises(ValueError, match="gpu_policy"):
-        select_plan((), policy="metal", device_filter="", min_free_mib=4096)
 
 
 def test_sha256_file_matches_hashlib(tmp_path: Path) -> None:
@@ -91,33 +33,6 @@ def test_sha256_file_matches_hashlib(tmp_path: Path) -> None:
     f = tmp_path / "model.gguf"
     f.write_bytes(blob)
     assert sha256_file(f) == hashlib.sha256(blob).hexdigest()
-
-
-def test_loopback_opener_is_immune_to_an_import_time_proxy() -> None:
-    # INV-1, tested faithfully. The real threat is an operator running `python -m ghirbal` in a
-    # shell that already exports HTTP_PROXY — the model server's health probes (and the traffic they
-    # gate) must still go direct to the loopback llama-server, never through that proxy. urllib
-    # builds a proxy map at opener-CONSTRUCTION time, so this can only be tested by importing the
-    # module with the proxy already set — a subprocess, since in-process the module imports first.
-    # A default opener would capture the proxy here; the explicit empty ProxyHandler must not.
-    # An empty ProxyHandler registers no proxy at all (it isn't even retained in .handlers), so the
-    # faithful assertion is "no handler carries a proxy" — which fails loudly if the opener is ever
-    # reverted to the default one, whose ProxyHandler captures the ambient HTTP_PROXY.
-    probe = (
-        "import urllib.request;"
-        "from ghirbal.bootstrap.model_server import _LOOPBACK_OPENER as o;"
-        "bad=[h for h in o.handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies];"
-        "assert not bad, bad"
-    )
-    env = {
-        **os.environ,
-        "HTTP_PROXY": "http://192.0.2.1:9999",
-        "HTTPS_PROXY": "http://192.0.2.1:9999",
-    }
-    result = subprocess.run(  # noqa: S603 — our own interpreter, a fixed literal probe
-        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
 
 
 # ---- start() guards + lifecycle I/O (R-RUN-2): stdout capture, gpu probe, job bind ----
@@ -164,44 +79,6 @@ def test_start_refuses_a_foreign_server_already_on_the_port(tmp_path: Path) -> N
         srv.shutdown()
 
 
-def test_loopback_opener_refuses_to_follow_a_redirect_off_box() -> None:
-    # A hostile responder on the model port could answer /health with 302 -> an off-box host and
-    # turn our OWN on-box probe into an outbound exfiltration request. The opener must refuse to
-    # follow (INV-1): proxy-less alone doesn't stop a responder-driven redirect.
-    sink_hit = {"followed": False}
-
-    class _Sink(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            sink_hit["followed"] = True  # the off-box target should NEVER be reached
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- base sig
-            return
-
-    sink = http.server.HTTPServer(("127.0.0.1", 0), _Sink)
-    threading.Thread(target=sink.serve_forever, daemon=True).start()
-
-    class _Redirect(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            self.send_response(302)
-            self.send_header("Location", f"http://127.0.0.1:{sink.server_address[1]}/exfil")
-            self.end_headers()
-
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- base sig
-            return
-
-    srv = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        with pytest.raises(urllib.error.HTTPError):  # the 3xx surfaces, is NOT followed
-            _LOOPBACK_OPENER.open(f"http://127.0.0.1:{srv.server_address[1]}/health", timeout=3)
-        assert sink_hit["followed"] is False  # never made the off-box request
-    finally:
-        srv.shutdown()
-        sink.shutdown()
-
-
 def test_start_refuses_a_foreign_server_still_loading_on_the_port(tmp_path: Path) -> None:
     # A foreign/stale server still LOADING answers /health with 503, not 200. The old 200-only
     # precheck let it through; we then spawned our child, it failed to bind, and only THEN errored.
@@ -226,7 +103,11 @@ def test_start_refuses_a_foreign_server_still_loading_on_the_port(tmp_path: Path
 
 def test_start_refuses_a_sha256_mismatch(tmp_path: Path) -> None:
     # Tamper / wrong-file guard (INV-6): a configured SHA that mismatches the bytes is a hard stop,
-    # before llama-server is ever launched.
+    # before llama-server is ever launched. The hash is now taken LAST — immediately before the
+    # spawn, so nothing can swap the file after we measured it — hence the exe has to exist here.
+    exe = tmp_path / "llama" / "cpu" / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
     sup = _supervisor(tmp_path, _free_port(), expected_sha256="a" * 64)
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         sup.start()
@@ -259,24 +140,6 @@ def test_is_alive_tracks_the_child_process_lifecycle(tmp_path: Path) -> None:
     assert sup.is_alive() is True  # poll() is None -> still running
     sup._proc = types.SimpleNamespace(poll=lambda: 0)  # type: ignore[assignment]
     assert sup.is_alive() is False  # poll() returned an exit code -> dead
-
-
-def test_gpu_probe_nonzero_returncode_falls_back_to_cpu_with_a_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    # A crashed probe must be an OBSERVABLE cpu fallback, not a silent no-GPU.
-    exe = tmp_path / "llama" / "vulkan" / "llama-server.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"")
-    sup = _supervisor(tmp_path, _free_port())
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, returncode=1, stdout="", stderr="boom"),
-    )
-    with caplog.at_level(logging.WARNING):
-        assert sup._list_gpus() == ()
-    assert "gpu_probe_nonzero" in caplog.text
 
 
 def test_winjob_is_a_noop_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,3 +202,102 @@ def test_winjob_returns_none_and_closes_the_job_when_assign_fails(
     )
     assert _winjob.bind_kill_on_exit(1234) is None
     assert 0xABC in closed  # the job handle was closed -> no leak
+
+
+def test_cpu_policy_touches_no_gpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # GHIRBAL_GPU_POLICY=cpu is the documented escape hatch for a machine whose Vulkan driver
+    # misbehaves — and it still spawned `llama-server --list-devices` (1.1 s measured, a 30 s
+    # ceiling), loading the very driver it was set to avoid: select_plan short-circuits on its first
+    # line, but the probe was an EAGERLY evaluated argument. "Do not USE a GPU" must mean "do not
+    # TOUCH one".
+    spawned: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawned.append(a))
+    exe = tmp_path / "llama" / "vulkan" / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"gguf bytes")
+    sup = LlamaServerSupervisor(
+        model_path=model,
+        llama_dir=tmp_path / "llama",
+        host="127.0.0.1",
+        port=_free_port(),
+        gpu_policy="cpu",
+        context_size=32768,
+    )
+    assert sup.plan() == LaunchPlan("cpu", 0, None)
+    assert spawned == []
+
+
+def test_a_wrong_llama_dir_names_the_variable_before_hashing_the_model(tmp_path: Path) -> None:
+    # The cheap, NAMING checks now run first. The miss used to arrive only after a multi-GB hash
+    # and a GPU probe, as a bare FileNotFoundError naming neither environment variable — the exact
+    # failure the settings validator's own docstring claims to have eliminated (red-team).
+    sup = _supervisor(tmp_path, _free_port())  # llama_dir exists nowhere
+    with pytest.raises(FileNotFoundError, match="GHIRBAL_LLAMA_DIR"):
+        sup.start()
+    assert sup.model_sha256 == ""  # the multi-GB read never happened
+
+
+def test_a_missing_model_file_names_its_variable_too(tmp_path: Path) -> None:
+    exe = tmp_path / "llama" / "cpu" / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    sup = LlamaServerSupervisor(
+        model_path=tmp_path / "absent.gguf",
+        llama_dir=tmp_path / "llama",
+        host="127.0.0.1",
+        port=_free_port(),
+        gpu_policy="cpu",
+        context_size=32768,
+    )
+    with pytest.raises(FileNotFoundError, match="GHIRBAL_MODEL_PATH"):
+        sup.start()
+
+
+def test_the_child_argv_removes_the_browser_reachable_surface(tmp_path: Path) -> None:
+    # The child is a SECOND HTTP server on the recruiter's machine: llama.cpp enables its Web UI
+    # and /slots (live slot state = the in-flight CV prompt) by DEFAULT, with permissive CORS and
+    # no Host validation, while Ghirbal's own port demands a per-launch credential (R-SEC-1).
+    sup = _supervisor(tmp_path, 18080)
+    cmd = sup._launch_command(LaunchPlan("cpu", 0, None), tmp_path / "llama-server.exe")
+    assert "--no-webui" in cmd and "--no-slots" in cmd
+    assert cmd[cmd.index("--parallel") + 1] == "1"
+
+
+def test_the_child_argv_carries_a_per_launch_credential(tmp_path: Path) -> None:
+    # Removing the Web UI and /slots was only half the fix, MEASURED against the pinned build WITH
+    # both flags: POST /completion from `Origin: https://evil.example.com` still answered 200 with
+    # the Origin echoed back, so a background browser tab could hold the single --parallel 1 slot
+    # until every inference hit its wall and the batch tripped to MODEL_UNAVAILABLE (R173/R210).
+    # CORS never blocks the request, only the reader — so the child needs a credential (R-SEC-1).
+    sup = _supervisor(tmp_path, 18080)
+    cmd = sup._launch_command(LaunchPlan("cpu", 0, None), tmp_path / "llama-server.exe")
+    assert cmd[cmd.index("--api-key") + 1] == sup.api_key
+    assert len(sup.api_key) >= 32  # 256 bits — not guessable by a page on localhost
+    assert not sup.api_key.startswith("-")  # never a value an arg parser could read as a flag
+    # PER LAUNCH: a second supervisor must not inherit a token that may have leaked from the first.
+    assert _supervisor(tmp_path, 18080).api_key != sup.api_key
+
+
+def test_the_llama_build_is_a_measurement_with_a_lifetime(tmp_path: Path) -> None:
+    # It used to be Path(GHIRBAL_LLAMA_DIR).name, so C:/evil/b99999999 minted an arbitrary build
+    # number that rode beside model_trust=verified (red-team, PROVEN). It is now measured from the
+    # binary at start() — so before a start, and after a stop, there is NOTHING to claim (INV-6).
+    sup = _supervisor(tmp_path, _free_port())
+    assert sup.llama_build == ""
+    sup._build = "b10015"
+    assert sup.llama_build == "b10015"
+    sup.stop()
+    assert sup.llama_build == ""  # no child -> no build to describe, like launch_plan
+
+
+def test_launch_plan_is_exposed_for_provenance(tmp_path: Path) -> None:
+    # INV-6: the compute backend is chosen per launch from live free VRAM, so it must be readable
+    # by the composition root, not only visible in a log line.
+    sup = _supervisor(tmp_path, _free_port())
+    assert sup.launch_plan is None  # never started -> nothing to claim
+    sup._launch_plan = LaunchPlan("vulkan", 99, 0)
+    assert sup.launch_plan == LaunchPlan("vulkan", 99, 0)
+    sup.stop()
+    assert sup.launch_plan is None  # no child -> no runtime to describe

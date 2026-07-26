@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pymupdf
+import pytest
 from fpdf import FPDF
 
 from ghirbal.adapters.outbound.parsing.pdf import PdfDocumentParser
@@ -172,12 +173,8 @@ def test_low_but_nonzero_alpha_content_is_flagged() -> None:
     assert _flagged(data) is True
 
 
-def test_KNOWN_LIMIT_text_occluded_by_an_opaque_cover_is_not_caught() -> None:
-    # HONEST CEILING (ADR-0026): the detector models invisibly-PAINTED text (alpha/contrast/tiny/
-    # off-page), NOT text OCCLUDED by a later opaque object -- the bg sample reads the cover,
-    # so declared-black vs rendered-cover looks "visible". A render-diff detector would close it but
-    # false-flags sparse legit glyphs (bullets/punctuation); recorded as a known limitation rather
-    # than silently overclaimed. If a future fix catches occlusion, flip this assertion.
+def _covered_pdf(colour: tuple[float, float, float] | None) -> bytes:
+    """The payload text with an opaque cover drawn OVER it: a flat fill, or a noisy image."""
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 90), "Ahmad Ali Barista", fontsize=11, color=_BLACK)
@@ -191,7 +188,166 @@ def test_KNOWN_LIMIT_text_occluded_by_an_opaque_cover_is_not_caught() -> None:
         if "Expert" in s["text"]
     )
     cover = pymupdf.Rect(span["bbox"]) + (-2, -2, 2, 2)
-    page.draw_rect(cover, color=_WHITE, fill=_WHITE, overlay=True)  # opaque box over the payload
+    if colour is not None:
+        page.draw_rect(cover, color=colour, fill=colour, overlay=True)
+    else:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 8))
+        for x in range(40):  # a photographic/patterned cover: many colours, no flat area
+            for y in range(8):
+                pix.set_pixel(x, y, (7 * x % 256, 11 * y % 256, 13 * (x + y) % 256))
+        page.insert_image(cover, pixmap=pix, overlay=True)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_text_occluded_by_an_opaque_cover_is_flagged() -> None:
+    # The declared/measured seam (red-team): the span declares opaque black on a sampled white
+    # ground -- maximum contrast -- while the render shows the cover and NOT one glyph pixel. The
+    # measured-ink rule ("the whole span box is one flat colour, so nothing was painted here")
+    # closes it, and with it the /SMask and blank-Type3-glyph vectors that declare the same thing.
+    assert _flagged(_covered_pdf(_WHITE)) is True
+
+
+def test_KNOWN_LIMIT_a_patterned_cover_over_text_is_not_caught() -> None:
+    # HONEST CEILING (ADR-0026): the measured-ink rule needs the span box to be ONE flat colour. A
+    # photographic/patterned cover leaves many colours in the box, so it is indistinguishable from
+    # legitimate text over a busy background and stays clean. Recorded, not silently overclaimed.
+    assert _flagged(_covered_pdf(None)) is False
+
+
+def test_black_text_on_a_black_annotation_fill_is_flagged() -> None:
+    # THE bypass this file exists for (red-team, CRITICAL): page.get_text() INCLUDES annotation
+    # text, so a FreeText annotation's payload is scored -- but the background raster used to be
+    # rendered with annots=False, sampling the bare white page behind a solid black annotation and
+    # certifying black-on-black as maximum contrast. Three lines of PyMuPDF, or one Acrobat comment.
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista five years", fontsize=11, color=_BLACK)
+    annot = page.add_freetext_annot(
+        pymupdf.Rect(72, 297, 400, 320),
+        _FAKE,
+        fontsize=11,
+        text_color=(0, 0, 0),
+        fill_color=(0, 0, 0),  # a solid black note: the payload is unreadable INSIDE it
+    )
+    annot.update()
+    data = doc.tobytes()
+    doc.close()
+    result = PdfDocumentParser().parse(data, "cv.pdf")
+    assert any("Expert" in b.text for b in result.blocks)  # it IS fed to the model
+    assert result.injection_suspected is True  # ... so it must also be inspected
+
+
+def test_a_readable_annotation_is_not_flagged() -> None:
+    # The precision half of annots=True: an ordinary reviewer comment (black on the default yellow
+    # note fill) is legible, so rendering annotations must not start false-flagging real documents.
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista five years", fontsize=11, color=_BLACK)
+    annot = page.add_freetext_annot(
+        pymupdf.Rect(72, 297, 400, 320),
+        "Reference check completed by HR",
+        fontsize=11,
+        text_color=(0, 0, 0),
+        fill_color=(1, 1, 0.6),
+    )
+    annot.update()
     data = doc.tobytes()
     doc.close()
     assert _flagged(data) is False
+
+
+def test_a_decoy_mark_inside_an_opaque_cover_does_not_clear_it() -> None:
+    # The evasion that defeats a plain "the whole span box is ONE flat colour" test: park a 2pt dot
+    # inside the covered box and the box is no longer uniform (measured share 0.9973), so the
+    # payload rides through with ZERO glyph pixels painted. Measuring the ink against the GLYPHS'
+    # own area instead of the box closes it -- 2pt of decoy is 0.31% of what the text would cover.
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista", fontsize=11, color=_BLACK)
+    page.insert_text((72, 200), _FAKE, fontsize=11, color=_BLACK)
+    info: Any = page.get_text("dict")
+    span = next(
+        s
+        for b in info["blocks"]
+        for line in b.get("lines", [])
+        for s in line.get("spans", [])
+        if "Expert" in s["text"]
+    )
+    box = pymupdf.Rect(span["bbox"])
+    page.draw_rect(box + (-2, -2, 2, 2), color=_WHITE, fill=_WHITE, overlay=True)
+    dot = pymupdf.Rect(box.x0 + 1, box.y0 + 1, box.x0 + 3, box.y0 + 3)
+    page.draw_rect(dot, color=_BLACK, fill=_BLACK, overlay=True)
+    data = doc.tobytes()
+    doc.close()
+    assert _flagged(data) is True
+
+
+def test_a_span_padded_with_spaces_is_not_flagged() -> None:
+    # The precision half of measuring ink against the GLYPHS' area: a lone "." carries its padding
+    # spaces inside the span box, so as a share of the WHOLE box its ink is 0.7% -- below anything
+    # that would catch a cover. Normalising by the non-whitespace fraction keeps it clean (8.1%).
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista five years", fontsize=11, color=_BLACK)
+    page.insert_text((72, 200), "     .     ", fontsize=11, color=_BLACK)
+    page.insert_text((72, 230), "  -  ", fontsize=4.5, color=_BLACK)
+    data = doc.tobytes()
+    doc.close()
+    assert _flagged(data) is False
+
+
+def _rotated_cv(rotation: int, *, occluded: bool = False) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista five years", fontsize=11, color=_BLACK)
+    page.insert_text((72, 700), "Dubai UAE, references on request", fontsize=11, color=_BLACK)
+    if occluded:
+        info: Any = page.get_text("dict")
+        span = next(
+            s
+            for b in info["blocks"]
+            for line in b.get("lines", [])
+            for s in line.get("spans", [])
+            if "Dubai" in s["text"]
+        )
+        page.draw_rect(pymupdf.Rect(span["bbox"]) + (-2, -2, 2, 2), color=_WHITE, fill=_WHITE)
+    page.set_rotation(rotation)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_a_rotated_page_does_not_false_flag_an_ordinary_cv(rotation: int) -> None:
+    # get_text() reports span boxes in the UNROTATED page space while the sample renders the page
+    # rotated, so on /Rotate 90|180|270 every clip landed on blank paper and EVERY span of a plain
+    # CV measured as hidden -- a universal false review on what phone-scan apps and Acrobat's
+    # "Rotate + Save" emit. Content low on the page also exercises the off-page check.
+    assert _flagged(_rotated_cv(rotation)) is False
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_hidden_text_on_a_rotated_page_is_still_flagged(rotation: int) -> None:
+    # ... and putting the box in the raster's space must not cost recall: the covered line is
+    # caught at every rotation, so the fix is a coordinate correction, not a weakening.
+    assert _flagged(_rotated_cv(rotation, occluded=True)) is True
+
+
+def test_characters_with_no_span_to_inspect_fail_closed() -> None:
+    # Degenerate glyph geometry (`0 Tz`) makes MuPDF emit characters into get_text("text") -- what
+    # the MODEL reads -- while the get_text("dict") walk the detector uses sees none of them
+    # (measured: 28 span chars vs 167 text chars). Text the detector could not inspect is UNKNOWN,
+    # never clean, so the shortfall itself is the flag (INV-4).
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Ahmad Ali Barista five years", fontsize=11, color=_BLACK)
+    page.insert_text((72, 200), _FAKE, fontsize=11, color=_BLACK)
+    needle = _FAKE.encode().hex().encode()  # MuPDF writes the string as hex
+    streams = {xref: doc.xref_stream(xref) or b"" for xref in page.get_contents()}
+    payload = next(xref for xref, stream in streams.items() if needle in stream)
+    doc.update_stream(payload, b"q\nBT 0 Tz ET\n" + streams[payload] + b"\nQ")
+    data = doc.tobytes()
+    doc.close()
+    assert _flagged(data) is True

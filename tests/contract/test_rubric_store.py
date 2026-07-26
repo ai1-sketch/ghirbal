@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from ghirbal.adapters.outbound.persistence.memory import InMemoryRubricStore
+from ghirbal.adapters.outbound.persistence.rubric_serde import requirements_to_dict
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import (
     SqliteRubricStore,
     _stored_approval,
@@ -93,6 +97,60 @@ def test_resave_keeps_prior_approval(store: RubricStore) -> None:
     fetched = store.get(rubric.version)
     assert fetched is not None
     assert fetched.approved is True  # zero-touch re-run (ADR-0016)
+
+
+def test_no_store_returns_a_rubric_that_does_not_hash_to_its_own_content(
+    store: RubricStore,
+) -> None:
+    # INV-8's real content: "human-approved, VERSIONED" only means something if the version still
+    # binds the content a human approved. SQLite recomputed the hash on read; the in-memory store
+    # handed the object back verbatim, so the reference implementation the contract suite checks
+    # every other adapter against accepted a rubric its sibling refuses (LSP red-team). The property
+    # belongs to the PORT, so a future store must prove it too (R-ARCH-4, R-ARCH-5).
+    rubric = _rubric("python")
+    version = store.save(rubric)
+    _tamper(store, version, replace(rubric, requirements=_rubric("python", "sql").requirements))
+
+    with pytest.raises(CorruptRubric, match="does not hash"):
+        store.get(version)
+
+
+def test_every_store_derives_injection_suspected_rather_than_trusting_it(
+    store: RubricStore,
+) -> None:
+    # injection_suspected is a pure function of the hash-bound jd_context, so it is DERIVED on read
+    # by SQLite — and was taken on faith by the in-memory store, which would silently drop the
+    # roster-wide JD-injection review trigger the moment any store returned a stale flag (INV-4/9).
+    rubric = _rubric("python", jd="senior developer \u202e injected override")
+    assert rubric.injection_suspected is True  # the JD carries a Trojan-Source (RLO) override
+    version = store.save(rubric)
+    _tamper(store, version, replace(rubric, injection_suspected=False))
+
+    fetched = store.get(version)
+    assert fetched is not None
+    assert fetched.injection_suspected is True  # re-derived from jd_context, tamper defeated
+
+
+def _tamper(store: RubricStore, version: str, forged: Rubric) -> None:
+    """Rewrite a stored row IN PLACE, keeping its version — the local-edit threat both stores face.
+
+    White-box by necessity: the port has no way to write an invalid row, which is exactly why these
+    two properties could only ever be tested per-adapter before.
+    """
+    if isinstance(store, SqliteRubricStore):
+        store._conn.execute(
+            "UPDATE rubrics SET payload_json = ?, jd_context = ?, injection_suspected = ? "
+            "WHERE version = ?",
+            (
+                json.dumps(requirements_to_dict(forged)),
+                forged.jd_context,
+                int(forged.injection_suspected),
+                version,
+            ),
+        )
+        store._conn.commit()
+        return
+    cast(InMemoryRubricStore, store)._store[version] = forged
 
 
 def test_create_fails_if_save_does_not_leave_a_durable_row() -> None:
