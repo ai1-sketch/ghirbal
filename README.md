@@ -2,6 +2,8 @@
 
 **مساعد مراجعة سير ذاتية، محلي ومفتوح المصدر.** *يقرأ أولًا · القرار لك دائمًا.*
 
+Created and maintained by **Ali Odeh**.
+
 Ghirbal reads every CV against a job description **on your own machine** — nothing leaves the device — judges each requirement **with evidence anchored to the CV text**, and shows a transparent **requirement-coverage %**. It is **decision-support**: a human always makes the final call. Free, open-source (AGPL-3.0), offline, Arabic + English.
 
 > **Status: Built and running, pre-release.** The full pipeline works end-to-end on a real local model — ingest (text/PDF/DOCX) → evidence-anchored judgment → code-computed coverage % → an RTL review UI. Not yet packaged for non-technical users, and the quality gates still want labeled Gulf CVs. **Runs on Windows today** — the app is pure Python, but the bundled `llama.cpp` builds and the process supervision are Windows-specific. See [`docs/STATE.md`](docs/STATE.md) for exactly where we are and what's next, and [`docs/RUNBOOK.md`](docs/RUNBOOK.md) to run it.

@@ -4,6 +4,7 @@ The single home for *what Ghirbal is and why it exists*. How we build it → [`C
 
 ## Identity
 - **Name:** غِربال / **Ghirbal** (the sieve — it sifts, and *"the sun cannot be hidden with a sieve"*: transparency). The name is in the **candidate's voice** while the product serves the **recruiter** — the assistant that carries every applicant's claim to the recruiter's eye.
+- **Creator & lead maintainer:** **Ali Odeh**.
 - **Tagline:** «يقرأ أولًا · القرار لك دائمًا» — *Reads first · the decision is always yours.*
 - **Brand color:** warm amber (light through the sieve).
 
