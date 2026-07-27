@@ -20,10 +20,15 @@ from ghirbal.application.use_cases.batch_runner import (
     _MAX_TRACKED_JOBS,
     BatchJobRunner,
 )
-from ghirbal.application.use_cases.batch_score import AnalysisPorts, BatchCv, BatchResult
+from ghirbal.application.use_cases.batch_score import (
+    AnalysisPorts,
+    BatchCv,
+    BatchOutcome,
+    BatchResult,
+)
 from ghirbal.domain.errors import TooManyActiveJobs
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
 
 
 def _ports() -> AnalysisPorts:  # never exercised — score_batch is patched out below
@@ -34,7 +39,9 @@ def _ports() -> AnalysisPorts:  # never exercised — score_batch is patched out
 
 def _rubric() -> Rubric:
     return Rubric(
-        (Requirement("R1", "python", RequirementCategory.MUST_HAVE),), "v1", approved=True
+        (Requirement(RequirementId("R1"), "python", RequirementCategory.MUST_HAVE),),
+        RubricVersion("v1"),
+        approved=True,
     )
 
 
@@ -58,6 +65,8 @@ def test_a_crash_in_scoring_fails_the_job_never_orphans_it(
     runner = BatchJobRunner(_ports())
     job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
     assert _wait_terminal(runner, job_id) == "failed"  # terminal, not stuck "running" (INV-4)
+    snap = runner.get(job_id)
+    assert snap is not None and snap.failure == "internal"  # a crash is INTERNAL, not model
 
 
 def test_finished_jobs_are_evicted_so_the_tracker_stays_bounded(
@@ -117,3 +126,54 @@ def test_a_thread_that_cannot_spawn_fails_the_job_never_orphans_it(
     snap = runner.get(job_id)
     assert snap is not None
     assert snap.status == "failed"  # terminal, not stuck "running"
+    assert snap.failure == "internal"  # the OS refusing a thread is an INTERNAL cause
+
+
+def test_request_cancel_drives_a_running_job_to_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A batch (up to hundreds of CVs on a slow model) must be stoppable without killing the app. The
+    # runner signals its per-job Event; a score_batch that honours it returns a CANCELLED outcome,
+    # which the runner maps to the terminal CANCELLED state (F001/F047, INV-4).
+    def _honours_cancel(
+        *_a: object, cancel: threading.Event, on_progress: object = None, **_k: object
+    ) -> BatchResult:
+        for _ in range(500):
+            if cancel.is_set():
+                return BatchResult((), BatchOutcome.CANCELLED)
+            time.sleep(0.01)
+        return BatchResult((), BatchOutcome.COMPLETED)
+
+    monkeypatch.setattr(runner_mod, "score_batch", _honours_cancel)
+    runner = BatchJobRunner(_ports())
+    job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
+    assert runner.request_cancel(job_id) is True  # a RUNNING job was signalled
+    assert _wait_terminal(runner, job_id) == "cancelled"  # terminal, partial results kept (INV-5)
+
+
+def test_request_cancel_is_a_safe_noop_for_unknown_and_finished_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        runner_mod, "score_batch", lambda *_a, **_k: BatchResult(())
+    )  # completes at once
+    runner = BatchJobRunner(_ports())
+    assert runner.request_cancel("does-not-exist") is False  # unknown id -> no-op
+    job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
+    _wait_terminal(runner, job_id)  # let it reach DONE
+    assert runner.request_cancel(job_id) is False  # already terminal -> nothing to signal
+
+
+def test_model_unavailable_outcome_fails_the_job_with_a_distinct_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # When the breaker trips inside score_batch, the runner marks the job FAILED with a DISTINCT
+    # "model server unavailable" cause — not the opaque INTERNAL of a crash (F032/F036).
+    monkeypatch.setattr(
+        runner_mod,
+        "score_batch",
+        lambda *_a, **_k: BatchResult((), BatchOutcome.MODEL_UNAVAILABLE),
+    )
+    runner = BatchJobRunner(_ports())
+    job_id = runner.start((BatchCv("a", "cv.txt", b"x"),), _rubric())
+    assert _wait_terminal(runner, job_id) == "failed"
+    snap = runner.get(job_id)
+    assert snap is not None and snap.failure == "model_unavailable"

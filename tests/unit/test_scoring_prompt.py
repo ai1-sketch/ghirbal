@@ -16,7 +16,12 @@ import pytest
 from ghirbal.application.use_cases.scoring_prompt import build_answer_prompt, build_think_prompt
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+)
 
 _REPO = Path(__file__).resolve().parents[2]
 _ASSET = _REPO / "src" / "ghirbal" / "resources" / "prompts" / "judge.v2.txt"
@@ -36,15 +41,18 @@ def _load_guard() -> Any:
 
 
 def _rubric(*ids: str) -> Rubric:
-    reqs = tuple(Requirement(i, f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids)
-    return Rubric(reqs, "v1", approved=True)
+    reqs = tuple(
+        Requirement(RequirementId(i), f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids
+    )
+    return Rubric(reqs, RubricVersion("v1"), approved=True)
 
 
 def _rubric_jd(jd: str, *ids: str) -> Rubric:
     reqs = tuple(
-        Requirement(i, f"text for {i}", RequirementCategory.MUST_HAVE) for i in (ids or ("R1",))
+        Requirement(RequirementId(i), f"text for {i}", RequirementCategory.MUST_HAVE)
+        for i in (ids or ("R1",))
     )
-    return Rubric(reqs, "v1", approved=True, jd_context=jd)
+    return Rubric(reqs, RubricVersion("v1"), approved=True, jd_context=jd)
 
 
 def _both(blocks: tuple[Block, ...], notes: str = "some notes", jd: str = "") -> list[str]:
@@ -216,7 +224,9 @@ def test_newlines_in_data_are_flattened() -> None:
 
 def test_requirement_text_appears_only_inside_the_data_fence() -> None:
     sentinel = "ZZUNIQUEsentinel"
-    reqs = (Requirement("R1", sentinel, RequirementCategory.MUST_HAVE),)
-    prompt = build_think_prompt(Rubric(reqs, "v1", approved=True), (Block(BlockId("B1"), "cv"),))
+    reqs = (Requirement(RequirementId("R1"), sentinel, RequirementCategory.MUST_HAVE),)
+    prompt = build_think_prompt(
+        Rubric(reqs, RubricVersion("v1"), approved=True), (Block(BlockId("B1"), "cv"),)
+    )
     before = prompt.split("<<<REQUIREMENTS>>>", 1)[0]
     assert sentinel not in before  # instructions region never contains injected data

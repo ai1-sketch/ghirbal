@@ -21,7 +21,7 @@ so drift fails CI, never the browser.
 | Parse timeout | `Settings.parse_timeout_seconds` | injected by composition; the parser has **no default** (required arg) | structural (no copy to drift) |
 | Model-output JSON keys | `scoring_grammar.py` `KEY_*` | the grammar builds from them; `score_cv` imports them | import (structural) |
 | Band / Verdict vocabulary | server enums | injected into the page; JS reads meta | `contract.js` at load + `test_frontend_contract.py` |
-| `RequirementCategory` | server enum | injected; `confirm.js` reads `CATEGORY_GROUPS` (validated) | `contract.js` + `test_frontend_contract.py` |
+| `RequirementCategory` | server enum | injected; `contract.js` validates `CATEGORY_GROUPS` and `wizard_view.js` renders it (defined once in `vocab.js`) | `contract.js` + `test_frontend_contract.py` |
 | Per-batch cap `MAX_BATCH_CVS` | `schemas.py` | injected; the UI reads it | `test_frontend_contract.py` |
 | Batch job status | `JobStatus` enum (`batch_runner.py`) | server sets from it | `test_js_contract.py` (JS literals ⊆ enum) |
 | HTTP route paths | FastAPI decorators | JS `fetch`/`postJson` literals | `test_js_contract.py` (JS paths ⊆ real routes) |
@@ -46,7 +46,7 @@ inherently-duplicated boundaries where a **test** turns silent drift into a red 
 - **`_JS_IGNORES` allowlist** in `test_js_contract.py` lists response fields the browser intentionally
   does not read (provenance, coverage detail, etc.). Adding a server-only field is a conscious one-line
   edit — that explicitness is the point.
-- **The prompt asset** (`judge.v1.txt`) names the verdicts in its English instructions; the grammar
+- **The prompt asset** (`judge.v2.txt`) names the verdicts in its English instructions; the grammar
   derives them from the `Verdict` enum. The prose can't import the enum; it is documentation the model
   only *steers* by (the grammar is the hard constraint), so a mismatch cannot produce an invalid verdict.
 

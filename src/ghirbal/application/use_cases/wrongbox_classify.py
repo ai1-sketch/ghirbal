@@ -32,8 +32,8 @@ from ghirbal.application.ports.inference import (
     InferenceRequest,
     StopReason,
 )
-from ghirbal.domain.cv import strip_invisible
 from ghirbal.domain.errors import GhirbalError
+from ghirbal.domain.untrusted_text import strip_invisible
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +41,20 @@ EXPECTED = unicodedata.normalize("NFC", "خيار_أ")  # the box's expected con
 WRONG_BOX = unicodedata.normalize("NFC", "خيار_ب")  # the misplaced document/CV — warn
 _MARKERS = (EXPECTED, WRONG_BOX)
 
+# How much of the untrusted paste each caller samples for its classify prompt: a document's TYPE is
+# obvious in the first lines, and this keeps the prompt in-context. ONE home for the budget both
+# wrong-box callers slice to (F195/F211), so re-tuning it after a measurement can't silently diverge
+# the two passes on the same pasted document.
+WRONGBOX_SAMPLE_CHARS = 2000
+
 _STOP = ("<<<", ">>>")  # never let the model echo a data fence into its answer
 # A one-line reason + the marker; generous so a clean answer never hits the ceiling (=> TRUNCATED).
 _MAX_TOKENS = 160
-# Trailing punctuation the model may append to a standalone marker line; trimmed before matching so
-# "خيار_ب." or "خيار_ب؟" still counts, while "الخيار خيار_ب لأنّ…" (a sentence) does not.
-_TRIM = " \t.:،؛؟!)(\"'«»…-"
+# Trailing decoration the model may wrap a standalone marker line in; trimmed before matching so a
+# marker with punctuation ("خيار_ب.") or markdown emphasis ("**خيار_ب**") still counts, while a
+# marker inside a sentence does not. Includes `*`/backtick: the marker neither starts nor ends with
+# them, so a small model bolding its final answer (a common habit) can't collapse the guard (F214).
+_TRIM = " \t.:،؛؟!)(\"'«»…-*`"
 
 
 def _standalone_markers(text: str) -> set[str]:
@@ -97,7 +105,11 @@ def looks_like_wrong_box(prompt: str, backend: InferenceBackend) -> bool:
                 cache_prompt=False,
             )
         )
-    except GhirbalError:
+    except GhirbalError as exc:
+        # Fail-open (the human still reviews on screen) but NEVER silent: a swallowed backend error
+        # means a wizard assist quietly did not run, and the operator must be able to grep it
+        # (R-CODE-3, ADR-0020). PII-safe — the exc TYPE only, never str(exc) (R-PII-1).
+        logger.warning("event=wrongbox_backend_failed exc_type=%s", type(exc).__name__)
         return False
     verdict = parse_verdict(result.text, result.stop_reason)
     logger.info(

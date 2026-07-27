@@ -25,14 +25,18 @@ import pytest
 
 from ghirbal.bootstrap.settings import Settings
 
-_CANARY = "GHIRBAL_HERMETIC_CANARY"
+# GHIRBAL_DEV_ is the sub-prefix reserved for test tooling the app never reads (settings.py). The
+# canary used to sit in the app's own namespace, so a developer who left it exported could not
+# start the product at all — load_settings() refuses unknown GHIRBAL_* names (red-team).
+_CANARY = "GHIRBAL_DEV_HERMETIC_CANARY"
 
 
 @pytest.fixture(autouse=True, scope="module")
 def _canary() -> Iterator[None]:
     # Module scope sets this up before any function-scoped fixture, so hermetic_env must strip it
-    # each test. Not a real Settings field, so Settings() ignores it (unknown env keys are not read)
-    # — no collateral. Set via os.environ, since monkeypatch is function-scoped.
+    # each test. It is under the reserved GHIRBAL_DEV_ prefix, so neither Settings() nor
+    # load_settings() reads or refuses it — no collateral. Set via os.environ, since monkeypatch is
+    # function-scoped.
     os.environ[_CANARY] = "1"
     try:
         yield

@@ -21,6 +21,15 @@ def _text(data: bytes, name: str = "cv.txt") -> str:
     return "\n".join(b.text for b in TextDocumentParser().parse(data, name).blocks)
 
 
+def _review_outcome(data: bytes) -> tuple[bool, str]:
+    try:
+        result = TextDocumentParser().parse(data, "cv.txt")
+    except ExtractionError:
+        return True, ""  # the application maps an extraction failure to human review (INV-4)
+    text = "\n".join(block.text for block in result.blocks)
+    return result.injection_suspected, text
+
+
 def test_utf8_arabic_cv_reads_correctly() -> None:
     assert "بايثون" in _text(_AR.encode("utf-8"))
 
@@ -110,6 +119,48 @@ def test_a_lone_two_letter_arabic_token_in_a_latin_cv_is_a_known_residual() -> N
     out = _text(cv.encode("cp1256"))
     assert "John Smith" in out  # the scoreable English content is intact
     assert "جو" not in out  # documented loss: the lone 2-letter Arabic token is not preserved
+
+
+@pytest.mark.parametrize(
+    ("data", "expected", "absent"),
+    [
+        pytest.param(_AR.encode("cp1256"), "بايثون", "ÎÈÑÉ", id="pure-arabic-ansi"),
+        pytest.param(
+            "Þór Sigríðsson\nSoftware Engineer with ten years experience.".encode("cp1252"),
+            "Þór Sigríðsson",
+            "قَر",
+            id="pure-western-accented-latin",
+        ),
+        pytest.param(
+            "John Smith\nSenior Engineer, ten years Python.\nRef: جو".encode("cp1256"),
+            "Ref: Ìæ",
+            "جو",
+            id="short-arabic-name-in-latin-known-residual",
+        ),
+        pytest.param(
+            (
+                "Fatima Hassan\nData Analyst with five years in Power BI.\n"
+                "الاسم: فاطمة حسن — محللة بيانات"
+            ).encode("cp1256"),
+            "فاطمة حسن",
+            "ÝÇØãÉ",
+            id="mixed-gulf-cv",
+        ),
+    ],
+)
+def test_labelled_legacy_decode_matrix_has_no_false_review(
+    data: bytes, expected: str, absent: str
+) -> None:
+    # Measurement set for GHIRBAL-028. All four byte streams decode validly under both code pages;
+    # a 2-run ambiguity review would catch the residual but also false-review Þór. Keep threshold 3:
+    # Arabic and mixed CVs decode correctly, Western stays Western, and the two-byte residual stays
+    # explicit without turning an intact Latin body into review noise.
+    assert data.decode("cp1256")
+    assert data.decode("cp1252")
+    reviewed, text = _review_outcome(data)
+    assert reviewed is False
+    assert expected in text
+    assert absent not in text
 
 
 @pytest.mark.parametrize(

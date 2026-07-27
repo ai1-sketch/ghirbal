@@ -2,7 +2,10 @@
 supervised llama-server can never be orphaned if the app exits or is force-killed (R-RUN-2). Every
 function is a no-op off Windows. ``ctypes.windll`` is Windows-only, hence the module-level ignore.
 """
-# pyright: reportAttributeAccessIssue=false, reportUnknownMemberType=false, reportUnknownArgumentType=false
+# pyright: reportAttributeAccessIssue=false, reportUnknownMemberType=false, reportUnknownArgumentType=false, reportUnknownVariableType=false
+# ^ reportUnknownVariableType is needed OFF Windows only: `ctypes.windll` does not exist in the
+#   Linux typeshed, so `k32`/`job`/`handle` and this function's return all resolve to Unknown and
+#   the ubuntu CI leg failed strict pyright while the Windows leg passed. Mirrors `_winnet.py`.
 
 from __future__ import annotations
 

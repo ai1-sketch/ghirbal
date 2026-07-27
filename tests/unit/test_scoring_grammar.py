@@ -10,14 +10,22 @@ import pytest
 from ghirbal.application.use_cases.scoring_grammar import build_grammar, worst_case_output
 from ghirbal.domain.cv import Block
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, RequirementCategory, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+    Verdict,
+)
 
 _GBNF_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
 
 
 def _rubric(*ids: str) -> Rubric:
-    reqs = tuple(Requirement(i, f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids)
-    return Rubric(reqs, "v1", approved=True)
+    reqs = tuple(
+        Requirement(RequirementId(i), f"text for {i}", RequirementCategory.MUST_HAVE) for i in ids
+    )
+    return Rubric(reqs, RubricVersion("v1"), approved=True)
 
 
 def _blocks(n: int) -> tuple[Block, ...]:

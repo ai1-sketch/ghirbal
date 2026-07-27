@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -21,7 +22,8 @@ from ghirbal.application.ports.inference import (
     InferenceResult,
     StopReason,
 )
-from ghirbal.application.use_cases.grounding import ungrounded_requirement_ids
+from ghirbal.application.use_cases.grounding import grounding_findings
+from ghirbal.application.use_cases.review_decision import grounding_regime, review_reasons
 from ghirbal.application.use_cases.scoring_grammar import (
     KEY_REQUIREMENT_ID,
     KEY_REQUIREMENTS,
@@ -30,22 +32,32 @@ from ghirbal.application.use_cases.scoring_grammar import (
     build_grammar,
     worst_case_output,
 )
-from ghirbal.application.use_cases.scoring_prompt import build_answer_prompt, build_think_prompt
-from ghirbal.domain.cv import Block, has_injection_markers
-from ghirbal.domain.errors import RubricNotApproved
+from ghirbal.application.use_cases.scoring_prompt import (
+    PROMPT_VERSION,
+    build_answer_prompt,
+    build_think_prompt,
+)
+from ghirbal.domain.cv import Block
+from ghirbal.domain.errors import InvalidBlockIds, RubricNotApproved
 from ghirbal.domain.rubric import Rubric
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
+from ghirbal.domain.untrusted_text import has_injection_markers
 from ghirbal.domain.value_objects import (
     BlockId,
+    CvId,
     GroundingRegime,
+    RequirementId,
     RequirementResult,
     Verdict,
     compute_coverage,
     requires_evidence,
 )
 
-SCHEMA_VERSION = "3"  # bumped: provenance now carries grounding too (INV-6 comparability)
-PROMPT_VERSION = "3"  # think-then-answer, verdict-coupled evidence (ADR-0022)
+SCHEMA_VERSION = "4"  # provenance now includes every verdict-moving input named by INV-6
+# PROMPT_VERSION now lives with the asset it versions (scoring_prompt), derived from its content
+# hash so a silent prompt edit can't keep an old version (INV-6). Re-exported for callers/tests that
+# import it from here.
+__all__ = ["PROMPT_VERSION", "SCHEMA_VERSION", "ParsedCv", "score_cv"]
 
 # Reasoning budget. Measured on the real model: ~26 tokens per requirement for a one-line-per-
 # requirement pass, so this is a ~2x margin. Sizing it wrong is safe in BOTH directions: too small
@@ -63,14 +75,14 @@ class _Judgment:
     support_block_ids: tuple[BlockId, ...]
 
 
-def _parse_judgments(raw: str) -> dict[str, _Judgment]:
+def _parse_judgments(raw: str) -> dict[RequirementId, _Judgment]:
     """Parse the model's JSON into judgments keyed by requirement id.
 
     The model output is untrusted: anything malformed is simply absent, so its
     requirement becomes UNASSESSABLE downstream — fail closed, never a crash (INV-4).
     """
-    out: dict[str, _Judgment] = {}
-    duplicated: set[str] = set()
+    out: dict[RequirementId, _Judgment] = {}
+    duplicated: set[RequirementId] = set()
     try:
         data: Any = json.loads(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -89,6 +101,8 @@ def _parse_judgments(raw: str) -> dict[str, _Judgment]:
         verdict_raw = item.get(KEY_VERDICT)
         if not isinstance(req_id, str) or not isinstance(verdict_raw, str):
             continue
+        # The one boundary where a raw JSON string becomes a requirement id (INV-3/4, untrusted).
+        req_id = RequirementId(req_id)
         try:
             verdict = Verdict(verdict_raw)
         except ValueError:
@@ -138,13 +152,26 @@ def _resolve(
 # NOT free (the server has a real ceiling); asking for too little is safe, because a cut answer now
 # reports stop_reason=TRUNCATED and fails closed to review (INV-4) instead of being scored.
 _CHARS_PER_TOKEN = 2
+# A small fixed cushion on top of the char-derived estimate so integer-division rounding and the
+# ~4:1 char/token variance can't clip the closing JSON tokens into a needless TRUNCATED. Distinct
+# from _THINK_TOKENS_FLOOR (the free-reasoning pass); this pads the grammar-bound ANSWER pass.
+_ANSWER_TOKENS_PAD = 128
 
 
 def _max_tokens(rubric: Rubric, blocks: tuple[Block, ...]) -> int:
-    return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + 128
+    return len(worst_case_output(rubric, blocks)) // _CHARS_PER_TOKEN + _ANSWER_TOKENS_PAD
 
 
-def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
+def _validate_block_ids(blocks: tuple[Block, ...]) -> None:
+    """Reject anchors that cannot identify exactly one source block (INV-3/4)."""
+    block_ids = [block.id for block in blocks]
+    if any(not block_id.strip() for block_id in block_ids):
+        raise InvalidBlockIds("block ids must be non-empty")
+    if len(set(block_ids)) != len(block_ids):
+        raise InvalidBlockIds("block ids must be unique")
+
+
+def _judgments(result: InferenceResult, rubric: Rubric) -> dict[RequirementId, _Judgment]:
     """The model's judgments — or NOTHING if the answer cannot be trusted as whole (INV-4).
 
     Two ways an answer is unusable, and both must reach the human:
@@ -183,7 +210,9 @@ def _judgments(result: InferenceResult, rubric: Rubric) -> dict[str, _Judgment]:
 
 @dataclass(frozen=True)
 class _Outcome:
-    judgments: dict[str, _Judgment]
+    # Mapping, not dict: the frozen shell then holds a read-only view, so immutability is type-level
+    # (never mutated after construction), matching grounding.py's Sequence discipline (F248).
+    judgments: Mapping[RequirementId, _Judgment]
     result: InferenceResult  # whichever pass ran last — it carries the provenance (INV-6)
     laundered_reasoning: bool
 
@@ -231,6 +260,20 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
             len(rubric.requirements),
         )
         return _Outcome({}, notes, laundered_reasoning=False)
+    if not notes.text.strip():
+        # A COMPLETE stop with an EMPTY notes region is NOT deliberation — it is a blurt in disguise
+        # (F018). A small model whose first token re-echoes the fence (`_THINK_STOP`) stops COMPLETE
+        # at zero content; accepting it would run pass 2 against no reasoning at all — exactly the
+        # grammar-at-the-commit-point regime ADR-0022 measured as the 39.5% root cause ("the verdict
+        # ≈ the 12th token the model ever generates"). An empty thought is as unusable as a cut one,
+        # so it takes the SAME fail-closed-to-review branch — never a scored blurt (INV-4). A
+        # distinct event keeps the regression observable, since stop_reason is COMPLETE.
+        logger.warning(
+            "event=reasoning_empty rubric_version=%s requirement_count=%s",
+            rubric.version,
+            len(rubric.requirements),
+        )
+        return _Outcome({}, notes, laundered_reasoning=False)
     # The model's own voice is the one channel that can carry an instruction OUT of the fenced data
     # region. Sanitising + re-fencing it neutralises the text; flagging it means a CV that tried
     # still reaches a human (INV-9). Detection here is best-effort — see ADR-0022 on what we do NOT
@@ -247,21 +290,65 @@ def _judge(rubric: Rubric, blocks: tuple[Block, ...], backend: InferenceBackend)
     return _Outcome(_judgments(answer, rubric), answer, laundered_reasoning=laundered)
 
 
-def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts needs_review folds in
-    cv_id: str,
-    blocks: tuple[Block, ...],
+def _provenance(
+    result: InferenceResult,
+    rubric: Rubric,
+    regime: GroundingRegime,
+    extractor: str,
+    input_hash: str,
+) -> Provenance:
+    """Stamp every verdict-moving input onto the card so the score is reproducible (INV-6).
+
+    Its own unit so score_cv orchestrates rather than also assembling the 12-field record
+    (R-CODE-5) — mirrors review_decision.review_reasons. Behaviour is identical to the inline
+    construction it replaced; ``regime`` is passed in already computed so it stays at four inputs.
+    """
+    return Provenance(
+        model_id=result.model_id,
+        model_sha256=result.model_sha256,
+        rubric_version=rubric.version,
+        prompt_version=PROMPT_VERSION,
+        schema_version=SCHEMA_VERSION,
+        model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
+        grounding=regime,
+        model_quantization=result.model_quantization,
+        llama_cpp_build=result.llama_cpp_build,
+        extractor=extractor,
+        input_hash=input_hash,
+    )
+
+
+@dataclass(frozen=True)
+class ParsedCv:
+    """One cohesive scoring input, replacing score_cv's eight loose parameters (F090).
+
+    The CV's identity, its blocks, and the provenance the ingest step already knows are one thing —
+    the parsed CV — so they travel as one value and drop the PLR0913 waiver (R-CODE-5). Frozen, so a
+    scored input can't mutate mid-run; the defaults mirror the old parameter defaults, so a bare
+    ``ParsedCv(cv_id, blocks)`` scores byte-identically to the old positional call.
+    """
+
+    cv_id: str  # the CV identity; becomes a CvId at the Scorecard boundary (score_cv's return)
+    blocks: tuple[Block, ...]
+    injection_suspected: bool = False  # a DETECTED CV-text attack (INV-9); False if unchecked
+    extractor: str = "unknown"  # which parser produced the blocks — provenance (INV-6)
+    input_hash: str = "unknown"  # sha256 of the source bytes — provenance (INV-6)
+
+
+def score_cv(
+    parsed: ParsedCv,
     rubric: Rubric,
     backend: InferenceBackend,
     *,
-    injection_suspected: bool = False,
     entailment: EntailmentChecker | None = None,
 ) -> Scorecard:
     if not rubric.approved:
         logger.warning("event=rubric_not_approved rubric_version=%s", rubric.version)  # INV-8
         raise RubricNotApproved(rubric.version)
 
-    blocks_by_id = {b.id: b.text for b in blocks}
-    outcome = _judge(rubric, blocks, backend)
+    _validate_block_ids(parsed.blocks)
+    blocks_by_id = {b.id: b.text for b in parsed.blocks}
+    outcome = _judge(rubric, parsed.blocks, backend)
     result = outcome.result
 
     scored: list[ScoredRequirement] = []
@@ -276,44 +363,37 @@ def score_cv(  # noqa: PLR0913 — the two model ports + the two input facts nee
     # model's own reasoning (S2), and the JD itself — which reaches EVERY CV in the batch, so its
     # flag rides with the rubric rather than being re-derived per CV (INV-9).
     injection_suspected = (
-        injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
+        parsed.injection_suspected or outcome.laundered_reasoning or rubric.injection_suspected
     )
     # The one thing an injection can still steal is a flipped verdict, so ask a model with no
     # instruction surface whether each claim's own cited text entails it (ADR-0027). It only ever
     # ADDS a review: verdicts and the number are untouched (INV-2), and no checker => a no-op.
-    ungrounded = ungrounded_requirement_ids(scored, rubric, entailment)
-    needs_review = (
-        injection_suspected  # a DETECTED prompt attack → review (best-effort; evadable, ADR-0025)
-        or bool(ungrounded)  # a claim its own evidence does not support (ADR-0027)
-        or coverage.percent is None
-        or coverage.must_have_gap
-        or any(s.verdict is Verdict.UNASSESSABLE for s in scored)
-    )
+    grounding = grounding_findings(scored, rubric, entailment)
+    # Compute the review CAUSES once, then derive the bool from them — one source, so the durable
+    # per-card record (F053) and the needs_review flag can never disagree. Persisting the causes
+    # turns the tool's own detection into evidence the reviewer can act on, instead of one bit that
+    # cannot tell an injection attempt apart from an unassessable requirement (INV-4).
+    reasons = review_reasons(injection_suspected, grounding, coverage, scored)
+    needs_review = bool(reasons)
     if needs_review:
         # One consolidated fail-closed signal per flagged candidate — the primary WARNING to grep
         # (INV-4). Reasons as flags/counts; never the CV text or the offending injection payload.
         logger.warning(
             "event=needs_review rubric_version=%s injection=%s percent_none=%s "
-            "must_have_gap=%s unassessable=%s ungrounded=%s",
+            "must_have_gap=%s unassessable=%s ungrounded=%s grounding_errors=%s",
             rubric.version,
             injection_suspected,
             coverage.percent is None,
             coverage.must_have_gap,
             coverage.unassessable,
-            len(ungrounded),  # a COUNT: never the requirement text or the CV's words (R-PII-1)
+            len(grounding.ungrounded_requirement_ids),  # a COUNT, never the text (R-PII-1)
+            len(grounding.errored_requirement_ids),
         )
-    provenance = Provenance(
-        model_id=result.model_id,
-        model_sha256=result.model_sha256,
-        rubric_version=rubric.version,
-        prompt_version=PROMPT_VERSION,
-        schema_version=SCHEMA_VERSION,
-        model_trust=result.model_trust,  # carry the backend's honesty about its own hash (INV-6)
-        # The checker OBJECT's presence, never a config value — an in-process fact env cannot
-        # forge, exactly as `verified` is (INV-6, red-team). Records that the check RAN, not
-        # that any given claim was proven: quantities are declined and faults answer UNKNOWN.
-        grounding=(
-            GroundingRegime.ACTIVE if entailment is not None else GroundingRegime.UNAVAILABLE
-        ),
-    )
-    return Scorecard(cv_id, tuple(scored), coverage, provenance, needs_review)
+    # The checker OBJECT's presence, never a config value — an in-process fact env cannot forge,
+    # exactly as `verified` is (INV-6, red-team). Records whether claiming checks ran without an
+    # execution error; deliberate UNKNOWN abstentions do not degrade the regime.
+    regime = grounding_regime(entailment, grounding)
+    provenance = _provenance(result, rubric, regime, parsed.extractor, parsed.input_hash)
+    # The CV identity becomes part of the durable domain record here (str -> CvId): the fresh-score
+    # sibling of serde._parse, which wraps the stored cv_id at the same Scorecard boundary.
+    return Scorecard(CvId(parsed.cv_id), tuple(scored), coverage, provenance, needs_review, reasons)

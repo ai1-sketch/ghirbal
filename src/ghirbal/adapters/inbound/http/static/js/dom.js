@@ -41,6 +41,21 @@ export const runBackEl = $("run-back");
 // Terminal — the roster
 export const resultEl = $("result");
 
+// A persistent polite live region (F038): screen changes and batch completion write a short line here
+// so assistive tech is announced without spamming every 300ms progress tick. Persistent-in-the-DOM
+// (not dynamically inserted) so announcements are reliable across screen readers.
+export const liveStatusEl = $("live-status");
+
+// A page-level alert for a stale session (F069): unhidden + filled when a 403 proves the CSRF token
+// no longer matches a restarted server. role="alert" announces it the moment it appears.
+export const sessionBannerEl = $("session-banner");
+
+// Announce a short message to assistive tech via the polite live region. Guarded so a missing element
+// (e.g. an isolated render) is a no-op, never a throw.
+export function announce(text) {
+  if (liveStatusEl) liveStatusEl.textContent = text;
+}
+
 // Which top-level <section> hosts each reducer screen (criteriaEdit/criteriaReview share one section;
 // the controller toggles the edit vs review sub-view within it).
 export const SECTION_FOR = {

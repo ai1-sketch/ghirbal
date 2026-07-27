@@ -21,4 +21,4 @@ Add `LlamaCppBackend`, an **HTTP client** for a local `llama-server`, behind the
 - Swapping in the real model is now **config, not code**: run `llama-server -m <gguf>` and set `GHIRBAL_INFERENCE_URL`.
 - The adapter is fully unit-tested against a mocked HTTP transport (request shape, response parse, error mapping) — no network, no model needed in CI.
 - **Founder-blocked for end-to-end:** real behaviour + the 3 validation gates (Arabic bake-off at ship quant, GGUF license, throughput) need the GGUF on real hardware.
-- A process supervisor for `llama-server` (start/health/restart, R-RUN-2) is still to build; for now the operator runs it.
+- A process supervisor for `llama-server` (start/health/restart, R-RUN-2) is still to build; for now the operator runs it. *(Superseded on the runtime-ownership point by ADR-0021: `python -m ghirbal` now starts, health-checks, supervises, and stops `llama-server` itself.)*

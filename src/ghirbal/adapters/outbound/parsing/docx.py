@@ -1,23 +1,18 @@
 """DOCX parser adapter (python-docx) — a sibling of the text/PDF parsers (ADR-0006).
 
-Extracts every VISIBLE run a human would read: body paragraphs, table cells, and each section's
-headers and footers. Input is hostile (INV-9): a byte budget, a decompression bound, and any
-package error becomes a clean ExtractionError.
+Extracts every VISIBLE run a human would read, wherever Word put it: body paragraphs, table cells
+(tables nested up to 16 levels), every header and footer variant the section switches render,
+footnotes, endnotes, comments, content controls, tracked insertions, field results, hyperlinks,
+phonetic guides and text boxes. Completeness is the point — text this parser drops is a candidate
+judged on a CV they did not submit — so the stories come from the PACKAGE (``docx_ooxml``), not from
+python-docx's object model, and the traversal is then CHECKED against what that package holds,
+failing closed if the two disagree in either direction (INV-4).
 
-Like the PDF sibling it ALSO detects text a human CANNOT see and FLAGS the CV for human review
-(INV-4/5: a flag, never a reject; the hidden text is kept so the reviewer can see it). The measured
-real-world attack on CV screeners is hidden CONTENT (fake skills/experience), not hidden prompts, so
-text-level sanitization is blind to it — the characters are ordinary, only their PAINTING hides
-them. Direct-formatting vectors are caught, scanned across EVERY run that contributes to the text —
-body, tables, headers/footers, AND runs nested in a ``<w:hyperlink>`` (which ``paragraph.runs``
-omits though ``paragraph.text`` includes them — a one-click evasion otherwise): the "hidden" font
-effect (``<w:vanish>``) and its forced-vanish twin (``<w:specVanish>``), plus sub-4pt stuffing.
-CEILINGS (documented, not silently covered): (1) white-on-white / same-as-background text COLOUR is
-not modelled — python-docx exposes no composited render to sample the way PyMuPDF does (ADR-0026);
-(2) vanish/specVanish INHERITED from a character/paragraph STYLE (not direct run formatting) is not
-resolved — the checks read direct formatting only, and walking the full style/basedOn chain is a
-semantic pass we don't do here; (3) drawing-canvas text-box content is not extracted. All are known
-gaps, honestly stated, not pretended away.
+Whether a human can SEE what was read is the third module's job (``docx_paint``): this file decides
+what Word would SHOW, that one decides what is readable, and both must cover the SAME run set or a
+run is scored uninspected (INV-4). Input is hostile (INV-9): byte, decompression, text, and
+10,000-node structural budgets bound the work, and any package error becomes a clean
+ExtractionError.
 """
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # ^ python-docx ships no type stubs; its use is confined to this adapter (R-ARCH-1).
@@ -29,79 +24,119 @@ import zipfile
 from collections.abc import Iterator
 from typing import Any
 
+import docx
 from docx import Document
-from docx.opc.exceptions import PackageNotFoundError
-from docx.oxml.ns import qn
+from docx.text.run import Run
 
-from ghirbal.domain.cv import ParseResult, input_injection_suspected, segment_blocks
-from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
+from ghirbal.adapters.outbound.parsing.docx_ooxml import (
+    STRUCTURE,
+    TBL,
+    UNRENDERED,
+    P,
+    R,
+    T,
+    dead_fallbacks,
+    hidden_by_wrapper,
+    renderable_chars,
+    rendered_stories,
+)
+from ghirbal.adapters.outbound.parsing.docx_paint import run_is_hidden
+from ghirbal.application.ports.document import ExtractionAccounting
+from ghirbal.domain.cv import ParseResult, segment_blocks
+from ghirbal.domain.errors import (
+    ExtractionError,
+    GhirbalError,
+    ResourceLimitExceeded,
+    UnsupportedFormat,
+)
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
+from ghirbal.domain.untrusted_text import input_injection_suspected
 
 # A DOCX is a zip; the byte budget bounds only the COMPRESSED input. Bound the decompression too, so
 # a zip-bomb (tiny compressed, huge inflated) can't OOM the process (INV-7, R-SEC-2).
 _MAX_UNCOMPRESSED = 50_000_000
 _MAX_ENTRIES = 2_000
 _MAX_RATIO = 200
-# Sub-4pt text is unreadable at any sane zoom — the classic 0pt/1pt keyword stuffing. Real CV body
-# text is 8-12pt and fine print stays >=5pt, so 4 leaves a wide margin (mirrors the PDF sibling).
-_MIN_VISIBLE_PT = 4.0
+# Legitimate CV templates occasionally nest layout tables, but not recursively without end. Count
+# paragraphs, tables, rows, and cell visits as structural nodes so empty/wide table bombs are
+# bounded independently of the extracted-text ceiling (INV-7, R-SEC-2).
+_MAX_TABLE_DEPTH = 16
+_MAX_STRUCTURE_NODES = 10_000
+_EXTRACTOR = f"python-docx/{docx.__version__}"
 
 
-def _run_hidden(run: Any) -> bool:
-    """Is this run painted so a human cannot read it? An empty run hides nothing.
+def _paragraph_runs(paragraph: Any, dead: set[Any]) -> Iterator[Any]:
+    """Every ``w:r`` element whose text contributes to THIS paragraph — including runs nested in a
+    ``<w:hyperlink>``, a content control (``<w:sdt>``), a tracked insertion (``<w:ins>``), a field
+    result (``<w:fldSimple>``) or, one level deeper, a ``<w:ruby>`` phonetic guide. python-docx's
+    ``paragraph.text`` is ``xpath("w:r | w:hyperlink")``, so every other wrapper's text was DROPPED
+    outright (measured, 1.2.0). Extraction and detection must read the SAME run set (INV-4).
 
-    Zero-heuristic, direct-formatting vectors: Word's "Hidden" font effect (``<w:vanish>``) AND its
-    forced-vanish twin (``<w:specVanish>``, which ``font.hidden`` is blind to — it maps only to
-    ``<w:vanish>`` — and which, unlike vanish, cannot even be revealed via "Show Hidden Text"), plus
-    an explicitly-set sub-4pt size. ``font.hidden`` / ``font.size`` are ``None`` when unset (inherit
-    a normal style) — only a positive setting hides.
-    """
-    if not run.text.strip():
-        return False
-    if run.font.hidden is True:  # <w:vanish> — the toggle-able "Hidden" font effect
-        return True
-    rpr = run._element.rPr  # noqa: SLF001 — python-docx exposes specVanish only at the XML level
-    if rpr is not None and rpr.find(qn("w:specVanish")) is not None:
-        return True  # <w:specVanish> — forced-vanish twin font.hidden can't see
-    size = run.font.size  # None => inherits a normal style size; only an explicit tiny size hides
-    return size is not None and size.pt < _MIN_VISIBLE_PT
-
-
-def _paragraph_runs(paragraph: Any) -> Iterator[Any]:
-    """Every run whose text contributes to ``paragraph.text`` — INCLUDING runs nested in a
-    ``<w:hyperlink>``. ``paragraph.runs`` omits hyperlink-wrapped runs, but ``paragraph.text``
-    INCLUDES their text (verified, python-docx 1.2.0), so a hidden run tucked inside a hyperlink
-    would be SCORED yet never flagged — a one-click evasion of this very detector. Walking the inner
-    content scans the same run set the extracted text is built from."""
-    for item in paragraph.iter_inner_content():
-        runs = getattr(item, "runs", None)  # a Hyperlink exposes its inner runs; a Run does not
-        if runs is None:
-            yield item  # a Run
-        else:
-            yield from runs  # a Hyperlink -> its inner runs
+    The walk DESCENDS through a yielded run rather than stopping at it: ``w:r`` demonstrably nests
+    inside ``w:r`` (ruby puts the base and the guide in inner runs) while ``CT_R.text`` reads DIRECT
+    children only, so stopping counted 48 characters as read and emitted none of them. It still
+    stops at a nested ``w:p`` — a text box's own paragraphs are visited separately, so nothing is
+    read twice — and at a wrapper Word does not render. Iterative: nesting must bound work, never
+    the interpreter stack (INV-7)."""
+    stack = list(paragraph)[::-1]
+    while stack:
+        node = stack.pop()
+        if node.tag == P or node.tag in UNRENDERED or node in dead:
+            continue
+        if node.tag == R:
+            yield node
+        stack.extend(list(node)[::-1])
 
 
-def _container_paragraphs(container: Any) -> Iterator[Any]:
-    """Every paragraph in a container (the document body, a header, or a footer): its own
-    paragraphs plus one level of table-cell paragraphs — the shapes real CVs actually use."""
-    yield from container.paragraphs
-    for table in container.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                yield from cell.paragraphs
+def _run_chars(element: Any) -> int:
+    """What this run EMITS, not what the walk passed over: the direct ``w:t`` children ``CT_R.text``
+    consumes. Counting descendant ``w:t`` nodes instead measured the walk against itself, so a ruby
+    run whose text python-docx cannot reach was booked as read and arrived as nothing (C03)."""
+    return sum(len(node.text or "") for node in element.findall(T))
 
 
-def _all_paragraphs(document: Any) -> Iterator[Any]:
-    """Body + table cells + each section's header and footer. A header/footer LINKED to the previous
-    section inherits its content, so extracting it again would duplicate the text — skip those."""
-    yield from _container_paragraphs(document)
-    for section in document.sections:
-        for part in (section.header, section.footer):
-            if not part.is_linked_to_previous:
-                yield from _container_paragraphs(part)
+class _TraversalBudget:
+    def __init__(self, max_table_depth: int, max_nodes: int) -> None:
+        self._max_table_depth = max_table_depth
+        self._max_nodes = max_nodes
+        self._visited = 0
+
+    def visit(self) -> None:
+        self._visited += 1
+        if self._visited > self._max_nodes:
+            raise ResourceLimitExceeded(
+                f"docx: document structure over the {self._max_nodes}-node budget"
+            )
+
+    def enter_table(self, depth: int) -> None:
+        if depth > self._max_table_depth:
+            raise ResourceLimitExceeded(
+                f"docx: table nesting over the {self._max_table_depth}-level budget"
+            )
+        self.visit()
+
+
+def _story_paragraphs(root: Any, budget: _TraversalBudget, dead: set[Any]) -> Iterator[Any]:
+    """Every paragraph of ONE story in document order, however deeply it is wrapped — table cell,
+    content control, tracked insertion, text box. ``iter`` is exhaustive, so no wrapper can hide a
+    paragraph from it: that is what makes the read complete (INV-4). It is also iterative, so
+    nesting bounds work rather than the stack, and each grid position still costs one node visit — a
+    merged cell is one XML element, so its text is read ONCE, not once per spanned column
+    (python-docx's ``row.cells`` hands back the same cell per span; measured 3x)."""
+    for element in root.iter(*STRUCTURE):
+        if hidden_by_wrapper(element, dead):
+            continue
+        if element.tag == TBL:
+            budget.enter_table(1 + sum(1 for _ in element.iterancestors(TBL)))
+            continue
+        budget.visit()
+        if element.tag == P:
+            yield element
 
 
 class DocxDocumentParser:
+    SUPPORTED_SUFFIXES: frozenset[str] = frozenset({".docx"})
+
     def __init__(
         self,
         max_bytes: int = MAX_CV_BYTES,
@@ -122,17 +157,19 @@ class DocxDocumentParser:
             raise ResourceLimitExceeded(
                 f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
             )
-        if not filename.lower().endswith(".docx"):
+        if not filename.lower().endswith(tuple(self.SUPPORTED_SUFFIXES)):
             raise UnsupportedFormat(filename)
         try:
             text, hidden = self._extract_text(data)
-        except (PackageNotFoundError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        except GhirbalError:
+            raise  # our own budget/format errors carry the real reason -- never mask them
+        except Exception as exc:  # noqa: BLE001 -- INV-9: ANY python-docx/lxml fault -> ExtractionError
             raise ExtractionError(f"{filename}: could not read DOCX") from exc
         blocks = segment_blocks(text)
         if not blocks:
             raise ExtractionError(f"{filename}: no text extracted")
         # hidden paint OR a structural/fluent injection marker -> flag for review, mirroring PDF.
-        return ParseResult(blocks, hidden or input_injection_suspected(text))
+        return ParseResult(blocks, hidden or input_injection_suspected(text), _EXTRACTOR)
 
     def _guard_zip(self, data: bytes) -> None:
         # Bound decompression BEFORE python-docx inflates it. ZipInfo.file_size is attacker-
@@ -157,16 +194,52 @@ class DocxDocumentParser:
 
     def _extract_text(self, data: bytes) -> tuple[str, bool]:
         self._guard_zip(data)  # bound decompression before python-docx opens the zip (INV-7)
+        # The Document is opened only to own the styles/theme lookups the paint check resolves
+        # against (they are package-scoped, so the MAIN part answers for every story); the text
+        # itself comes from the package enumeration, which is what makes a forgotten story
+        # impossible rather than merely unlikely.
         document = Document(io.BytesIO(data))
+        stories = rendered_stories(data)
         parts: list[str] = []
         hidden = False
         total = 0
-        for para in _all_paragraphs(document):
-            text = para.text
-            if text.strip():
-                parts.append(text)
-            hidden = hidden or any(_run_hidden(run) for run in _paragraph_runs(para))
-            total += len(text)
-            if total > self._max_text_chars:
-                raise ResourceLimitExceeded("docx text over the char budget")
+        read = 0
+        expected = 0
+        stories_read = 0
+        stories_with_text = 0
+        budget = _TraversalBudget(_MAX_TABLE_DEPTH, _MAX_STRUCTURE_NODES)
+        for _name, root in stories:
+            dead = dead_fallbacks(root)
+            present = renderable_chars(root, dead)
+            expected += present
+            stories_with_text += 1 if present else 0
+            before = read
+            for paragraph in _story_paragraphs(root, budget, dead):
+                elements = list(_paragraph_runs(paragraph, dead))
+                runs = [Run(element, document) for element in elements]
+                text = "".join(run.text for run in runs)
+                if text.strip():
+                    parts.append(text)
+                hidden = hidden or any(run_is_hidden(run) for run in runs)
+                read += sum(_run_chars(element) for element in elements)
+                total += len(text)
+                if total > self._max_text_chars:
+                    raise ResourceLimitExceeded("docx text over the char budget")
+            stories_read += 1 if read > before else 0
+        ExtractionAccounting(
+            source="docx",
+            unit="stories",
+            units_total=len(stories),
+            units_with_content=stories_read,
+            # "Ink" for a story is the package saying it holds renderable characters, so these two
+            # differ exactly when the walk lost a WHOLE story. DOCX's real yardstick is the
+            # CHARACTER count below, which is finer and fires first.
+            units_with_ink=stories_with_text,
+            chars_extracted=read,
+            chars_present=expected,
+            # Extraction and the paint check consume ONE run list here, so nothing extracted goes
+            # uninspected by construction; the PDF sibling's span walk is a genuinely separate
+            # projection of its page and can fall short, which is what the field exists to carry.
+            chars_inspected=read,
+        ).verify()
         return "\n\n".join(parts), hidden

@@ -182,6 +182,39 @@ def test_missing_origin_post_is_rejected() -> None:
     assert client.post("/analyze", json=_body("x")).status_code == 403
 
 
+def test_read_apis_require_the_session_credential() -> None:
+    # R-SEC-1: the per-launch session credential is required on APIs, READS included — a GET
+    # /scorecard returns CV PII, so a malicious local page cannot read it without the token even if
+    # it learns the id. The credential check sits in the guard, before the route (so no id needed).
+    no_token = TestClient(_app(), base_url="http://localhost")
+    assert no_token.get("/scorecard/anything").status_code == 403
+    assert no_token.get("/batch/anything").status_code == 403
+    # ...but the page and the liveness probe are exempt (the browser loads them BEFORE it holds the
+    # token — the page is what serves it).
+    assert no_token.get("/health").status_code == 200
+    assert no_token.get("/").status_code == 200
+
+
+def test_read_apis_pass_with_the_credential() -> None:
+    # With the token, a read reaches the route: a missing scorecard is a 404 (not a 403), proving
+    # the credential gate opened and did not swallow a legitimate read.
+    app = _app()
+    client = TestClient(
+        app, base_url="http://localhost", headers={"X-CSRF-Token": app.state.csrf_token}
+    )
+    assert client.get("/scorecard/does-not-exist").status_code == 404
+
+
+def test_secure_headers_on_an_early_reject() -> None:
+    # Every response — including the guard's early 403 — carries the security headers (red-team: the
+    # early returns used to skip them); PII-bearing responses also carry Cache-Control: no-store.
+    resp = TestClient(_app(), base_url="http://localhost").get("/scorecard/x")
+    assert resp.status_code == 403
+    assert "frame-ancestors 'none'" in resp.headers["content-security-policy"]
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"] == "no-store"
+
+
 def test_missing_csrf_token_post_is_rejected() -> None:
     client = TestClient(_app(), base_url="http://localhost", headers={"Origin": "http://localhost"})
     assert client.post("/analyze", json=_body("x")).status_code == 403

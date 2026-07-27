@@ -11,7 +11,7 @@ import { percentText } from "../../src/ghirbal/adapters/inbound/http/static/js/v
 const scored = (over) => ({
   filename: "cv.txt",
   cv_id: "cv.txt#0",
-  band: "strong",
+  band: "no_gap",
   error: null,
   summary: { percent: 90, needs_review: false, must_have_gap: false },
   ...over,
@@ -75,5 +75,15 @@ test("toCsv: band maps to its Arabic label, error goes to the note column", () =
     .split("\r\n")[1]
     .split(",");
   assert.equal(cols[2], "غير مقروء");
-  assert.equal(cols[6], "unsupported");
+  assert.equal(cols[6], "unsupported"); // an unknown token surfaces verbatim — never dropped (INV-5)
+});
+
+test("toCsv: a category error token maps to its honest Arabic note (F036)", () => {
+  // The roster shows an honest per-cause chip; the CSV note must agree — a backend fault is NOT
+  // "could not read the file", so the recruiter fixes the model, not a perfectly good CV.
+  const cols = toCsv([scored({ band: "unreadable", error: "model_unavailable", summary: null })])
+    .split("\r\n")[1]
+    .split(",");
+  assert.equal(cols[6], "توقّف النموذج — لم تُقيَّم");
+  assert.notEqual(cols[6], "model_unavailable"); // the raw token never lands in the recruiter's CSV
 });

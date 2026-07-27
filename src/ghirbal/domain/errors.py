@@ -1,4 +1,4 @@
-"""Domain error types — typed, never swallowed (R-CODE-3)."""
+"""Typed error categories for the domain and application layers — never swallowed (R-CODE-3)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ class RubricNotApproved(GhirbalError):
 
 class DuplicateRequirementIds(GhirbalError):
     """A rubric contains repeated requirement ids — the approved set is ambiguous (INV-8)."""
+
+
+class InvalidBlockIds(GhirbalError):
+    """Parsed CV block ids are blank or repeated — evidence anchors are ambiguous (INV-3/4)."""
 
 
 class ResourceLimitExceeded(GhirbalError):
@@ -58,3 +62,7 @@ class RubricNotFound(GhirbalError):
 
 class CorruptRubric(GhirbalError):
     """A stored rubric payload could not be read — fail closed, not a crash (INV-9)."""
+
+
+class PersistenceError(GhirbalError):
+    """Durable state could not be written or verified — never report transient state (INV-4)."""

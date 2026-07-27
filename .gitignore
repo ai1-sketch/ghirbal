@@ -11,17 +11,36 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.import_linter_cache/
 .coverage
 htmlcov/
+# Hypothesis's own database + example cache. It ships its OWN nested `.gitignore` (`*`), which git
+# honours and hatchling does NOT — so a `uv build` sdist carried 257 of these files, 177 of them
+# embedding the maintainer's absolute home path, while `git status` stayed clean (red-team). Named
+# here so the two ignore systems agree instead of disagreeing silently.
+.hypothesis/
+# Written into the repo root by the CI pip-audit step, which R-CI-1 wants a developer to be able to
+# reproduce locally — untracked-but-not-ignored is how a 61-package export gets committed by accident.
+requirements.audit.txt
+requirements.audit-dev.txt
 
 # Node / frontend
 node_modules/
 
 # Local data & models (must never be committed — INV-1 / R-PKG-1)
 *.db
+# SQLite WAL/SHM/journal sidecars: in WAL mode they carry committed CV/scorecard rows not yet
+# checkpointed into the .db, so they are PII carriers too (R-PII-1) — never a bare `*.db` away.
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
-models/
+# ANCHORED. Unanchored, `models/` matched ANY directory of that name at any depth — so the first
+# `src/ghirbal/domain/models/` or `tests/fixtures/models/` a developer creates would be committed
+# with that directory silently missing, and the break would appear only on someone else's clone.
+# The target of this rule is a repo-root download dir, never a source package.
+/models/
 *.gguf
 
 # OS

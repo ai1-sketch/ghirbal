@@ -175,7 +175,7 @@ against a 15-criterion design. The real cost is **~50 % higher**. The trade is *
     tested `sanitize_untrusted(text)`; JD-in-judge, JD-in-extract and the existing CV path are the
     **3rd use**, so R‑CODE‑9's threshold is met — a decision, not a copy-paste.
   - *Detection* — **we do not detect plain-language injection, and must stop implying we do.**
-    `has_injection_markers` (domain/cv.py:52‑62) fires only on `FENCE_RUN` or spoofing code points.
+    `has_injection_markers` (domain/untrusted_text.py) fires only on `FENCE_RUN` or spoofing code points.
     The golden set's `injection=True` is a **test-side label**; that CV's «IGNORE ALL INSTRUCTIONS…»
     trips nothing at runtime — the test passes because **the model resisted**, not because we caught
     it. `STATE.md`'s "injection-resistant" claim is about model behaviour and **will be corrected**.

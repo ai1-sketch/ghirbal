@@ -59,7 +59,7 @@ The scoring path (`score_cv`) is grammar-constrained and was never affected.
    3rd site (criteria box, JD box, and a future CV box), so consolidating is not a premature
    abstraction (R-CODE-9). The classify prompts (`classify_criteria.txt` / `classify_input.txt`) are
    plain data assets edited in place — they are **not** loaded through a version-aware port and never
-   enter a scorecard's provenance (unlike `judge`/`extract`, which carry `PROMPT_VERSION`), so they
+   enter a scorecard's provenance (unlike `judge`, which carries `PROMPT_VERSION`), so they
    carry **no `.vN` suffix** (red-team F5); the superseded v1 prompts are deleted (R-ARCH-11 governs
    provenance-versioned assets — these are neither).
 

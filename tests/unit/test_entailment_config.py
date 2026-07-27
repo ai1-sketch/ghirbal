@@ -9,6 +9,7 @@ variables out of a setup script.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -52,11 +53,16 @@ def test_a_mistyped_env_var_is_why_this_validator_exists() -> None:
         Settings(entailment_tokeniser_path=_TOKENIZER)  # type: ignore[call-arg]  # the point
 
 
-def test_startup_log_reports_whether_grounding_is_live(caplog: pytest.LogCaptureFixture) -> None:
+def test_startup_log_reports_whether_grounding_is_live(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
     # An operator must be able to READ BACK that the check is on, not infer it from their own env.
     # A defense you cannot confirm is running is a defense you should not claim.
+    # data_dir=tmp_path is load-bearing: a bare Settings() defaults to the REAL per-user data dir,
+    # and building would mkdir + migrate the developer's live database from a unit test.
     with caplog.at_level(logging.INFO):
-        build_application(Settings())
+        application = build_application(Settings(data_dir=tmp_path))
+    application.close()  # what this test builds, it closes — the records are already captured
     startup = [r for r in caplog.records if "event=startup" in r.getMessage()]
     assert startup, "no startup line logged"
     assert "grounding=False" in startup[0].getMessage()

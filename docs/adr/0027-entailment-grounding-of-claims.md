@@ -144,9 +144,38 @@ per-CV signal remains `needs_review`, which grounding already feeds). Sourced fr
 install genuinely never ran the check. An unknown value is `CorruptScorecard`, never optimistically
 upgraded.
 
-The dissent's queue argument stands and is recorded here as real work: four things INV-6 explicitly
-names — quant, llama.cpp build, extractor version, input hash — are still unstamped, and all four
-genuinely move verdicts.
+**Follow-up (2026-07-22): completed.** The four remaining verdict-moving inputs named by INV-6 are
+now stamped: model quantization and llama.cpp build from inference configuration, parser identity +
+version from ParseResult, and the SHA-256 of the exact uploaded bytes at the extraction seam.
+Provenance SCHEMA_VERSION is now 4 for comparability. The stored-JSON serde version remains 1:
+old rows omit these additive fields and read them as unknown, preserving R-DATA-2 readability.
+
+## Update (2026-07-22) — `GroundingRegime.DEGRADED` added; `ACTIVE` narrowed (GHIRBAL-008)
+
+The two-state `active | unavailable` resolution above had a hole GHIRBAL-008 found: `onnx.check()`
+caught **every** exception and returned `UNKNOWN` — identical to a legitimate low-confidence decline
+(Decision rule 2). A broken NLI backend that errored on *every* claim therefore produced a clean,
+hallucination-passing scorecard falsely stamped `grounding=active`: `active` silently tolerated a
+check that never actually ran — the exact over-claim the regime naming exists to prevent (a stamp
+that *reads* as "this claim was verified").
+
+The fix separates a *failure* from an *abstention*. A distinct `Entailment.ERROR` outcome (returned
+on the exception and overlong-hypothesis paths) is no longer collapsed into `UNKNOWN`: an errored
+claiming verdict now forces `needs_review` (INV-4), while the high-volume low-confidence `UNKNOWN`
+still adds nothing (the anti-flood policy of rule 2 is preserved). A third regime records the
+difference on the scorecard:
+
+- **`DEGRADED`** — checker wired and claims were put to it, but **at least one claiming verdict could
+  not be checked** (the backend errored). Like the base check it can only ever ADD a review, never
+  remove one (INV-4/5).
+- **`ACTIVE` is narrowed** — it now states the checker was wired, every claiming verdict was put to
+  it, **and none of those checks errored**. It no longer tolerates a failed check, so it can no
+  longer lie over one. `UNKNOWN` abstentions are still allowed (they claim nothing, per rule 2).
+
+No schema or serde bump: `DEGRADED` is a new value of the existing `grounding` field, so old stored
+rows decode unchanged and `SCHEMA_VERSION` stays 4. An unknown value remains `CorruptScorecard`,
+never optimistically upgraded — as the Resolution already requires. `GroundingRegime` is therefore
+now `active | degraded | unavailable` (`src/ghirbal/domain/value_objects.py`); INV-4/6, ADR-0027.
 
 ## Guards
 

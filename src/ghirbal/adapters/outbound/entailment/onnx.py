@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -26,7 +28,7 @@ from ghirbal.application.ports.entailment import (
     EntailmentRequest,
     EntailmentResult,
 )
-from ghirbal.domain.cv import strip_arabic_decoration
+from ghirbal.domain.untrusted_text import matching_variants
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,10 @@ _MAX_TOKENS = 512  # the checkpoint's max_position_embeddings — longer input i
 # above HIGH we say "entailed"; the gap is UNKNOWN, which claims nothing either way (INV-4).
 _LOW = 0.10
 _HIGH = 0.50
+# NOTE: _HIGH is inert downstream today — the sole consumer (grounding) acts only on
+# NOT_ENTAILED/ERROR, so ENTAILED (>= _HIGH) vs UNKNOWN (the middle gap) flips no verdict. The split
+# is kept for the ADR-0027 tri-state's honesty, not a behavioral effect; re-tuning _HIGH alone moves
+# nothing until a consumer reads ENTAILED.
 
 # NLI is documented-weak on quantities (EQUATE: no gain over a majority baseline), and we
 # measured it: "eight years" vs "5 years required" reads as CONTRADICTION. A rubric line asking
@@ -71,12 +77,35 @@ _QUANTITY = re.compile(
 def _is_duration(hypothesis: str) -> bool:
     """True if the rubric line asks for a time DURATION, which NLI cannot compare (see _QUANTITY).
 
-    Normalizes harakat/tatweel first so accusative/dual forms still match (see _QUANTITY).
+    Matched over EVERY normalised spelling the injection detector uses, not over a bare decoration
+    strip. This guard is the SECOND consumer of that shared normalisation and it was left on the
+    old one-strip call, so the identical boundary destruction that blinded the detector disabled
+    this abstention and it FAILED OPEN — NLI was handed the duration question this adapter's own
+    docstring says it cannot answer. No attacker is needed: the hypothesis is the human's rubric
+    line, and kashida elongation is simply what justified Arabic Word text contains ("5 سنـوات"),
+    as is a presentation form out of a PDF-pasted JD (audit C07).
+
+    An unscannable spelling (``None``, INV-9) is skipped rather than treated as a duration: that is
+    the direction that ADDS a check, because grounding can only ever ADD a review. Abstaining on it
+    would silently drop the ADR-0027 defence for that line (INV-4).
     """
-    return _QUANTITY.search(strip_arabic_decoration(hypothesis)) is not None
+    readings = matching_variants(hypothesis)
+    return any(_QUANTITY.search(v) is not None for v in readings if v is not None)
 
 
-_ARABIC_LETTER = re.compile(r"[؀-ۿ]")
+@lru_cache(maxsize=4096)
+def _is_arabic_letter(char: str) -> bool:
+    """A LETTER of the Arabic script, by predicate — never a literal range (audit C45).
+
+    The range this replaced, ``[؀-ۿ]``, was wrong in both directions: it held 103 NON-letters, so a
+    single Arabic comma or Arabic-Indic digit in a bilingual Gulf rubric line ("AWS certification,
+    PMP، ITIL") picked the Arabic frame for English text — quietly penalising exactly the
+    applicants this frame exists to serve, per ``_as_hypothesis`` below; and it stopped at U+06FF,
+    so Arabic Supplement, Extended-A and the presentation forms a PDF-pasted JD carries were read
+    as non-Arabic. Category + name is the definition itself, and a future Unicode block is covered
+    on the day it is added. Cached: a rubric line is short and the same letters repeat.
+    """
+    return unicodedata.category(char) in ("Lo", "Lm") and "ARABIC" in unicodedata.name(char, "")
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -93,7 +122,7 @@ def _as_hypothesis(requirement: str) -> str:
     needs. Arabic requirements get an Arabic frame; an English frame around Arabic text scores
     worse and is the kind of thing that quietly penalises the applicants we exist to serve.
     """
-    if _ARABIC_LETTER.search(requirement):
+    if any(_is_arabic_letter(char) for char in requirement):
         return f"المرشح لديه {requirement}."
     return f"The candidate has {requirement}."
 
@@ -121,10 +150,10 @@ class OnnxEntailmentChecker:
         # evidence), never the hypothesis (the human's rubric claim). longest_first would silently
         # clip a long claim to a partial one the premise trivially entails — a false "grounded". The
         # fail-safe is STRUCTURAL, not a monotonicity claim about NLI: grounding only ever ADDS a
-        # review (it fires on NOT_ENTAILED; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
+        # review (NOT_ENTAILED/ERROR fire; ENTAILED/UNKNOWN are no-ops), so no truncation outcome
         # can remove a review that would otherwise fire. A pathological >512-token hypothesis can't
-        # be truncated here, so encode() (below, inside the try) raises -> UNKNOWN, never a
-        # partial-claim verdict.
+        # be truncated here, so encode() (below, inside the try) raises -> ERROR, never a verdict on
+        # a partial claim; the error signal makes the claiming requirement reach review.
         self._tokenizer.enable_truncation(max_length=_MAX_TOKENS, strategy="only_first")
 
     def check(self, request: EntailmentRequest) -> EntailmentResult:
@@ -135,10 +164,10 @@ class OnnxEntailmentChecker:
         except Exception as exc:  # noqa: BLE001 — a checker fault must not fail a scoring run
             # The TYPE only, deliberately: `logger.exception` would attach the traceback, and a
             # tokenizer that echoes its input in the message would put CV text in the log
-            # (R-PII-1). A supplementary check that fails leaves the claim unanswered, never a
-            # silent pass -- UNKNOWN adds no review, and the CV's own review triggers still stand.
+            # (R-PII-1). ERROR leaves the claim unanswered and explicitly routes it to review;
+            # unlike a deliberate UNKNOWN abstention, backend failure cannot silently pass.
             logger.error("event=entailment_failed error=%s", type(exc).__name__)
-            return EntailmentResult(Entailment.UNKNOWN)
+            return EntailmentResult(Entailment.ERROR)
         entailment = float(probabilities[_ENTAILMENT])
         if entailment < _LOW:
             return EntailmentResult(Entailment.NOT_ENTAILED, confidence=1.0 - entailment)

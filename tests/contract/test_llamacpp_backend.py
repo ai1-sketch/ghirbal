@@ -33,8 +33,18 @@ def _backend(
         "gemma-test",
         "a" * 64,
         trust=trust,
+        model_quantization="QAT-Q4-test",
+        llama_cpp_build="b10015-test",
         transport=httpx.MockTransport(handler),
     )
+
+
+def test_non_loopback_base_url_is_rejected() -> None:
+    # INV-1 made structural: a direct caller (bypassing the Settings validator) cannot point the
+    # CV-prompt POST off the device — the adapter refuses a non-loopback base_url at construction.
+    for url in ("https://outside.example", "http://192.168.1.5:8080"):
+        with pytest.raises(ValueError, match="loopback"):
+            LlamaCppBackend(url, "m", "0" * 64)
 
 
 def test_infer_returns_content_and_provenance() -> None:
@@ -47,6 +57,23 @@ def test_infer_returns_content_and_provenance() -> None:
     assert result.model_id == "gemma-test"
     assert result.model_sha256 == "a" * 64
     assert result.model_trust is ProvenanceTrust.VERIFIED
+    assert result.model_quantization == "QAT-Q4-test"
+    assert result.llama_cpp_build == "b10015-test"
+
+
+def test_unstated_runtime_provenance_defaults_to_unknown() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": "{}", "stop_type": "eos"})
+
+    backend = LlamaCppBackend(
+        "http://127.0.0.1:9999",
+        "gemma-test",
+        "a" * 64,
+        transport=httpx.MockTransport(handler),
+    )
+    result = backend.infer(InferenceRequest(prompt="p"))
+    assert result.model_quantization == "unknown"
+    assert result.llama_cpp_build == "unknown"
 
 
 # The field names + values below are VERIFIED against a live llama-server (b10015), not guessed: a
@@ -176,6 +203,23 @@ def test_default_client_ignores_an_ambient_proxy_so_the_prompt_stays_on_box(
     monkeypatch.setenv("HTTPS_PROXY", "http://192.0.2.1:9999")
     backend = LlamaCppBackend("http://127.0.0.1:9", "gemma-test", "a" * 64)
     assert backend.health() is False
+
+
+def test_ctor_timeout_is_applied_to_the_client() -> None:
+    # F068: composition passes settings.inference_timeout_seconds into this ctor; the value must
+    # reach the httpx client's read timeout (the seam that bounds one inference round trip). Built
+    # with a MockTransport so no network call is made — the client is inspected, never used.
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": "{}"})
+
+    backend = LlamaCppBackend(
+        "http://127.0.0.1:9999",
+        "gemma-test",
+        "a" * 64,
+        transport=httpx.MockTransport(handler),
+        timeout=5.0,
+    )
+    assert backend._client.timeout.read == 5.0  # noqa: SLF001 — white-box: pins the wiring seam
 
 
 def test_the_client_is_always_ours_and_trust_env_false_even_with_an_injected_transport() -> None:

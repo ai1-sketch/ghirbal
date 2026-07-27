@@ -5,9 +5,10 @@ checker examined and passed: both `needs_review=false`. The rows outlive the con
 append-only, and the packaged .exe is a real path to an unconfigured install), so "was this
 grounded?" would be unanswerable for every stored row. Same shape as `model_trust`, same reason.
 
-The naming carries a load: ACTIVE means the check was RUNNING, not that any given claim was proven.
-A quantity-bearing requirement is always declined and a fault answers UNKNOWN, so reading ACTIVE as
-"verified" would be the exact over-claim `ProvenanceTrust` exists to prevent.
+The naming carries a load: ACTIVE means claiming checks ran without an execution error, not that any
+given claim was proven. A quantity-bearing requirement is deliberately declined as UNKNOWN, while a
+checker fault stamps DEGRADED. Reading ACTIVE as "verified" would be the exact over-claim
+`ProvenanceTrust` exists to prevent.
 """
 
 from __future__ import annotations
@@ -20,15 +21,23 @@ from ghirbal.adapters.outbound.entailment.fake import FakeEntailmentChecker
 from ghirbal.adapters.outbound.inference.fake import FakeInferenceBackend
 from ghirbal.adapters.outbound.persistence.serde import scorecard_from_dict, scorecard_to_dict
 from ghirbal.application.ports.entailment import Entailment
-from ghirbal.application.use_cases.score_cv import score_cv
+from ghirbal.application.use_cases.score_cv import ParsedCv, score_cv
 from ghirbal.bootstrap.settings import Settings
 from ghirbal.domain.cv import Block
 from ghirbal.domain.errors import CorruptScorecard
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import BlockId, GroundingRegime, RequirementCategory
+from ghirbal.domain.value_objects import (
+    BlockId,
+    GroundingRegime,
+    RequirementCategory,
+    RequirementId,
+    RubricVersion,
+)
 
 _RUBRIC = Rubric(
-    (Requirement("r1", "AWS certification", RequirementCategory.MUST_HAVE),), "v1", approved=True
+    (Requirement(RequirementId("r1"), "AWS certification", RequirementCategory.MUST_HAVE),),
+    RubricVersion("v1"),
+    approved=True,
 )
 _BLOCKS = (Block(BlockId("B1"), "AWS Certified Solutions Architect, 2022"),)
 _CANNED = json.dumps(
@@ -42,7 +51,10 @@ _CANNED = json.dumps(
 
 def _score(entailment: FakeEntailmentChecker | None):
     return score_cv(
-        "cv1", _BLOCKS, _RUBRIC, FakeInferenceBackend(canned_text=_CANNED), entailment=entailment
+        ParsedCv("cv1", _BLOCKS),
+        _RUBRIC,
+        FakeInferenceBackend(canned_text=_CANNED),
+        entailment=entailment,
     )
 
 
@@ -77,6 +89,13 @@ def test_serde_round_trips_the_regime() -> None:
     assert (
         scorecard_from_dict(scorecard_to_dict(card)).provenance.grounding is GroundingRegime.ACTIVE
     )
+
+
+def test_serde_round_trips_a_degraded_regime() -> None:
+    card = _score(FakeEntailmentChecker(Entailment.ERROR))
+    restored = scorecard_from_dict(scorecard_to_dict(card))
+    assert card.needs_review is True
+    assert restored.provenance.grounding is GroundingRegime.DEGRADED
 
 
 def test_a_row_written_before_the_field_existed_reads_as_unavailable() -> None:

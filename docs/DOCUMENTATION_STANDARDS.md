@@ -21,7 +21,7 @@ Each file is the **only** home for its column-2 topic. If information doesn't fi
 | `README.md` (root) | The public front door: one-paragraph what-it-is, install/run, and **links** to everything below. | Rules, decisions, or detailed status (link to them). |
 | `docs/PROJECT.md` | The **concept & identity**: vision, what Ghirbal is, the promises, and the **"what we will NOT build"** list. The stable "what & why we exist". | How-to-build detail, transient status, engineering rules. |
 | `docs/STATE.md` | The **current state**: phase, what's done, what's in progress, the next 1–3 steps, open questions. The **resume point**. | Anything permanent (that goes to PROJECT/ADR/constitution). |
-| `docs/adr/NNNN-*.md` | **One decision each** and its "why" (chosen over which alternatives). Immutable once Accepted. | More than one decision; edits after acceptance (supersede instead). |
+| `docs/adr/NNNN-*.md` | **One decision each** and its "why" (chosen over which alternatives). The **Decision & Alternatives are immutable once Accepted**; dated, clearly-headed amendment appendices (measurements, corrections, status, supersession pointers) are allowed below them. | More than one decision; a silent rewrite of the Decision/Alternatives (reverse it with a superseding ADR instead). |
 | `CODING_STANDARDS.md` (root) | The **engineering constitution**: product invariants (`INV-*`) + engineering rules (`R-*`, `H-*`). | Concept/vision, transient status, per-decision rationale (link to the ADR). |
 | `docs/DOCUMENTATION_STANDARDS.md` | The rules **about docs** (this file). | Product or engineering rules. |
 | `AGENTS.md` (root) | The **concise agent brief** — session-start operating rules for AI agents; a distilled pointer to the constitution. | Full rule text (point to `CODING_STANDARDS.md` instead). |
@@ -31,13 +31,15 @@ Each file is the **only** home for its column-2 topic. If information doesn't fi
 | `<package>/README.md` | That package's **responsibility + public interface** only. | Global rules; other packages' concerns. |
 
 > The map itself is SSOT for "where does X live?". If two files start to overlap, that is a bug — split them so each owns its topic.
+>
+> **Not yet created** (pre-release targets, mirroring `CODING_STANDARDS.md` Part X): `DEBT.md`, `threat-model.md`, `compatibility.md`, `release-process.md`. The rows above define their home for when they land; until then, deliberate debt is tracked inline as `[DEBT]` annotations beside the code (e.g. `CODING_STANDARDS.md` R-RUN-1) and in the ADR/plan appendices.
 
 ---
 
 ## 3. Naming & location
 
 - **DOC-4** — All docs are **Markdown**. The four "constitutional" files live at the repo **root** (`README.md`, `CLAUDE.md`, `AGENTS.md`, `CODING_STANDARDS.md`); everything else lives under `docs/`.
-- **DOC-5** — Root constitutional files are `UPPERCASE.md` by convention; everything under `docs/` is `kebab-case.md`. ADRs: `docs/adr/NNNN-kebab-title.md` with **zero-padded, sequential, never-reused** IDs (`0001`, `0002`, …).
+- **DOC-5** — Root constitutional files are `UPPERCASE.md` by convention; the standing operational docs directly under `docs/` (`STATE.md`, `PROJECT.md`, `RUNBOOK.md`, `SHIFT-LOG.md`, `SSOT-AUDIT.md`, the plan docs, and this file) follow the **same `UPPERCASE.md` convention** by established practice. **ADRs** are the exception: `docs/adr/NNNN-kebab-title.md` with **zero-padded, sequential, never-reused** IDs (`0001`, `0002`, …).
 - **DOC-6** — **One topic per file.** A doc that grows past ~400 lines or starts covering a second topic **splits** — same rule as code. Long reference tables are the only exception, and they get their own file.
 
 ---
@@ -51,7 +53,7 @@ Each file is the **only** home for its column-2 topic. If information doesn't fi
 | A **rule** changes | Edit **`CODING_STANDARDS.md`**, and **`AGENTS.md`** too if it's session-critical. Never change a rule in only one of them. |
 | The **concept / scope / identity** changes (rare) | Update **`PROJECT.md`** — this is a big deal; usually pair it with an ADR. |
 | A PR changes **behavior, an interface, or a command** | Update the affected doc **in the same PR** (DOC-2). |
-| You take on **deliberate debt** | Add a **`DEBT.md`** entry + a `TODO(debt):` code tag linking to it. |
+| You take on **deliberate debt** | Add a `[DEBT]` annotation beside the code (and a **`DEBT.md`** entry once that ledger exists — see §2). |
 | A decision is **reversed** | Write a **new ADR** that supersedes the old one; mark the old one `Superseded by NNNN`. Never edit an accepted ADR's decision. |
 
 ---
@@ -76,7 +78,7 @@ Each file is the **only** home for its column-2 topic. If information doesn't fi
 ## Consequences
 <what this makes easy, what it makes hard, what it commits us to>
 ```
-Immutable once **Accepted** — to change your mind, write a new ADR that supersedes it. This immutable trail is the core anti-forgetting mechanism.
+The **Decision & Alternatives are immutable once Accepted** — to change your mind, write a new ADR that supersedes it. Below them, dated and clearly-headed amendment appendices (measurements, corrections, status, supersession pointers) are allowed and welcome. This immutable trail is the core anti-forgetting mechanism.
 
 **STATE.md** (kept short — the 5-minute catch-up):
 ```
@@ -110,7 +112,7 @@ _Last updated: YYYY-MM-DD_
 - **DOC-8 — Write for the tired-future-you and the newcomer** (mirrors `H-1`): plain, scannable, explains **why** not just **what**; no jargon without a one-line gloss; no documenting the obvious or restating code.
 - **DOC-9 — The "stranger's hour" test** (mirrors `H-9`): periodically, give a fresh, memory-less AI only `README.md` + `AGENTS.md` and ask for a small change. Wherever it gets lost, fix the docs — not the session.
 - **DOC-10 — Language:** internal engineering docs and rules are in **English** (contributors, tooling, AI). User-facing copy is **localized (AR + EN)**. Decide per file and be consistent; never mix mid-document.
-- **DOC-11 — CI checks docs** (lightweight): markdownlint, **broken internal-link check fails the build**, ADR-filename-format check. `STATE.md` staleness is a soft warning, not a gate.
+- **DOC-11 — CI doc checks are a PRE-RELEASE TARGET, not yet wired.** The intended lightweight gate — markdownlint, a **broken internal-link check that fails the build**, and an ADR-filename-format check (with `STATE.md` staleness a soft warning, never a gate) — is **not in CI today**: `.github/workflows/ci.yml` runs only lint, types, the guard scripts, and the Python/JS tests. Until it lands, internal links and ADR filenames are checked by review, not by machine — do not assume a broken link would fail the build. Wire these into the `fast-checks` job before the public release (a stdlib link-checker fits the existing `scripts/check_*.py` custom-guard pattern).
 
 ---
 

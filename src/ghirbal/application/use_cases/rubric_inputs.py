@@ -25,8 +25,10 @@ the missing half, not the maths.
 
 from __future__ import annotations
 
-from ghirbal.domain.cv import strip_invisible
+from ghirbal.domain.errors import ResourceLimitExceeded
+from ghirbal.domain.limits import MAX_REQUIREMENTS
 from ghirbal.domain.rubric_assembly import RequirementDraft
+from ghirbal.domain.untrusted_text import strip_invisible
 from ghirbal.domain.value_objects import RequirementCategory, RubricSource
 
 
@@ -43,6 +45,19 @@ def suggested_lines(suggested_text: str) -> frozenset[str]:
         for line in suggested_text.splitlines()
         if (stripped := strip_invisible(line).strip())
     )
+
+
+def enforce_requirement_budget(*raw_texts: str) -> None:
+    """Cheap HTTP preflight using the same line normalization as draft construction (R-SEC-2)."""
+    count = 0
+    for raw_text in raw_texts:
+        for line in raw_text.splitlines():
+            if strip_invisible(line).strip():
+                count += 1
+                if count > MAX_REQUIREMENTS:
+                    raise ResourceLimitExceeded(
+                        f"{count} requirements exceeds the {MAX_REQUIREMENTS}-requirement budget"
+                    )
 
 
 def _drafts(

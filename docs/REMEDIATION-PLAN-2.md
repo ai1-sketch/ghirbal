@@ -134,9 +134,9 @@ duplication that can only be pinned, not single-sourced).
 
 ### Wave 3 — Correctness MEDIUMs — **in progress**
 A 10-agent verification workflow re-checked the 90 deduped MEDIUM findings against the current
-(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the full
-classified worklist is `scratchpad/wave3_confirmed.json`). Fixing the CONFIRMED ones, highest-value
-first, not the raw audit list.
+(post-Waves-0/1/2) code: **51 CONFIRMED, 4 already-fixed, 4 false-positive, 4 conceded** (the
+classified worklist was session-local; the CONFIRMED items are enumerated in the Done sections
+below). Fixing the CONFIRMED ones, highest-value first, not the raw audit list.
 
 **Done, merged / committed on the wave branch:**
 - **bootstrap/settings** — `GHIRBAL_HOST=::1` accepted-then-bricked (refused now); `_default_data_dir`
@@ -148,7 +148,7 @@ first, not the raw audit list.
   decoration-free, share one SSOT strip (`strip_arabic_decoration`), and a contract test keeps them
   decoration-free. Red-team then caught a HIGH false-positive: the revived plain forms (`عد`, `علم`)
   are substrings of common words (`بعد`, `تعلم`), so ordinary Arabic prose false-flagged — fixed by
-  ``-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
+  `\b`-anchoring the verb groups and dropping the `علم`/"science" homograph; 5 in-domain FP shapes
   added to the corpus. `entailment/onnx.py`: bare `\d` matched cert codes ("ISO 27001") and
   silently DISABLED grounding for every numbered cert; the guard now keys on the duration unit and
   normalizes harakat so accusative/dual forms (`عاماً`, `عامان`) skip too; عام/أشهر polysemy
@@ -216,9 +216,25 @@ test-quality gaps (INV-1 provider assertion skip-gated; the `/batch` grounding s
 - Dead code (`restart` reducer handler, `_MUTATING`, `Handler` alias), remaining LOW across
   subsystems.
 
+*Status: RECONCILED (2026-07-21). The lost S29/S30 finding-text was replaced by a fresh Codex
+re-audit that re-derived the not-recently-hardened surface — 9 confirmed defects, fixed at the root
+(Wave-4 merge `85337d1`). Of the listed items: README front door — already fixed (says "Built and
+running"); ADR index / ADR-0012 status / the `restart` reducer handler — fixed in the Wave-3
+continuation; `_MUTATING` and the `Handler` alias — NOT dead (both are live/used at middleware.py),
+so the plan mislabelled them and nothing is removed; STATE.md counts / doc drift — fixed here
+(2026-07-21). Remaining LOW across the CHANGED surface is covered; a sweep for LOW in the UNTOUCHED
+files is folded into Wave 5.*
+
 ### Wave 5 — Whole-project adversarial re-audit
 A fresh red-team over the **changed surface** (the "red-team the fixes" lesson), a final clean-env
 gate, and a live smoke test of the whole product. Only after this: "the project is sound."
+
+*Status: changed-surface part DONE (2026-07-21). The Wave-4 fixes were red-teamed (3 lenses) AND
+re-red-teamed, plus an independent Codex re-audit and a 3rd-model (Gemini 3.1 Pro) review — three
+model families, no shared blind spot. Final clean-env gate green (581 Python + 46 JS, entailment
+17/17 on the real mDeBERTa); a live end-to-end smoke test passed 10/10 (a hidden-content DOCX flows
+through to `needs_review` over real HTTP + SQLite). IN PROGRESS: the WHOLE-PROJECT (not just
+changed-surface) adversarial re-audit of the untouched subsystems — Codex-owned, human-supervised.*
 
 ---
 

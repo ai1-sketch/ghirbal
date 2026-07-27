@@ -4,7 +4,7 @@ The model runs in a separate local process (llama.cpp's `llama-server`); this
 adapter is only the client. It talks to **loopback** — nothing leaves the device
 (INV-1). A GBNF grammar (built upstream) constrains the output to valid block ids
 and verdict enums; the model never emits a score (INV-2). Every result carries the
-model's id + sha256 as provenance (INV-6). Any transport or protocol failure
+model/runtime identity as provenance (INV-6). Any transport or protocol failure
 becomes a typed, fail-closed error (INV-4) — never a raw crash.
 """
 
@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import httpx
 
 from ghirbal.application.ports.inference import InferenceRequest, InferenceResult, StopReason
 from ghirbal.domain.errors import BackendTimeout, BackendUnavailable, InvalidBackendResponse
+from ghirbal.domain.limits import LOOPBACK_HOSTS
 from ghirbal.domain.value_objects import ProvenanceTrust
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -45,22 +47,43 @@ class LlamaCppBackend:
         model_sha256: str,
         *,
         trust: ProvenanceTrust = ProvenanceTrust.UNVERIFIED,
+        model_quantization: str = "unknown",
+        llama_cpp_build: str = "unknown",
         transport: httpx.BaseTransport | None = None,  # a test MockTransport; the client is ours
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
+        api_key: str = "",
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        # INV-1 made STRUCTURAL: reject a non-loopback base_url so a DIRECT caller (bypassing the
+        # Settings validator) can't send the CV-prompt POST off the device (red-team). Composition
+        # validates the URL; this covers a direct caller.
+        if urlparse(self._base_url).hostname not in LOOPBACK_HOSTS:
+            raise ValueError(f"inference base_url must be loopback (INV-1); got {base_url!r}")
         self._model_id = model_id
         self._model_sha256 = model_sha256
         # How far to trust that hash (decided by the composition root, which knows whether the app
         # hashed the served bytes itself). Defaults to the least-trusting state (INV-6).
         self._trust = trust
+        # Configuration facts are injected once by bootstrap, like model id/hash. They never need
+        # a per-inference properties round trip, and an uninformed caller records only unknown.
+        self._model_quantization = model_quantization
+        self._llama_cpp_build = llama_cpp_build
         # trust_env=False is load-bearing for INV-1, not a default: httpx otherwise reads
         # HTTP(S)_PROXY from the environment and would route this loopback POST — the whole CV
         # prompt — through a corporate/system proxy, off the device. The client is ALWAYS built here
         # (a test injects only a transport, never a whole Client) so INV-1 is STRUCTURAL, not a
         # comment on a caller: there is no path that yields a proxy-reading client.
+        # The managed llama-server is launched with `--api-key` (bootstrap/model_server.py) because
+        # WITHOUT one its /completion answers any cross-origin browser tab and one request can hold
+        # the single --parallel 1 slot for a whole screening run (red-team, MEASURED). Sent as a
+        # default header so every request carries it; empty on the bring-your-own-server path, where
+        # there is no credential to send. /health is exempt server-side, so health() is unaffected.
         self._client = httpx.Client(
-            base_url=self._base_url, timeout=timeout, trust_env=False, transport=transport
+            base_url=self._base_url,
+            timeout=timeout,
+            trust_env=False,
+            transport=transport,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
         )
 
     def infer(self, request: InferenceRequest) -> InferenceResult:
@@ -85,7 +108,22 @@ class LlamaCppBackend:
             model_sha256=self._model_sha256,
             model_trust=self._trust,
             stop_reason=_stop_reason(data),
+            model_quantization=self._model_quantization,
+            llama_cpp_build=self._llama_cpp_build,
         )
+
+    def close(self) -> None:
+        # We built the client in __init__ (a test injects only a transport, never a Client), so we
+        # own its lifecycle. On the CONCRETE adapter only — the port carries no lifecycle, so the
+        # fakes stay plain; bootstrap, which knows the concretes, calls this (R-ARCH-3).
+        # KNOWN EDGE (red-team): infer()/health() AFTER close() raises httpx's raw RuntimeError,
+        # outside this module's typed-error contract. The HTTP path cannot reach it (bootstrap
+        # orders close() after uvicorn stops serving), but an in-flight batch runs on daemon threads
+        # shutdown does NOT quiesce (batch_runner): such a thread's next infer() DOES hit the closed
+        # client. Contained downstream, not here — _score_one's per-CV catch turns it into a
+        # fail-closed review row on a job no one will read (INV-4); narrowing that catch would need
+        # stopping the batch loop before the adapters close.
+        self._client.close()
 
     def health(self) -> bool:
         try:

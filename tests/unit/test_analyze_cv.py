@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -13,7 +14,7 @@ from ghirbal.domain.cv import segment_blocks
 from ghirbal.domain.errors import ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BLOCKS
 from ghirbal.domain.rubric import Requirement, Rubric
-from ghirbal.domain.value_objects import RequirementCategory
+from ghirbal.domain.value_objects import RequirementCategory, RequirementId, RubricVersion
 
 
 def test_single_newline_lines_become_separate_blocks() -> None:
@@ -39,8 +40,8 @@ def test_an_absurd_block_count_fails_closed_not_a_pathological_grammar() -> None
 
 def _rubric() -> Rubric:
     return Rubric(
-        requirements=(Requirement("r1", "python", RequirementCategory.MUST_HAVE),),
-        version="v1",
+        requirements=(Requirement(RequirementId("r1"), "python", RequirementCategory.MUST_HAVE),),
+        version=RubricVersion("v1"),
         approved=True,
     )
 
@@ -60,6 +61,10 @@ def test_analyze_text_cv_end_to_end() -> None:
     card = analyze_cv(request, TextDocumentParser(), backend)
     assert card.coverage.percent == 100.0  # B1 is the first paragraph — a valid anchor
     assert card.needs_review is False
+    assert card.provenance.extractor == "text/1"
+    expected_hash = hashlib.sha256(data).hexdigest()
+    assert card.provenance.input_hash == expected_hash
+    assert analyze_cv(request, TextDocumentParser(), backend).provenance.input_hash == expected_hash
 
 
 def test_unsupported_format_is_rejected() -> None:

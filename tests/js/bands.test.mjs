@@ -24,11 +24,11 @@ test("byPercentDesc: coverage descending, null/missing sorts last", () => {
 
 test("rowsForSection: filters by band, drops no one, orders by coverage", () => {
   const items = [
-    { band: "strong", summary: { percent: 10 } },
+    { band: "no_gap", summary: { percent: 10 } },
     { band: "needs_review", summary: { percent: 99 } },
-    { band: "strong", summary: { percent: 80 } },
+    { band: "no_gap", summary: { percent: 80 } },
   ];
-  const rows = rowsForSection(items, { bands: ["strong"] });
+  const rows = rowsForSection(items, { bands: ["no_gap"] });
   assert.deepEqual(rows.map((r) => r.summary.percent), [80, 10]);
 });
 

@@ -31,3 +31,5 @@ Each ADR records **one** decision and its *why*. Accepted ADRs are **immutable**
 | [0025](0025-natural-language-injection-detection.md) | Natural-language prompt-injection detection: force review, never a silent fit | Accepted |
 | [0026](0026-document-integrity-encoding-and-hidden-text.md) | Document integrity: the server decodes; text a human can't see is flagged | Accepted |
 | [0027](0027-entailment-grounding-of-claims.md) | Ground a claim in its own evidence, with a model that takes no instructions | Accepted |
+| [0028](0028-owner-session-seam.md) | Adapter-only owner/session storage seam | Accepted |
+| [0029](0029-prompt-assets-code-coupled-no-port.md) | Prompt assets are code-coupled packaged constants — no prompt port | Accepted |

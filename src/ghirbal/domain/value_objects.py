@@ -8,11 +8,25 @@ from enum import Enum
 from typing import NewType
 
 BlockId = NewType("BlockId", str)
+# The other domain identifiers, each its own zero-cost typing alias (R-CODE-2, banned-smells:
+# primitive obsession -> NewType). requirement_id ("R1") and block_id ("B1") flow through the SAME
+# score_cv functions as near-identical short strings, so a swapped id is exactly what pyright could
+# not catch while all were bare str. A NewType(str) IS the str at runtime, so nothing changes.
+RequirementId = NewType("RequirementId", str)  # a rubric requirement's id ("R1")
+CvId = NewType("CvId", str)  # the candidate/CV identity a scorecard is for
+RubricVersion = NewType("RubricVersion", str)  # a rubric's content-hash version (INV-6)
+ScorecardId = NewType("ScorecardId", str)  # the stored scorecard's row id
 
 # The "no hash" sentinel: a model file's SHA-256 is 64 hex chars, so all-zeros can never collide
 # with a real digest. Single-sourced here (settings default, the supervisor's mismatch-skip, the
 # composition trust decision, and the fake backend all refer to THIS, not a re-typed literal).
 ZERO_SHA256 = "0" * 64
+
+# The provenance "not known" sentinel: a scorecard field whose source the app could not identify
+# (no model wired, an old row, the fake backend). Single-sourced here like ZERO_SHA256 so every
+# layer that stamps or reads provenance compares the SAME token — a casing drift ("Unknown") would
+# split INV-6 comparability silently.
+UNKNOWN_PROVENANCE = "unknown"
 
 
 class ProvenanceTrust(Enum):
@@ -28,16 +42,18 @@ class GroundingRegime(Enum):
     """Whether the ADR-0027 grounding check was RUNNING when this scorecard was produced.
 
     It records the REGIME, never a guarantee — the distinction is the whole point. ``ACTIVE`` says a
-    checker was wired and every claiming verdict was put to it; it does NOT say every claim was
-    verified. A requirement asking for an amount ("5+ years", "خمس سنوات") is always declined by
-    that check, and any fault answers UNKNOWN. Reading ACTIVE as "this claim was proven" would be
-    exactly the over-claim ``ProvenanceTrust`` exists to prevent, so it must not be read that way.
+    checker was wired, every claiming verdict was put to it, and none of those checks errored; it
+    does NOT say every claim was verified. A requirement asking for an amount ("5+ years",
+    "خمس سنوات") is deliberately declined as UNKNOWN. ``DEGRADED`` says at least one claiming
+    verdict could not be checked. Reading ACTIVE as "this claim was proven" would be exactly the
+    over-claim ``ProvenanceTrust`` exists to prevent, so it must not be read that way.
 
     Its purpose is narrow and real: without it, a scorecard from an install that never had the
     checker is indistinguishable from one the checker examined and passed (INV-6 comparability).
     """
 
-    ACTIVE = "active"  # a checker was wired; claiming verdicts were put to it (ADR-0027)
+    ACTIVE = "active"  # checker wired; no claiming check errored (UNKNOWN abstentions are allowed)
+    DEGRADED = "degraded"  # checker wired; at least one claiming check could not run (INV-4/6)
     UNAVAILABLE = "unavailable"  # no checker configured — the check never ran
 
 
@@ -69,6 +85,24 @@ def requires_evidence(verdict: Verdict) -> bool:
     return verdict in CITING_VERDICTS
 
 
+class ReviewReason(Enum):
+    """WHY a scorecard was routed to a human — the durable, per-card record of which fail-closed
+    cause fired (F053). ``needs_review`` is the OR of these; keeping the causes turns the tool's own
+    detection into evidence the reviewer can act on, because they demand DIFFERENT human action: an
+    injection attempt means inspect the file for hidden instructions, an unassessable requirement
+    means a different follow-up entirely. Folding them into one bit discards decision-relevant
+    evidence the append-only record (R-DATA-2) could never recover. Each value maps to exactly one
+    branch of score_cv's needs_review computation, so the set being non-empty EQUALS needs_review
+    for a freshly-scored card — one source, never a re-derivation that can drift (INV-4)."""
+
+    INJECTION_SUSPECTED = "injection_suspected"  # a DETECTED prompt attack (best-effort, ADR-0025)
+    UNGROUNDED_EVIDENCE = "ungrounded_evidence"  # a claim its own cited text does not entail (0027)
+    GROUNDING_ERROR = "grounding_error"  # a claiming verdict the checker could not run on (INV-4)
+    COVERAGE_UNKNOWN = "coverage_unknown"  # nothing assessable — percent is None, never 0 (INV-4)
+    MUST_HAVE_GAP = "must_have_gap"  # a mandatory requirement not clearly met (ADR-0015)
+    UNASSESSABLE_VERDICT = "unassessable_verdict"  # a requirement the model could not judge
+
+
 class RequirementCategory(Enum):
     MUST_HAVE = "must_have"
     NICE_TO_HAVE = "nice_to_have"
@@ -83,6 +117,10 @@ class RubricSource(Enum):
 
 # Points each verdict contributes. UNASSESSABLE is intentionally absent: it is
 # excluded from the denominator entirely, never treated as zero (INV-4).
+# POLICY AXIS (INV-6): these values, the round() in compute_coverage, and the must_have_gap rule ARE
+# the coverage semantics — changing any of them makes old and new scorecards disagree on percent for
+# IDENTICAL verdicts, so bump Provenance.schema_version alongside any change here to keep matching-
+# provenance comparability honest (ADR-0015 tightened must_have_gap once already).
 _POINTS: dict[Verdict, float] = {
     Verdict.SUPPORTED: 1.0,
     Verdict.PARTIAL: 0.5,
@@ -96,7 +134,7 @@ _MAX_PERCENT = 100.0
 
 @dataclass(frozen=True)
 class RequirementResult:
-    requirement_id: str
+    requirement_id: RequirementId
     category: RequirementCategory
     verdict: Verdict
     weight: float = 1.0

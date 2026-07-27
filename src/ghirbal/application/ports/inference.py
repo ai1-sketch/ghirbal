@@ -58,6 +58,10 @@ class InferenceResult:
     # never be read as "this answer is whole" — that would fail OPEN (INV-4). Same reasoning as
     # model_trust above: silence is the least-trusting state, never the most.
     stop_reason: StopReason = StopReason.UNKNOWN
+    # Runtime facts that can move verdicts. Unknown is deliberately least-informative: a backend
+    # that cannot identify its quantization/build must never imply the configured defaults ran.
+    model_quantization: str = "unknown"
+    llama_cpp_build: str = "unknown"
 
 
 class InferenceBackend(Protocol):

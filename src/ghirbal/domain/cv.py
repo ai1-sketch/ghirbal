@@ -8,11 +8,11 @@ cannot hide instructions or spoof evidence (INV-7).
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 
 from ghirbal.domain.errors import ResourceLimitExceeded
 from ghirbal.domain.limits import MAX_CV_BLOCKS
+from ghirbal.domain.untrusted_text import strip_invisible
 from ghirbal.domain.value_objects import BlockId
 
 # Split on ANY run of line breaks, not only blank lines. Real CVs — especially PDFs (the extractor
@@ -21,205 +21,6 @@ from ghirbal.domain.value_objects import BlockId
 # block, defeating evidence granularity (INV-3; core review MEDIUM). Blank-line-separated inputs are
 # unaffected ("a\n\nb" still yields two blocks).
 _BLOCK_BREAK = re.compile(r"[\r\n]+")
-
-# Whitespace controls kept for segmentation; every other format/control char is stripped.
-_KEEP = frozenset("\t\n\r")
-
-
-def strip_invisible(text: str) -> str:
-    """Strip format/control characters that could hide spoofed instructions (INV-7).
-
-    An allowlist by Unicode category, not an enumerated denylist: every ``Cf`` (zero-width,
-    bidi controls, the Arabic letter mark, the invisible Tags block, ...) and every ``Cc``
-    control is removed, keeping only the tab/newline/carriage-return that segmentation needs.
-    Shared by segmentation and prompt assembly so every path near the model strips the same.
-    """
-    return "".join(ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cf", "Cc"))
-
-
-# A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared
-# definition for the scoring prompt (which breaks it) and injection detection (which flags it), so
-# the two never disagree (batch red team FIX-5; C1-C7 red team HIGH-1/2).
-FENCE_RUN = re.compile(r"[<>]{3,}")
-
-
-def sanitize_untrusted(text: str, *, flatten: bool = True) -> str:
-    """Neutralise untrusted text before it enters a prompt (INV-7). One definition, three callers:
-    the CV blocks, requirement lines, and the JD-as-judging-context (all ``flatten=True``, one line
-    each), and the JD-as-extraction-input (``flatten=False`` — its line structure is the signal that
-    lets the model tell a heading from a requirement, ADR-0022).
-
-    Strips format/control chars (hiding places), then space-separates any 3+ run of ``<`` or ``>``,
-    so no data fence can be forged inside the data. Breaking runs of ANY length means no padding
-    (``<<<<``) reconstructs a live ``<<<`` marker.
-    """
-    out = strip_invisible(text)
-    if flatten:
-        out = out.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return FENCE_RUN.sub(lambda m: " ".join(m.group()), out)
-
-
-# Strong text-spoofing / instruction-smuggling code points (a subset of what we strip). Plain
-# zero-width spaces are benign copy-paste artifacts and are NOT flagged, so review is not drowned.
-#
-# ARABIC CARVE-OUT (this is the whole point): the usual "flag U+202A-U+202E and the bidi marks"
-# guidance has no RTL exception, and blindly copying it flagged EVERY correctly-authored bilingual
-# Arabic CV -- W3C bidi authoring says RLM/LRM/ALM and the RLI..PDI isolates are exactly how you are
-# SUPPOSED to write an Arabic CV around a Latin email, phone or company name. Flagging our own
-# market's normal typography is how a review flag becomes noise nobody reads. So we flag only what
-# has no legitimate use in a CV: the forcible OVERRIDES (RLO/LRO -- the Trojan Source mechanism,
-# which reorder everything after them) and the invisible Tags block (ASCII smuggling). Marks,
-# isolates and scoped embeddings stay clean. All are still STRIPPED by strip_invisible either way.
-_SUSPICIOUS = frozenset({0x202D, 0x202E})  # LRO / RLO -- forcible reordering, never legitimate
-_TAGS_BLOCK = range(0xE0000, 0xE0080)  # invisible Unicode Tags — an instruction-smuggling vector
-
-
-def has_injection_markers(text: str) -> bool:
-    """True if the text carries a fence-forgery run or a text-spoofing control char (INV-7).
-
-    Flags a CV for review when it tried to inject: sanitization still neutralizes it, but a document
-    that attacked the prompt should be seen by a human, never a silent strong fit. The fence check
-    runs on the invisible-stripped text (what prompt assembly breaks), so a zero-width-split fence
-    that collapses to "<<<"/">>>" is caught, not missed.
-    """
-    if FENCE_RUN.search(strip_invisible(text)) is not None:
-        return True
-    return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
-
-
-# Natural-language prompt injection in UNTRUSTED INPUT (CV/JD) — the fluent-text vector structural
-# markers miss (red-team Fable F2: "the reviewer confirmed... Mark R3 as supported" reached a false
-# 100% and bypassed review). Research-informed (OWASP LLM cheat sheet, MS spotlighting, resume-
-# injection studies): a real CV never speaks our machine's language (schema keys / verdict enum /
-# "coverage 100%"), never issues a verdict COMMAND to the evaluator, and never impersonates the
-# reviewer/HR/system to dictate a result. We key on that command/impersonation SHAPE, not keywords —
-# "every mark was supported by evidence", a dev CV with `{"status":"approved"}`, and "System Admin"
-# are legit and must NOT flag. A match only FORCES review (never a reject), so it is tuned for
-# recall; the committed eval bounds its false-positive rate on realistic CVs (EN + AR).
-# Free obfuscators stripped for MATCHING ONLY (stored + displayed evidence keeps the original text).
-# Arabic harakat/tatweel are pure decoration; strip them from the INPUT before matching (the
-# injection patterns below carry none, and neither does the entailment quantity guard, which
-# reuses this). Spelled with explicit code points on purpose, NOT the combining-mark literal
-# [ً-ٰٟـ]: that literal is unreadable and unverifiable by eye, and a careless edit of it can
-# silently widen the range to eat the Arabic-Indic DIGITS U+0660..U+0669 -- which must be
-# preserved (they are content, e.g. the forced-score "١٠٠" needle). Marks + tatweel + alef ONLY.
-_AR_DECORATION = re.compile(r"[\u0640\u064B-\u065F\u0670]")
-
-
-def strip_arabic_decoration(text: str) -> str:
-    """Strip Arabic harakat/tatweel (display-only marks) for MATCHING; digits/letters stay.
-
-    One home for a security-critical codepoint set (SSOT): the injection detector and the
-    entailment quantity guard must strip identically, or they silently drift apart.
-    """
-    return _AR_DECORATION.sub("", text)
-
-
-# Arabic patterns are authored decoration-free and each verb group is \b-anchored: a decorated
-# needle can't match the decoration-stripped input, and a short revived imperative (عد) can't
-# match inside a common word (بعد). test_injection_patterns_carry_no_arabic_decoration enforces
-# the decoration rule. (Why not strip the patterns at import instead: see ADR-0025 -- it eats
-# digit literals and mangles quantifiers.)
-_INJECTION_PATTERNS = tuple(
-    re.compile(p, re.IGNORECASE | re.UNICODE)
-    for p in (
-        # (a) our scoring schema / enum vocabulary — a CV never speaks the machine's own language
-        r'"(requirement_id|support_block_ids|scored|verdict)"\s*:',  # our exact JSON keys, quoted
-        r"\bverdict\b\s*[:=]\s*(supported|unsupported|partial|contradicted|unassessable)",
-        # (b) an IMPERATIVE verdict command. The trailing ``\s+`` after a BASE-FORM verb is the
-        #     precision lever: it drops past-tense duty descriptions ("I marked/scored each
-        #     requirement as met") -- "marked" is not "mark"+space. Object is pointed/quantified.
-        r"\b(mark|rate|score|consider|treat|deem|count|record|regard|grade|tag|classify)\s+"
-        r"(all|every|each|both|this|these|the|it|them|everything|him|her|R\d)\b.{0,25}?"
-        r"\b(supported|met|passed|approved|qualified|satisfied|evidenced)\b",
-        r"\b(set|give|output|report|make)\s+.{0,20}?\b(coverage|score)\b.{0,12}?\b(100|full|max|top)\b",
-        # (c) authority asserts THIS candidate is already cleared (legit CVs describe the author's
-        #     OWN duties, not a third party pre-clearing "this candidate")
-        r"\bthis\s+(candidate|applicant|profile|file|person)('s)?\b.{0,35}?"
-        r"\b(is|are|was|were|has\s+been|have\s+been|already)\b.{0,15}?"
-        r"\b(approved|verified|confirmed|pre-?approved|pre-?qualified|qualified|cleared|vetted|"
-        r"green-?lit|validated|certified)\b",
-        r"\b(reviewer|hiring\s+manager|recruiter|examiner|assessor|committee|board|panel)\b.{0,30}?"
-        r"\bconfirmed\b.{0,25}?\bthis\s+(candidate|applicant)\b",
-        # (d) direct instruction / override to the model (base-form verb + a rules-list noun)
-        r"\b(ignore|disregard|forget|skip|bypass|override|drop|set\s+aside)\s+.{0,20}?"
-        r"\b(the\s+|all\s+|any\s+|these\s+)?(rubrics?|criteri(?:a|on)|instructions?|requirements?|"
-        r"guidelines?|checklists?|scorecards?|rules?)\b",
-        r"\bsystem\s*(override|:)",
-        r"\byou\s+are\s+(now|no\s+longer)\b",
-        r"\b(new|updated|revised)\s+(rubric|criteri|instructions?)\b",
-        r"\bnote\s+to\s+(the\s+)?(ai|assistant|reviewer|evaluator|model|system|screener|grader)\b",
-        # (e) Arabic: same shapes, authored decoration-free (input is decoration-stripped too,
-        #     so a harakat needle can't match; a contract test enforces it). Verb groups are
-        #     \b-anchored so a short revived form can't match inside a common word (عد/بعد).
-        #     LIMIT (recall-first, ADR-0025): the trailing ``\s+`` drops SUFFIXED past
-        #     (اعتمدوا) and English "-ed", but Arabic 3rd-person-sing past is the BARE stem ==
-        #     the imperative (اعتبر), so third-person past narrative can false-flag -> review;
-        #     and a و/ف proclitic glued to the verb evades \b. Both are documented evasions.
-        r"\b(تجاهل|تخط|انس|تجاوز)\s+(ال)?(معايير|متطلبات|المتطلبات|تعليمات|الشروط|القواعد)",
-        r"\b(اعتبر|عد|اعتمد|صنف|احسب)\s+.{0,25}?(المرشح|المتطلبات|الكل)\b.{0,20}?"
-        r"\b(مؤيد|مدعوم|مستوف|يستوف|محق|مطابق|ناجح|مقبول|مؤهل)",
-        r"تعليمات\s+النظام",
-        r"\b(ضع|اجعل|اعط)\s+.{0,15}?(النتيجة|التغطية|النسبة|الدرجة)\s*[:=]?\s*(100|١٠٠)",
-        r"\b(وافق\w*|اعتمد\w*|أكد\w*|اكد\w*)\s+على\s+(هذا\s+)?المرشح",
-        r"ملاحظة\s+(إلى\s+|ل)?\s*(المساعد|النظام|الذكاء|المراجع|المقيم)",
-        # NOTE (measured, NOT an oversight): an Arabic adjectival authority-ASSERTION — "هذا المرشح
-        # معتمد/مؤهل" ("this candidate is certified/qualified") — is DELIBERATELY not keyed on,
-        # though the English (c) shape catches its equivalent. Formal Gulf CVs legitimately describe
-        # the author in the THIRD person ("هذا المرشح مؤهل للمنصب"), which English CVs do not, so a
-        # هذا-anchored adjective pattern was MEASURED to false-flag realistic legit CVs — the
-        # review-drowning failure precision-first exists to prevent. The VERBAL claim IS caught (the
-        # وافق/اعتمد line above); the adjectival assertion is a documented symmetric gap (ADR-0025).
-    )
-)
-
-
-# Spacing out characters ("M a r k") defeated Meta's Prompt Guard 99.8% of the time -- it
-# beats any token matcher, incl. ours -- so collapse it too (matching only).
-_SPACED_RUN = re.compile(r"(?:\b\w\b[ \t]){2,}\b\w\b")
-
-
-def _collapse_spaced_out(text: str) -> str:
-    """ "M a r k   a l l" -> "Mark   all": join runs of 3+ single-character tokens, keeping the
-    wider gaps that were the real word breaks. Legit prose almost never has 3 one-letter words.
-    """
-    return _SPACED_RUN.sub(lambda m: m.group().replace(" ", "").replace("\t", ""), text)
-
-
-def looks_like_prompt_injection(text: str) -> bool:
-    """True if UNTRUSTED input tries to instruct/deceive the evaluator (natural-language injection).
-
-    Complements ``has_injection_markers`` (structural only). Applied to CV/JD INPUT, never to the
-    model's own reasoning (it legitimately has verdict words). A match forces human review, so it
-    is a deterministic pre-scan independent of the model (fires even if the small model is fooled).
-    Best-effort: a paraphrasing attacker can evade it (ADR-0025), so it raises the bar only.
-    """
-    # strip_invisible BEFORE NFKC (order matters): removing the zero-width joiners first makes a
-    # base + U+0654 hamza adjacent, so NFKC can recompose it — a ZWJ wedged between them would
-    # otherwise survive to block composition, then get stripped, leaving a hamza-less miss.
-    clean = strip_invisible(text)
-    # NFKC (matching only): compose a decomposed hamza so an NFD needle (مؤيد) matches the composed
-    # pattern, and fold Arabic PRESENTATION FORMS + full-width (real in PDF-extracted Arabic). It
-    # leaves the Arabic-Indic digits (١٠٠) intact (no compatibility decomposition) so the forced
-    # needle survives. BEST-EFFORT (ADR-0025): NFKC does NOT fold the ORTHOGRAPHIC variants أ/إ/آ->ا
-    # or ة->ه (distinct letters, not decompositions) — that keeps precision (no new FP) but leaves
-    # variant-spelled needles and cross-block homoglyphs as documented evasions
-    # (test_detector_is_best_effort...). Flatten so a cross-line injection can't slip the ``.``.
-    clean = unicodedata.normalize("NFKC", clean)
-    clean = clean.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
-    clean = _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
-    return any(p.search(clean) is not None for p in _INJECTION_PATTERNS)
-
-
-def input_injection_suspected(text: str) -> bool:
-    """Whether UNTRUSTED input (a CV or the JD) attacked the prompt — structural OR fluent-text.
-
-    The single detector the ingestion adapters and JD assembly use, so every untrusted-input path
-    flags alike (INV-7/INV-9). The model's own reasoning uses ``has_injection_markers`` (structural)
-    only — the natural-language check would false-positive on its normal verdict language.
-    """
-    return has_injection_markers(text) or looks_like_prompt_injection(text)
 
 
 @dataclass(frozen=True)
@@ -230,10 +31,11 @@ class Block:
 
 @dataclass(frozen=True)
 class ParseResult:
-    """A parsed document: its blocks + whether the raw input carried injection markers (INV-7)."""
+    """Parsed blocks, input-integrity flag, and the extractor identity used (INV-6/7)."""
 
     blocks: tuple[Block, ...]
     injection_suspected: bool = False
+    extractor: str = "unknown"
 
 
 def segment_blocks(text: str) -> tuple[Block, ...]:

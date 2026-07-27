@@ -2,42 +2,84 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
+from ghirbal.adapters.outbound.persistence.serde import SERDE_SCHEMA_VERSION
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
 from ghirbal.application.ports.repository import ScorecardRepository
-from ghirbal.domain.errors import CorruptScorecard
+from ghirbal.domain.errors import CorruptScorecard, PersistenceError
 from ghirbal.domain.scorecard import Provenance, Scorecard, ScoredRequirement
-from ghirbal.domain.value_objects import BlockId, Coverage, Verdict
+from ghirbal.domain.value_objects import (
+    BlockId,
+    Coverage,
+    CvId,
+    RequirementId,
+    RubricVersion,
+    Verdict,
+)
 
 
 def _sample() -> Scorecard:
     return Scorecard(
-        cv_id="cv1",
+        cv_id=CvId("cv1"),
         scored=(
-            ScoredRequirement("r1", Verdict.SUPPORTED, (BlockId("B1"),), ("Python for 6 years",)),
-            ScoredRequirement("r2", Verdict.UNASSESSABLE, (), ()),
+            ScoredRequirement(
+                RequirementId("r1"), Verdict.SUPPORTED, (BlockId("B1"),), ("Python for 6 years",)
+            ),
+            ScoredRequirement(RequirementId("r2"), Verdict.UNASSESSABLE, (), ()),
         ),
-        coverage=Coverage(percent=50.0, assessed=1, unassessable=1, must_have_gap=False),
-        provenance=Provenance("fake", "0" * 64, "v1", "1", "1"),
+        # One assessed requirement, SUPPORTED: 100.0 is the only percent compute_coverage can
+        # produce for it, and the read boundary enforces that (INV-2) — a fixture number the code
+        # could never compute would be rejected as a tampered row, correctly.
+        coverage=Coverage(percent=100.0, assessed=1, unassessable=1, must_have_gap=False),
+        provenance=Provenance("fake", "0" * 64, RubricVersion("v1"), "1", "1"),
         needs_review=True,
     )
 
 
 @pytest.fixture(params=["memory", "sqlite"])
-def repo(request: pytest.FixtureRequest, tmp_path: Path) -> ScorecardRepository:
+def repo(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[ScorecardRepository]:
     if request.param == "memory":
-        return InMemoryScorecardRepository()
-    return SqliteScorecardRepository(tmp_path / "ghirbal.db")
+        yield InMemoryScorecardRepository()  # no lifecycle — close() is not on the port
+        return
+    sqlite_repo = SqliteScorecardRepository(tmp_path / "ghirbal.db")
+    yield sqlite_repo
+    sqlite_repo.close()
 
 
 def test_save_then_get_round_trips(repo: ScorecardRepository) -> None:
     original = _sample()
     scorecard_id = repo.save(original)
     assert repo.get(scorecard_id) == original  # immutable, exact round-trip (R-DATA-2)
+
+
+def test_sqlite_reads_a_pre_provenance_expansion_payload(tmp_path: Path) -> None:
+    repo = SqliteScorecardRepository(tmp_path / "old-scorecard.db")
+    original = _sample()
+    scorecard_id = repo.save(original)
+    row = repo._conn.execute(
+        "SELECT schema_version, payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
+    ).fetchone()
+    assert row is not None
+    schema_version, raw = row
+    payload = json.loads(raw)
+    for field in ("model_quantization", "llama_cpp_build", "extractor", "input_hash"):
+        del payload["provenance"][field]
+    repo._conn.execute(
+        "UPDATE scorecards SET payload_json = ? WHERE id = ?",
+        (json.dumps(payload), scorecard_id),
+    )
+    repo._conn.commit()
+
+    assert schema_version == int(SERDE_SCHEMA_VERSION) == 1
+    assert repo.get(scorecard_id) == original
 
 
 def test_get_missing_returns_none(repo: ScorecardRepository) -> None:
@@ -74,6 +116,38 @@ def test_non_json_payload_fails_closed(tmp_path: Path) -> None:
         repo.get(scorecard_id)
 
 
+def test_sqlite_save_rolls_back_and_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A storage fault (disk full, locked DB) must cross the port as the typed PersistenceError the
+    # sibling rubric store raises, never a raw sqlite3.* exception (R-ARCH-2). And the failed write
+    # must ROLL BACK — no half-row, no connection left inside an open write transaction (F059,
+    # R-DATA-3). A BEFORE INSERT trigger stands in for the driver fault.
+    repo = SqliteScorecardRepository(tmp_path / "failed-save.db")
+    repo._conn.executescript(
+        "CREATE TRIGGER reject_scorecard BEFORE INSERT ON scorecards "
+        "BEGIN SELECT RAISE(ABORT, 'forced persistence failure'); END;"
+    )
+
+    with pytest.raises(PersistenceError) as error:
+        repo.save(_sample())
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert repo._conn.in_transaction is False  # rolled back — no dangling write transaction
+    assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (0,)
+    repo.close()
+
+
+def test_sqlite_get_wraps_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A read that hits a storage fault must also surface as PersistenceError, not a raw sqlite leak
+    # the /analyze handler would misclassify (R-ARCH-2). Dropping the table stands in for the fault.
+    repo = SqliteScorecardRepository(tmp_path / "gone.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute("DROP TABLE scorecards")
+
+    with pytest.raises(PersistenceError) as error:
+        repo.get(scorecard_id)
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+    repo.close()
+
+
 def test_unsupported_schema_version_fails_closed(tmp_path: Path) -> None:
     # The schema_version column gates payload semantics; a future/tampered version must fail closed
     # rather than be read under the current rules (R-DATA-2, R-ARCH-9, INV-9).
@@ -83,3 +157,142 @@ def test_unsupported_schema_version_fails_closed(tmp_path: Path) -> None:
     repo._conn.commit()
     with pytest.raises(CorruptScorecard):
         repo.get(scorecard_id)
+
+
+def test_delete_removes_the_row_and_is_idempotent(repo: ScorecardRepository) -> None:
+    # F004/F037: real PII erasure. delete() returns True the first time (a row existed), the record
+    # is then gone (get -> None), and a second delete is an idempotent no-op returning False.
+    scorecard_id = repo.save(_sample())
+    assert repo.delete(scorecard_id) is True
+    assert repo.get(scorecard_id) is None
+    assert repo.delete(scorecard_id) is False  # already gone -> False, never an error
+
+
+def test_delete_missing_returns_false(repo: ScorecardRepository) -> None:
+    assert repo.delete("does-not-exist") is False
+
+
+def test_sqlite_delete_wraps_and_rolls_back_an_unexpected_sqlite_error(tmp_path: Path) -> None:
+    # A storage fault on delete must cross the port as the typed PersistenceError (R-ARCH-2), and
+    # the failed statement must ROLL BACK — no dangling write transaction (R-DATA-3), like save. A
+    # BEFORE DELETE trigger stands in for the driver fault.
+    repo = SqliteScorecardRepository(tmp_path / "failed-delete.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.executescript(
+        "CREATE TRIGGER reject_delete BEFORE DELETE ON scorecards "
+        "BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;"
+    )
+
+    with pytest.raises(PersistenceError) as error:
+        repo.delete(scorecard_id)
+    assert isinstance(error.value.__cause__, sqlite3.IntegrityError)
+    assert repo._conn.in_transaction is False  # rolled back — no dangling write transaction
+    assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (1,)  # row survived
+    repo.close()
+
+
+def test_a_failed_post_commit_scrub_never_relabels_a_completed_delete(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The scrub runs AFTER the DELETE has committed, so its failure cannot un-erase anything. Inside
+    # delete()'s exception net it nevertheless turned a completed erasure into PersistenceError —
+    # HTTP 500 "scorecard could not be deleted" on the product's one right-to-erasure action, with
+    # the operator's retry then answering 404 for a row that was already gone. It is reported and
+    # deferred instead, exactly like the BUSY checkpoint one branch over (INV-4, R-PII-1).
+    repo = SqliteScorecardRepository(tmp_path / "scrub-fault.db")
+    scorecard_id = repo.save(_sample())
+
+    def failing_checkpoint() -> int:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    repo._checkpoint_truncate = failing_checkpoint  # type: ignore[method-assign]
+    with caplog.at_level("WARNING"):
+        assert repo.delete(scorecard_id) is True
+    assert "event=erasure_checkpoint_failed" in caplog.text  # never silent (INV-4)
+    assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (0,)
+    repo.close()
+
+
+def test_a_percent_the_stored_verdicts_cannot_reach_fails_closed(tmp_path: Path) -> None:
+    # The silent clean pass, through the real read path: percent/100 is a weighted MEAN of the
+    # assessed verdicts' points, so a card whose only assessed verdict is UNSUPPORTED can only be
+    # 0.0. A row edited to 100% with needs_review cleared used to be SERVED as an authoritative
+    # "100% — no gap" for a candidate the tool judged as meeting nothing (INV-2/4/5, INV-9).
+    repo = SqliteScorecardRepository(tmp_path / "unreachable.db")
+    honest = replace(
+        _sample(),
+        scored=(ScoredRequirement(RequirementId("r1"), Verdict.UNSUPPORTED, (), ()),),
+        coverage=Coverage(percent=0.0, assessed=1, unassessable=0, must_have_gap=True),
+        needs_review=True,
+    )
+    scorecard_id = repo.save(honest)
+    payload = json.loads(
+        repo._conn.execute(
+            "SELECT payload_json FROM scorecards WHERE id = ?", (scorecard_id,)
+        ).fetchone()[0]
+    )
+    payload["coverage"] |= {"percent": 100.0, "must_have_gap": False}
+    payload["needs_review"] = False
+    repo._conn.execute(
+        "UPDATE scorecards SET payload_json = ?, needs_review = 0, coverage_percent = 100.0 "
+        "WHERE id = ?",
+        (json.dumps(payload), scorecard_id),
+    )
+    repo._conn.commit()
+
+    with pytest.raises(CorruptScorecard):
+        repo.get(scorecard_id)
+    repo.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "forged"),
+    [("needs_review", 0), ("coverage_percent", 12.5)],  # the payload says True and 100.0
+)
+def test_promoted_columns_that_disagree_with_the_payload_fail_closed(
+    tmp_path: Path, column: str, forged: object
+) -> None:
+    # needs_review and coverage_percent are written from the SAME card as the payload, so on an
+    # honest row they agree by construction — which makes them a free integrity check, and gives
+    # those columns their first reader. A payload edited on disk now has to be edited consistently
+    # in two places, and a writer bug that let them drift can never be served (INV-9). BOTH halves
+    # are driven: only needs_review was tampered with before, so dropping the coverage_percent
+    # clause of the cross-check left half of the INV-9 guard unprotected (mutation audit).
+    repo = SqliteScorecardRepository(tmp_path / f"columns-{column}.db")
+    scorecard_id = repo.save(_sample())
+    repo._conn.execute(  # no bind for an identifier; `column` is one of the two literals above
+        f"UPDATE scorecards SET {column} = ? WHERE id = ?",  # noqa: S608 — a parametrized literal
+        (forged, scorecard_id),
+    )
+    repo._conn.commit()
+
+    with pytest.raises(CorruptScorecard, match="columns disagree"):
+        repo.get(scorecard_id)
+    repo.close()
+
+
+def test_a_lone_surrogate_identifier_crosses_the_port_as_persistence_error(tmp_path: Path) -> None:
+    # R-ARCH-2: the port never leaks a library exception. sqlite3 UTF-8-encodes every bound str, and
+    # a lone surrogate (legal in a Python str, illegal in UTF-8) raised a raw builtins
+    # UnicodeEncodeError — a ValueError, so a `except sqlite3.Error` guard never saw it. The
+    # boundary is defined by POSITION, not by one library's exception taxonomy.
+    repo = SqliteScorecardRepository(tmp_path / "surrogate.db")
+    with pytest.raises(PersistenceError):
+        repo.save(replace(_sample(), cv_id=CvId("cv-\ud800")))
+    repo.close()
+
+
+def test_sqlite_delete_is_owner_scoped(tmp_path: Path) -> None:
+    # R-ARCH-12: a session can only erase what it owns. Owner B cannot delete owner A's row (returns
+    # False, the row stays); owner A then deletes its own row (True). A shared store stays isolated.
+    db_path = tmp_path / "owners.db"
+    repo_a = SqliteScorecardRepository(db_path, owner_key="owner-a")
+    repo_b = SqliteScorecardRepository(db_path, owner_key="owner-b")
+    scorecard_id = repo_a.save(_sample())
+
+    assert repo_b.delete(scorecard_id) is False  # not B's row -> no-op
+    assert repo_a.get(scorecard_id) is not None  # A's row untouched
+    assert repo_a.delete(scorecard_id) is True
+    assert repo_a.get(scorecard_id) is None
+    repo_a.close()
+    repo_b.close()

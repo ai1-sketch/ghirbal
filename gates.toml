@@ -1,0 +1,268 @@
+# The gate inventory (R-CI-3, R-CI-7, ADR-0030). ONE row per control that enforces this repo.
+#
+# WHY THIS FILE EXISTS. Enforcement was asserted in prose and reconciled by nobody: deleting a
+# `- run:` line from .github/workflows/ci.yml, or a hook block from .pre-commit-config.yaml, was
+# completely invisible to `uv run pytest` (measured — the whole workflow was reverted and no test
+# result changed). And the two runners had silently diverged: five hygiene controls existed ONLY in
+# the pre-commit config, because ci.yml never invokes pre-commit, so on the day this repo gets a
+# remote those five have no CI counterpart and nothing said so.
+#
+# Every row is checked by tests/meta/test_gates_armed.py, in BOTH directions:
+#   - a row's `ci_command` must appear verbatim in ci.yml, and its `hook_entry` in the hook of that
+#     `id`, at the declared `hook_stage`;
+#   - every hook id in .pre-commit-config.yaml and every ci.yml step that runs a scripts/ guard
+#     must have a row here — so adding a control without inventorying it is a red gate too;
+#   - a row that is missing from EITHER runner must carry a written `gap`. "This control has no CI
+#     counterpart" is now a sentence someone had to type, not a fact nobody noticed.
+#
+# FIELDS
+#   id            pre-commit hook id, or a stable name for a control that is not a hook
+#   script        the scripts/ guard this control runs, when it has one (omitted otherwise). Every
+#                 scripts/check_*.py must appear here, so a guard nothing runs is a red gate too.
+#   rule          the CODING_STANDARDS / ADR id this control enforces
+#   ci_command    substring that must appear in .github/workflows/ci.yml ("" => see `gap`)
+#   hook_entry    substring that must appear in this hook's `entry:` ("" => upstream hook or `gap`)
+#   hook_stage    "pre-commit" | "pre-push" | "both" (both == no explicit `stages:`) ("" => `gap`)
+#   negative_test the test that fails when this control is removed ("" => none yet, see the audit)
+#   gap           why a runner is missing this control — REQUIRED whenever one is
+
+[[gate]]
+id = "trailing-whitespace"
+rule = "R-CODE-5"
+ci_command = ""
+hook_entry = ""
+hook_stage = "pre-commit"
+negative_test = ""
+gap = "upstream pre-commit-hooks are not invoked by ci.yml — no CI counterpart today"
+
+[[gate]]
+id = "end-of-file-fixer"
+rule = "R-CODE-5"
+ci_command = ""
+hook_entry = ""
+hook_stage = "pre-commit"
+negative_test = ""
+gap = "upstream pre-commit-hooks are not invoked by ci.yml — no CI counterpart today"
+
+[[gate]]
+id = "mixed-line-ending"
+rule = "R-PKG-1"
+ci_command = ""
+hook_entry = ""
+hook_stage = "pre-commit"
+negative_test = "tests/meta/test_pyproject_locks.py"
+gap = "no CI counterpart; ruff's format.line-ending=lf re-checks the .py half at pre-push and in CI"
+
+[[gate]]
+id = "check-yaml"
+rule = "R-CI-3"
+ci_command = ""
+hook_entry = ""
+hook_stage = "both"
+negative_test = ""
+gap = "upstream pre-commit-hooks are not invoked by ci.yml — no CI counterpart today"
+
+[[gate]]
+id = "check-toml"
+rule = "R-CI-3"
+ci_command = ""
+hook_entry = ""
+hook_stage = "both"
+negative_test = ""
+gap = "upstream pre-commit-hooks are not invoked by ci.yml — no CI counterpart today"
+
+[[gate]]
+id = "detect-private-key"
+rule = "R-SEC-1"
+ci_command = ""
+hook_entry = ""
+hook_stage = "both"
+negative_test = ""
+gap = "no CI counterpart of its own; the gitleaks row below is CI's (fuller) secret scan"
+
+[[gate]]
+id = "check-added-large-files"
+rule = "R-PKG-1"
+ci_command = ""
+hook_entry = ""
+hook_stage = "both"
+negative_test = ""
+gap = "upstream pre-commit-hooks are not invoked by ci.yml — no CI counterpart today"
+
+[[gate]]
+id = "ruff"
+rule = "R-CODE"
+ci_command = "uv run ruff check ."
+hook_entry = "ruff check --fix"
+hook_stage = "pre-commit"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "ruff-format"
+rule = "R-CODE"
+ci_command = "uv run ruff format --check ."
+hook_entry = "ruff format --force-exclude"
+hook_stage = "pre-commit"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "file-length"
+script = "scripts/check_file_length.py"
+rule = "CON-SIZE"
+ci_command = "scripts/check_file_length.py"
+hook_entry = "scripts/check_file_length.py"
+hook_stage = "both"
+negative_test = "tests/unit/test_check_file_length.py"
+gap = ""
+
+[[gate]]
+id = "no-score-prompts"
+script = "scripts/check_no_score_prompts.py"
+rule = "INV-2"
+ci_command = "scripts/check_no_score_prompts.py"
+hook_entry = "scripts/check_no_score_prompts.py"
+hook_stage = "both"
+negative_test = "tests/unit/test_check_no_score_prompts.py"
+gap = ""
+
+[[gate]]
+id = "skip-guard"
+script = "scripts/check_no_skipped_hooks.py"
+rule = "R-CI-7"
+ci_command = ""
+hook_entry = "scripts/check_no_skipped_hooks.py"
+hook_stage = "pre-push"
+negative_test = "tests/meta/test_gate_scripts.py"
+gap = "SKIP= is a pre-commit mechanism; a CI runner has no hook set for it to disable"
+
+[[gate]]
+id = "uv-lock-check"
+rule = "R-CI-4"
+ci_command = "uv sync --locked"
+hook_entry = "uv lock --check"
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "ruff-check-push"
+rule = "R-CODE"
+ci_command = "uv run ruff check ."
+hook_entry = "ruff check ."
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "ruff-format-check-push"
+rule = "R-CODE"
+ci_command = "uv run ruff format --check ."
+hook_entry = "ruff format --check ."
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "no-cv-in-logs"
+script = "scripts/check_no_cv_in_logs.py"
+rule = "R-PII-1"
+ci_command = "scripts/check_no_cv_in_logs.py"
+hook_entry = "scripts/check_no_cv_in_logs.py"
+hook_stage = "pre-push"
+negative_test = "tests/unit/test_check_no_cv_in_logs.py"
+gap = ""
+
+[[gate]]
+id = "core-purity"
+script = "scripts/check_core_purity.py"
+rule = "R-ARCH-1"
+ci_command = "scripts/check_core_purity.py"
+hook_entry = "scripts/check_core_purity.py"
+hook_stage = "pre-push"
+negative_test = "tests/unit/test_check_core_purity.py"
+gap = ""
+
+[[gate]]
+id = "import-linter"
+rule = "R-ARCH-1"
+ci_command = "uv run lint-imports"
+hook_entry = "lint-imports"
+hook_stage = "pre-push"
+negative_test = "tests/meta/test_pyproject_locks.py"
+gap = ""
+
+[[gate]]
+id = "pyright"
+rule = "R-CODE"
+ci_command = "uv run pyright"
+hook_entry = "pyright"
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "pytest"
+rule = "R-TEST-4"
+ci_command = "uv run pytest --cov"
+hook_entry = "pytest --cov"
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "js-test-discovery"
+script = "scripts/check_js_tests.py"
+rule = "ADR-0018"
+ci_command = "scripts/check_js_tests.py"
+hook_entry = "scripts/check_js_tests.py"
+hook_stage = "pre-push"
+negative_test = "tests/unit/test_check_js_tests.py"
+gap = ""
+
+[[gate]]
+id = "js-tests"
+rule = "ADR-0018"
+ci_command = "node --test"
+hook_entry = "node --test"
+hook_stage = "pre-push"
+negative_test = ""
+gap = ""
+
+[[gate]]
+id = "hooks-installed"
+script = "scripts/check_hooks_installed.py"
+rule = "R-CI-7"
+ci_command = ""
+hook_entry = ""
+hook_stage = ""
+negative_test = "tests/unit/test_check_hooks_installed.py"
+gap = "runs INSIDE pytest (so both runners carry it); a CI runner never installs hooks and is exempt"
+
+[[gate]]
+id = "gitleaks"
+rule = "R-SEC-1"
+ci_command = "gitleaks/gitleaks-action"
+hook_entry = ""
+hook_stage = ""
+negative_test = "tests/meta/test_gate_config.py"
+gap = "needs a network-fetched binary, so it cannot join the offline local hook set (F039)"
+
+[[gate]]
+id = "pip-audit-runtime"
+rule = "R-CI-8"
+ci_command = "requirements.audit.txt"
+hook_entry = ""
+hook_stage = ""
+negative_test = ""
+gap = "needs the network (advisory until the first public release); no offline hook counterpart"
+
+[[gate]]
+id = "pip-audit-dev"
+rule = "R-CI-8"
+ci_command = "requirements.audit-dev.txt"
+hook_entry = ""
+hook_stage = ""
+negative_test = ""
+gap = "needs the network (advisory permanently); no offline hook counterpart"
