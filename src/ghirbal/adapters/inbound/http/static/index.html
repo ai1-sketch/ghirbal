@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="author" content="Ali Odeh" />
   <meta name="csrf-token" content="{{CSRF_TOKEN}}" />
   <!-- The band/verdict vocabulary comes from ONE source: the server enums (Band/Verdict). The JS
        validates its labels against these at load, so the two can never drift silently (ADR-0018). -->
@@ -19,7 +20,7 @@
        over-budget selection BEFORE reading a byte; the server 413 stays the authoritative gate, and
        config.maxBatchBytes() degrades to skipping the pre-check if this ever fails to inject. -->
   <meta name="ghirbal-max-bytes" content="{{MAX_BATCH_DECODED_BYTES}}" />
-  <title>غِربال</title>
+  <title>غِربال — Ali Odeh</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
@@ -112,7 +113,7 @@
     <p id="live-status" class="visually-hidden" role="status" aria-live="polite"></p>
   </main>
 
-  <footer class="foot">أداة مساعدة — القرار النهائي للإنسان. لا شيء يغادر جهازك.</footer>
+  <footer class="foot">أداة مساعدة — القرار النهائي للإنسان. لا شيء يغادر جهازك. · تطوير Ali Odeh</footer>
 
   <script type="module" src="/static/js/main.js"></script>
 </body>

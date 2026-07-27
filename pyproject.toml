@@ -5,6 +5,8 @@ description = "Local, offline, evidence-first CV-screening tool."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "Ali Odeh" }]
+maintainers = [{ name = "Ali Odeh" }]
 dependencies = [
     "fastapi>=0.115",
     # DIRECT, so DECLARED: app.py imports TrustedHostMiddleware and body_limit.py imports

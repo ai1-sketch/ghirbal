@@ -63,6 +63,13 @@ def test_page_injects_the_quick_test_gate_from_the_server() -> None:
     assert "{{TEST_GATE}}" not in html  # placeholder was replaced
 
 
+def test_creator_credit_is_present_in_the_served_page() -> None:
+    html = _served_index()
+    assert '<meta name="author" content="Ali Odeh"' in html
+    footer = html.split('<footer class="foot">', 1)[1].split("</footer>", 1)[0]
+    assert "Ali Odeh" in footer
+
+
 def test_frontend_labels_cover_every_enum_value() -> None:
     # vocab.js must define a label for every Band + Verdict value. A value present in Python but
     # missing from vocab.js fails HERE, in CI — the exact "change one, forget the other" drift.
