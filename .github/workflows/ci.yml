@@ -85,6 +85,8 @@ jobs:
           version: "0.11.7"
       - name: gitleaks (secret scan) — BLOCKING
         uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # TODO (build-release): pin the scanner itself (`uvx pip-audit@<version>`) — same policy as the
       # "pin every Action by full commit SHA" TODO above; it is the one unpinned executable here.
       - name: pip-audit — RUNTIME deps (advisory until the first public release, R-CI-8)
