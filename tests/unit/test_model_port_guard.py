@@ -127,10 +127,10 @@ def test_a_squatter_that_resets_the_probe_is_not_read_as_a_free_port(tmp_path: P
         expected_status = (
             port_guard.PORT_TAKEN if sys.platform == "win32" else port_guard.PORT_UNKNOWN
         )
-        expected_message = "already answers" if sys.platform == "win32" else "could not prove"
         assert port_guard.port_status(f"http://127.0.0.1:{port}", port) == expected_status
         sup = _supervisor(tmp_path, port)
-        with pytest.raises(RuntimeError, match=expected_message):
+        # The explicit status probe consumed the one RST; the squatter answers this second probe.
+        with pytest.raises(RuntimeError, match="already answers"):
             sup.start()
         assert sup.model_sha256 == ""  # refused BEFORE hashing -> nothing to stamp
     finally:
