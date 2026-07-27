@@ -124,9 +124,13 @@ def test_a_squatter_that_resets_the_probe_is_not_read_as_a_free_port(tmp_path: P
     threading.Thread(target=_rst_squatter, args=(holder,), daemon=True).start()
     try:
         port = holder.getsockname()[1]
-        assert port_guard.port_status(f"http://127.0.0.1:{port}", port) == port_guard.PORT_TAKEN
+        expected_status = (
+            port_guard.PORT_TAKEN if sys.platform == "win32" else port_guard.PORT_UNKNOWN
+        )
+        expected_message = "already answers" if sys.platform == "win32" else "could not prove"
+        assert port_guard.port_status(f"http://127.0.0.1:{port}", port) == expected_status
         sup = _supervisor(tmp_path, port)
-        with pytest.raises(RuntimeError, match="already answers"):
+        with pytest.raises(RuntimeError, match=expected_message):
             sup.start()
         assert sup.model_sha256 == ""  # refused BEFORE hashing -> nothing to stamp
     finally:
