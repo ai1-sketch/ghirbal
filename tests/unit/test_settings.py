@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ghirbal.bootstrap import _winnet
+from ghirbal.application.use_cases import batch_runner
+from ghirbal.bootstrap import _winnet, cross_limits
+from ghirbal.bootstrap.cross_limits import CROSS_LIMITS
 from ghirbal.bootstrap.settings import Settings, _default_data_dir, load_settings
 
 
@@ -21,25 +23,16 @@ def test_inference_sha_is_normalized_lower_and_stripped() -> None:
     assert Settings(inference_model_sha256=messy).inference_model_sha256 == "a" * 64
 
 
-def test_the_loopback_hosts_are_accepted() -> None:
+def test_only_the_two_supported_loopback_hosts_are_accepted() -> None:
+    # INV-1: the server is a real attack surface locked to loopback, so a bind to a public interface
+    # fails loudly at startup rather than opening the port. ::1 is refused too: it passed this
+    # validator once while being absent from the browser trusted-host allow-list, so binding to it
+    # made every request 400 and produced malformed http://::1:PORT URLs — accepted-then-bricked.
     for host in ("127.0.0.1", "localhost"):
         assert Settings(host=host).host == host
-
-
-def test_a_non_loopback_host_is_rejected() -> None:
-    # INV-1: the server is a real attack surface locked to loopback. A bind to a public interface
-    # must fail loudly at startup, not open the port to the network.
-    for host in ("0.0.0.0", "192.168.1.5", "evil.example"):  # noqa: S104 — asserting it is REFUSED
+    for host in ("0.0.0.0", "192.168.1.5", "evil.example", "::1"):  # noqa: S104 — asserting REFUSAL
         with pytest.raises(ValidationError, match="loopback"):
             Settings(host=host)
-
-
-def test_ipv6_loopback_is_rejected_not_accepted_then_bricked() -> None:
-    # ::1 used to pass this validator but was absent from the browser trusted-host allow-list, so
-    # binding to it made every request 400 and produced malformed http://::1:PORT URLs. 127.0.0.1
-    # and localhost cover loopback, so ::1 is refused up front rather than accepted-then-bricked.
-    with pytest.raises(ValidationError, match="loopback"):
-        Settings(host="::1")
 
 
 def test_inference_url_accepts_loopback_and_rejects_non_loopback() -> None:
@@ -49,24 +42,19 @@ def test_inference_url_accepts_loopback_and_rejects_non_loopback() -> None:
 
 
 def test_inference_url_with_a_malformed_port_is_a_clean_error_not_a_boot_crash() -> None:
-    # The validator checked only the hostname, so a non-numeric port ("127.0.0.1:abc") passed it,
-    # then crashed httpx.Client construction at boot with an UNTYPED httpx.InvalidURL (re-audit).
-    # It must surface as a clean settings ValidationError instead.
+    # A non-numeric port ("127.0.0.1:abc") passed the hostname-only check, then crashed
+    # httpx.Client construction at boot with an UNTYPED httpx.InvalidURL (re-audit).
     with pytest.raises(ValidationError, match="malformed"):
         Settings(inference_url="http://127.0.0.1:abc")
 
 
 def test_default_data_dir_is_absolute_never_cwd(monkeypatch: pytest.MonkeyPatch) -> None:
-    # R-CFG-1: the scorecard DB must live under a stable per-user dir, never the CWD. With no
-    # platform data-dir env (macOS / a stock shell) the old fallback was a relative "./Ghirbal".
+    # R-CFG-1: the DB lives under a stable per-user dir, never the CWD (the old fallback was "./"),
+    # and validating the DEFAULTS must preserve the supported per-user app-data configuration.
+    assert Settings().data_dir.is_absolute()
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     assert _default_data_dir().is_absolute()
-
-
-def test_default_settings_still_constructs_with_a_local_absolute_data_dir() -> None:
-    # R-CFG-1: validating defaults must preserve the supported per-user app-data configuration.
-    assert Settings().data_dir.is_absolute()
 
 
 def test_app_port_outside_the_transport_range_is_rejected() -> None:
@@ -98,8 +86,7 @@ def test_parse_timeout_must_be_finite_and_positive() -> None:
 
 
 def test_inference_timeout_must_be_finite_and_positive() -> None:
-    # F068/R-SEC-2: the inference HTTP hard wall is now a settings knob. Zero/negative would make
-    # every inference fail instantly; NaN/inf would remove the wall so a wedged server hangs.
+    # F068/R-SEC-2: zero/negative fails every inference instantly; NaN/inf removes the wall.
     for timeout in (0.0, -1.0, math.nan, math.inf, -math.inf):
         with pytest.raises(ValidationError, match="R-SEC-2"):
             Settings(inference_timeout_seconds=timeout)
@@ -118,27 +105,19 @@ def test_non_positive_model_context_size_is_rejected() -> None:
             Settings(model_context_size=context_size)
 
 
-def test_relative_data_dir_is_rejected() -> None:
+def test_only_a_local_absolute_data_dir_is_accepted(tmp_path: Path) -> None:
     # R-CFG-1: user data must never follow the process into an arbitrary working directory.
+    # INV-1/R-DATA-3: SMB would move CV PII off-box, and WAL is unsupported there.
     with pytest.raises(ValidationError, match="R-CFG-1"):
         Settings(data_dir=Path("relative/Ghirbal"))
-
-
-def test_unc_data_dir_is_rejected() -> None:
-    # INV-1/R-DATA-3: SMB would move CV PII off-box and WAL is unsupported there.
     for data_dir in (Path(r"\\server\share\G"), Path("//server/share/G")):
         with pytest.raises(ValidationError, match="local absolute path"):
             Settings(data_dir=data_dir)
-
-
-def test_local_absolute_data_dir_is_accepted(tmp_path: Path) -> None:
-    # INV-1/R-DATA-3: an ordinary local absolute directory remains the supported storage target.
-    assert Settings(data_dir=tmp_path).data_dir == tmp_path
+    assert Settings(data_dir=tmp_path).data_dir == tmp_path  # ...and the supported target works
 
 
 def test_inference_url_rejects_a_non_http_scheme() -> None:
-    # INV-1: ftp://127.0.0.1:21 or file://127.0.0.1/etc pass the loopback host test yet are nonsense
-    # inference URLs — reject at startup, not confusingly at request time (Wave-5 re-audit).
+    # INV-1: ftp:// and file:// pass the loopback host test yet are nonsense inference URLs.
     for url in ("ftp://127.0.0.1:21", "file://127.0.0.1/etc"):
         with pytest.raises(ValidationError, match="http/https"):
             Settings(inference_url=url)
@@ -157,45 +136,31 @@ def test_https_inference_url_is_accepted() -> None:
 
 
 def test_port_and_model_port_must_differ_when_a_model_is_managed() -> None:
-    # When the managed llama-server runs (model_path set) both bind loopback; equal ports collide at
-    # bind time -> a clean startup error, not a late silent failure (R-CFG-1, R-RUN-2).
+    # Both bind loopback when the managed server runs; equal ports collide at bind time -> a clean
+    # startup error, not a late silent failure (R-CFG-1, R-RUN-2).
     with pytest.raises(ValidationError, match="must differ"):
         Settings(port=8756, model_port=8756, model_path="/models/gemma.gguf")
 
-
-def test_equal_ports_are_allowed_when_no_model_is_managed() -> None:
-    # No model_path -> model_port is never bound, so an equal value is harmless. Don't false-reject
-    # a working fake-backend / bring-your-own-server config (final holistic audit).
+    # ...but with no model_path the model port is never bound, so an equal value is harmless — a
+    # working fake-backend / bring-your-own-server config must NOT be false-rejected.
     assert Settings(port=8756, model_port=8756).port == 8756
 
 
 def test_model_path_without_llama_dir_is_rejected() -> None:
-    # F012: model_path set enables the managed llama-server, whose exe lives at
-    # llama_dir/<backend>/llama-server.exe. With llama_dir empty the supervisor probes the port and
-    # hashes the multi-GB GGUF, THEN dies on a CWD-relative path naming neither variable. Half-
-    # configured must fail loud at startup, where a human is watching (R-CFG-1, INV-4, ADR-0021).
+    # F012: with llama_dir empty the supervisor probes the port and hashes the multi-GB GGUF, THEN
+    # dies on a CWD-relative path naming neither variable — fail loud at startup instead (INV-4).
     with pytest.raises(ValidationError, match="llama_dir is empty"):
         Settings(model_path="/models/gemma.gguf")
 
 
-def test_managed_runtime_with_both_paths_is_accepted() -> None:
-    # The legitimate managed config: both set. Must NOT be false-rejected (default ports differ).
+def test_the_legitimate_managed_and_manual_configurations_are_not_false_rejected() -> None:
+    # Directional, NOT both-or-neither (F012): model_path alone gates the managed runtime, so a lone
+    # llama_dir starts no server and changes no behaviour — inert config, not silent wrong
+    # behaviour. And with neither set, a bring-your-own server via inference_url stays legitimate.
     settings = Settings(model_path="/models/gemma.gguf", llama_dir="/opt/llama/b10015")
     assert settings.model_path == "/models/gemma.gguf"
     assert settings.llama_dir == "/opt/llama/b10015"
-
-
-def test_llama_dir_without_model_path_is_inert_not_rejected() -> None:
-    # Directional, NOT both-or-neither: model_path alone gates the managed runtime, so a lone
-    # llama_dir starts no server and changes no behaviour (composition._llama_cpp_build reads it
-    # only when the supervisor actually hashed a model). Rejecting it would false-break that
-    # provenance path; it is inert config, not the silent-wrong-behaviour shape INV-4 guards (F012).
     assert Settings(llama_dir="C:/Ghirbal/llama/b10015").llama_dir == "C:/Ghirbal/llama/b10015"
-
-
-def test_bring_your_own_inference_url_is_not_rejected_by_the_runtime_check() -> None:
-    # Neither model_path nor llama_dir set -> the managed check is a no-op; a bring-your-own server
-    # via inference_url stays a legitimate config (F012: don't false-reject it).
     assert Settings(inference_url="http://127.0.0.1:9000").model_path == ""
 
 
@@ -238,9 +203,8 @@ def test_load_settings_accepts_valid_vars_and_folds_case(
 
 def test_inference_url_may_not_point_at_the_web_port() -> None:
     # Red-team, PROVEN: GET /health calls backend.health(), which GETs {inference_url}/health — so
-    # aiming it at our OWN port makes the probe recurse into itself, ~31 nested self-requests per
-    # call, parking anyio threadpool workers for the full inference wall. The project already
-    # closed this hazard for port-vs-model_port and left the other inference path open (R-SEC-2).
+    # aiming it at our OWN port makes the probe recurse, ~31 nested self-requests per call, parking
+    # anyio workers for the full inference wall (R-SEC-2).
     with pytest.raises(ValidationError, match="recurse"):
         Settings(port=8756, inference_url="http://127.0.0.1:8756")
     # ...and a DIFFERENT loopback port is still perfectly legitimate.
@@ -360,7 +324,10 @@ def test_a_network_data_dir_is_refused_even_when_it_is_spelled_locally(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # INV-1 is the headline promise. The string test only caught direct UNC, so an IT-mapped H:/Z:
-    # drive or a junction onto a share sailed through and put ghirbal.db on SMB (red-team).
+    # drive or a junction onto a share sailed through and put ghirbal.db on SMB (red-team). BOTH
+    # halves are exercised: the OS volume class, and the RESOLVED spelling — that second half had no
+    # test at all (this one patched is_remote_volume, so it passed for any anchor and never reached
+    # resolution), and deleting `.expanduser().resolve()` left the suite green (mutation audit P37).
     monkeypatch.setattr(_winnet, "is_remote_volume", lambda _anchor: True)
     with pytest.raises(ValidationError, match="network drive"):
         Settings(data_dir=tmp_path)
@@ -372,3 +339,62 @@ def test_the_remote_volume_probe_is_a_real_measurement() -> None:
     assert _winnet.is_remote_volume(r"\\localhost\C$" + "\\") is True
     assert _winnet.is_remote_volume("C:\\") is False
     assert _winnet.is_remote_volume("") is False
+
+
+# --- CLASS TEST (C39): the cross-limit list is the artifact, so enumerate it ---------------------
+
+# One row per relationship: the override that BREAKS it. The keys are asserted equal to the live
+# list below, so a limit added without a row — or a row for a limit that was quietly dropped — reds.
+_BREAKERS: dict[str, dict[str, object]] = {
+    "distinct_ports": {"model_path": "/m.gguf", "llama_dir": "/l", "model_port": 8756},
+    "inference_url_is_not_our_own_port": {"inference_url": "http://127.0.0.1:8756"},
+    "managed_runtime_has_its_builds": {"model_path": "/m.gguf", "llama_dir": ""},
+    "entailment_is_whole_or_absent": {"entailment_model_path": "/m.onnx"},
+    "the_inference_wall_survives_the_queue": {"inference_timeout_seconds": 2.0},
+}
+
+
+def test_every_cross_limit_holds_for_the_defaults_and_is_rejected_when_broken() -> None:
+    # A knob checked only against a predicate of its OWN can still be guaranteed-broken in
+    # combination — an inference_url on our own port, a wall eight jobs cannot share. Each was found
+    # separately; the CLASS is the unasserted relationship, so the LIST is the artifact here.
+    assert {limit.name for limit in CROSS_LIMITS} == set(_BREAKERS), "a relationship with no row"
+    defaults = Settings(port=8756)
+    assert cross_limits.violations(defaults) == []  # the shipped configuration is self-consistent
+    for limit in CROSS_LIMITS:
+        # model_construct skips validation, so the BROKEN state is representable and each rule can
+        # be asked directly whether it notices — the check, not the raise, is what is under test.
+        fields: dict[str, object] = defaults.model_dump() | _BREAKERS[limit.name]
+        broken = Settings.model_construct(None, **fields)
+        assert not limit.holds(broken), f"{limit.name} accepted a configuration that breaks it"
+        assert limit.message in "; ".join(cross_limits.violations(broken))
+
+
+def test_the_queue_bound_is_the_batch_runners_own_number() -> None:
+    # The inequality is only as true as the constant in it. Restated in bootstrap because pyright
+    # strict refuses a private cross-package read; pinned here, where tests run at standard level,
+    # so a change to the runner's backstop reds CI instead of silently loosening the wall check.
+    assert cross_limits.MAX_CONCURRENT_JOBS == batch_runner._MAX_RUNNING_JOBS
+
+
+def test_the_gpu_budget_is_an_operator_knob_not_a_constructor_default() -> None:
+    # It lived ONLY as a LlamaServerSupervisor ctor default while _reject_unknown_ghirbal_env
+    # actively REFUSED GHIRBAL_MIN_GPU_FREE_MIB, so an operator whose 4 GB default mispicks had a
+    # knob named nowhere and settable nowhere (red-team). Bounded like its budget siblings.
+    assert Settings().min_gpu_free_mib == 4096
+    assert Settings(min_gpu_free_mib=8192).min_gpu_free_mib == 8192
+    for bad in (0, 255, 2_000_000):
+        with pytest.raises(ValidationError, match="min_gpu_free_mib"):
+            Settings(min_gpu_free_mib=bad)
+
+
+def test_a_data_dir_is_judged_by_where_it_RESOLVES_not_how_it_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The junction-onto-a-share the validator's docstring names: local-looking link, UNC TARGET.
+    local_looking = tmp_path / "data"
+    local_looking.mkdir()
+    share = Path("//nas/hr/ghirbal")
+    monkeypatch.setattr(Path, "resolve", lambda _self, strict=False: share)  # noqa: ARG005
+    with pytest.raises(ValidationError, match="local absolute path"):
+        Settings(data_dir=local_looking)

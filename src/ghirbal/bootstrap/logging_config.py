@@ -7,15 +7,18 @@ matter of call-site discipline:
 - ``NamespaceFilter`` drops every record that is not ours (``ghirbal.*``) or uvicorn's, so a
   third-party library's own message body (a parser echoing a fragment) can never reach disk.
 - ``SafeFormatter`` strips exception messages (emitting only the type + frame locations — traceback
-  frames are static source positions, never runtime data), escapes control characters (kills log
-  injection), and hard-caps the line length (a whole-CV dump is structurally impossible).
+  frames are static source positions, never runtime data), neutralises BOTH log-injection axes —
+  the hostile CHARACTER family (Unicode Cf/Cc/Zl/Zp, by property; see ``_CONTROL_MAP``) and the
+  record grammar's own DELIMITERS (see ``_FIELD_MAP``) — and hard-caps the line length (a whole-CV
+  dump is structurally impossible).
 
 So even ``exc_info=True`` and ``logger.exception(...)`` are safe anywhere — those two leak vectors
 (exception text, third-party bodies) are closed at the SINK. The THIRD vector — content passed as a
-legitimate ``%``-arg (``logger.info("x=%s", premise)``) — the sink BOUNDS but does not strip: each
-argument is capped at ``_MAX_ARG`` (so no single field can flood the file or push the fields after
-it off the line), while keeping a value out of the log entirely is still the ``check_no_cv_in_logs``
-taint gate (a name-denylist over log args) enforced in CI, not the formatter. Local handlers only
+legitimate ``%``-arg (``logger.info("x=%s", premise)``) — the sink NEUTRALISES and BOUNDS but does
+not strip: every argument goes through ``_field`` (both delimiters escaped, then capped at
+``_MAX_ARG``, so no single field can forge a field, flood the file, or push the fields after it off
+the line), while keeping a value out of the log entirely is still the ``check_no_cv_in_logs`` taint
+gate (a name-denylist over log args) enforced in CI, not the formatter. Local handlers only
 (INV-1); the log is bounded by rotation (R-SEC-2 / R-DATA-3) that fails LOUD, never silent.
 """
 
@@ -28,6 +31,7 @@ import shutil
 import sys
 import time
 import traceback
+import unicodedata
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -57,29 +61,61 @@ _MAX_FRAMES = 12
 _MAX_CAUSES = 3  # bounded chain walk: the wrapped library fault, and what wrapped IT
 _FMT = "%(asctime)s %(levelname)s %(name)s request_id=%(request_id)s job_id=%(job_id)s %(message)s"
 
-# Escape everything a tainted value could use to forge/disguise a log line: every C0 control + DEL,
-# the Unicode line breaks that str.splitlines()/editors treat as newlines (NEL U+0085, LS U+2028,
-# PS U+2029), and the bidi embeddings/overrides/isolates that visually reorder a rendered line
-# (U+202A-U+202E, U+2066-U+2069). Newline/CR/tab get readable escapes; the rest \xHH / \uXXXX.
-# (red-team hardening — the route= and ext= fields carry attacker-influenced free text.)
-_BEYOND_C0 = (
-    0x85,
-    0x2028,
-    0x2029,
-    0x202A,
-    0x202B,
-    0x202C,
-    0x202D,
-    0x202E,
-    0x2066,
-    0x2067,
-    0x2068,
-    0x2069,
-)
-_CONTROL_MAP: dict[int, str] = {i: f"\\x{i:02x}" for i in range(0x20)}
-_CONTROL_MAP[0x7F] = "\\x7f"
+_UNICODE_MAX = 0x110000
+_LATIN1_MAX = 0x100  # \xHH is enough below this
+_BMP_MAX = 0x10000  # ...\uXXXX below this, \UXXXXXXXX above (Python's own escape spellings)
+# THE definition of "a character that can hide or forge structure": Unicode format (Cf), control
+# (Cc), line separator (Zl) and paragraph separator (Zp). The domain's own strip_invisible answers
+# to the same four categories — it is the project's reference implementation of the property-based
+# shape, and text_sanitize.py's docstring already claims the log sink escapes "the same
+# structure-affecting set". Written here rather than imported ONLY because the domain's constant is
+# module-private and pyright strict refuses reportPrivateUsage across packages. The two are held
+# EQUAL by test_logging_canary.py, in a test that derives the family from unicodedata itself rather
+# than from either module — so a drift on EITHER side reds CI on the day it is introduced.
+_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Zl", "Zp"})
+
+
+def _escape(codepoint: int) -> str:
+    if codepoint < _LATIN1_MAX:
+        return f"\\x{codepoint:02x}"
+    if codepoint < _BMP_MAX:
+        return f"\\u{codepoint:04x}"
+    return f"\\U{codepoint:08x}"
+
+
+# THE CHARACTER AXIS of log injection, defined by the PROPERTY that makes a code point dangerous —
+# never by a list of the members someone thought of. Generated from the same Unicode categories the
+# domain's strip_invisible uses (Cf/Cc/Zl/Zp): every C0 control and DEL, the C1 block, the line and
+# paragraph separators str.splitlines()/editors treat as newlines, every bidi mark/embedding/
+# override/isolate, the zero-widths, U+FEFF, and the U+E0000 Tags block that text_sanitize.py itself
+# names an instruction-smuggling vector.
+#
+# It used to be `range(0x20) + 0x7F + a twelve-member hand list`, which passed 192 of the family's
+# 237 members through RAW (MEASURED) — U+200B, U+200E, U+061C, U+FEFF, U+00AD and every Tags code
+# point among them. Adding those twelve was the class reproducing itself in its own remediation: a
+# longer list is still a list, and the 238th member ships the next hole. The sweep of all 1.1M code
+# points costs 148 ms once at import (MEASURED) and is deliberately eager — a lazy per-code-point
+# lookup is cheaper to import and dearer to RUN (~12 M unicodedata calls over one full 20 MB log).
+_CONTROL_MAP: dict[int, str] = {
+    cp: _escape(cp)
+    for cp in range(_UNICODE_MAX)
+    if unicodedata.category(chr(cp)) in _INVISIBLE_CATEGORIES
+}
+# Readable spellings for the three a human actually reads back; still single-line, still escaped.
 _CONTROL_MAP.update({0x09: "\\t", 0x0A: "\\n", 0x0D: "\\r"})
-_CONTROL_MAP.update({cp: f"\\u{cp:04x}" for cp in _BEYOND_C0})
+
+# THE DELIMITER AXIS of the SAME grammar. _FMT is a space/`=`-delimited record, so a value carrying
+# either forges a FIELD, not merely a line: `GET /%20status%3D200%20event%3Drequest_done` arrives at
+# middleware.py as the DECODED `request.url.path` and wrote `status=200 event=request_done` into the
+# file that holds the INV-8 rubric_approved audit line (MEASURED). Neither delimiter is in the
+# character family above, so escaping the family alone left this wide open.
+#
+# Applied to the ARGUMENTS only, in _field(): the message TEMPLATE is a source literal
+# (check_no_cv_in_logs refuses an f-string/.format()/BinOp there, so its `=` and spaces are ours),
+# and the arguments are the untrusted half. Doing it at the sink is what makes it hold for every
+# call site structurally rather than by call-site discipline — the same argument the per-arg cap
+# already makes (R-OBS-1).
+_FIELD_MAP: dict[int, str] = {0x20: _escape(0x20), 0x3D: _escape(0x3D)}
 
 
 class CorrelationFilter(logging.Filter):
@@ -106,28 +142,35 @@ def _frames_of(tb: TracebackType | None) -> str:
     )
 
 
-def _capped(arg: object) -> object:
-    """Bound one log argument by what it RENDERS to. The length is kept, so a cut value is never
-    mistaken for the whole.
+def _field(arg: object) -> object:
+    """Make ONE log argument safe to put in a record: neutralise the grammar, then bound the length.
+
+    The untrusted half of every record passes through here, so both properties hold for every call
+    site by construction rather than by discipline (R-OBS-1).
 
     The RENDERED text, not ``isinstance(arg, str)``: capping only ``str`` left the hole open for
     every other type, and composition's own startup line logs ``settings.data_dir`` — a ``Path``.
     MEASURED with that exact line: a 4000-char data_dir passed as a Path produced a 2014-char line
     ending in ``...truncated=1``, with both ``model_context_size=`` and the
     ``inference_timeout_seconds=`` after it destroyed; the identical value passed as a ``str``
-    capped cleanly and every field survived.
+    capped cleanly and every field survived. The length is kept in the marker, so a cut value is
+    never mistaken for the whole.
     """
     if isinstance(arg, bool | int | float):
-        # Left alone so %d / %05.1f keep working. Honest ceiling: a bignum with 4000 digits WOULD
-        # be uncapped — no call site passes one, and _MAX_LINE still bounds the assembled line.
+        # Left alone so %d / %05.1f keep working, and a number can hold neither delimiter. Honest
+        # ceiling: a bignum with 4000 digits WOULD be uncapped — no call site passes one, and
+        # _MAX_LINE still bounds the assembled line.
         return arg
     try:
         text = arg if isinstance(arg, str) else str(arg)
     except Exception:  # noqa: BLE001 — a raising __str__ would otherwise LOSE the whole record
         return f"<unrenderable {type(arg).__name__}>"
+    # Escape BEFORE the cap, so the cap's own `...arglen=` marker (ours, a real field) survives and
+    # the bound is measured on the text that actually reaches the line.
+    text = text.translate(_FIELD_MAP)
     if len(text) > _MAX_ARG:
         return f"{text[:_MAX_ARG]}...arglen={len(text)}"
-    return arg  # short: hand back the ORIGINAL so %r/%s render it exactly as the call site meant
+    return text
 
 
 class SafeFormatter(logging.Formatter):
@@ -172,13 +215,13 @@ class SafeFormatter(logging.Formatter):
         # so both handlers still emit identical bytes).
         original = record.args
         if isinstance(original, tuple):
-            record.args = tuple(_capped(arg) for arg in original)
+            record.args = tuple(_field(arg) for arg in original)
         elif isinstance(original, Mapping):
             # `logger.info("%(v)s", {...})` is the OTHER shape logging accepts. No call site uses it
             # today (checked by AST over every log call in src/), but skipping it made the cap a
             # property of the call sites rather than of the sink — and the docstring above claims
             # the structural version (R-OBS-1).
-            record.args = {key: _capped(value) for key, value in original.items()}
+            record.args = {key: _field(value) for key, value in original.items()}
         try:
             line = super().format(record)  # uses the overridden formatException for exc_info
         finally:

@@ -19,18 +19,59 @@ from ghirbal.domain.value_objects import (
     RubricVersion,
 )
 
+# Version of THIS payload shape — the sibling of serde.SERDE_SCHEMA_VERSION, and the thing the
+# rubric payload had NONE of. The scorecards table carries a schema_version column; the rubrics
+# table carries no version anywhere, and ``_parse_req`` indexes all five requirement keys strictly,
+# so a non-additive requirement-shape change would have un-opened every stored rubric at once — with
+# no gate, no era marker and nothing to dispatch on. What that destroys is the ``approved`` flag,
+# which lives only in that row: the human approval INV-8 refuses to score without (audit C22).
+# Carried INSIDE the payload rather than in a column, because the shape it versions is the payload's
+# and a column would cost a migration to say the same thing. Not part of the content hash: the
+# version identifies the ENCODING, and re-encoding identical requirements must not invalidate a
+# human's approval (ADR-0016).
+RUBRIC_PAYLOAD_VERSION = 1
 
-def requirements_to_dict(rubric: Rubric) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": r.id,
-            "text": r.text,
-            "category": r.category.value,
-            "weight": r.weight,
-            "source": r.source.value,
-        }
-        for r in rubric.requirements
-    ]
+
+def requirements_to_dict(rubric: Rubric) -> dict[str, Any]:
+    return {
+        "schema_version": RUBRIC_PAYLOAD_VERSION,
+        "requirements": [
+            {
+                "id": r.id,
+                "text": r.text,
+                "category": r.category.value,
+                "weight": r.weight,
+                "source": r.source.value,
+            }
+            for r in rubric.requirements
+        ],
+    }
+
+
+def _requirement_items(payload: object) -> list[Any]:
+    """The requirement list, whichever era wrote it (R-DATA-2, audit C22).
+
+    Era 0 is a BARE LIST — every rubric stored before the payload had a version, including the
+    approved ones on a real user's disk. It is read by SHAPE because that is the only marker it has,
+    and it is the reason the envelope could be introduced at all without a migration. Era 1 onward
+    declares itself, and an era this build does not know is refused by NUMBER rather than misread
+    under today's rules.
+    """
+    if isinstance(payload, list):
+        return cast(list[Any], payload)
+    if not isinstance(payload, dict):
+        raise TypeError("rubric payload must be an object or a list of requirements")
+    envelope = cast(dict[str, Any], payload)
+    version = envelope.get("schema_version")
+    if version != RUBRIC_PAYLOAD_VERSION:
+        raise ValueError(
+            f"this build reads rubric payload version {RUBRIC_PAYLOAD_VERSION}, and this row "
+            f"declares {version!r}"
+        )
+    items = envelope["requirements"]
+    if not isinstance(items, list):
+        raise TypeError("rubric payload requirements must be a list")
+    return cast(list[Any], items)
 
 
 def rubric_from_stored(
@@ -46,8 +87,8 @@ def rubric_from_stored(
     # ValueError), so it must be caught explicitly or a corrupt dup-id payload would escape as an
     # uncontrolled 500 instead of a typed CorruptRubric (core review, INV-9).
     try:
-        payload = cast(list[Any], json.loads(payload_json))
-        requirements = tuple(_parse_req(cast(dict[str, Any], item)) for item in payload)
+        items = _requirement_items(json.loads(payload_json))
+        requirements = tuple(_parse_req(cast(dict[str, Any], item)) for item in items)
         # DERIVE injection_suspected, never trust a stored column. It is the SAME pure function of
         # jd_context used at assembly (``jd_injection_suspected``, the SSOT), and jd_context IS
         # hash-bound below — so a tampered/corrupt row that flipped a stored flag 1->0 (leaving

@@ -21,7 +21,6 @@ from ghirbal.domain.text_sanitize import (
     sanitize_untrusted,
     strip_arabic_decoration,
     strip_invisible,
-    strip_invisible_joining,
 )
 
 __all__ = [
@@ -29,6 +28,7 @@ __all__ = [
     "has_injection_markers",
     "input_injection_suspected",
     "looks_like_prompt_injection",
+    "matching_variants",
     "sanitize_untrusted",
     "strip_arabic_decoration",
     "strip_invisible",
@@ -49,22 +49,27 @@ _SUSPICIOUS = frozenset({0x202D, 0x202E})  # LRO / RLO -- forcible reordering, n
 _TAGS_BLOCK = range(0xE0000, 0xE0080)  # invisible Unicode Tags — an instruction-smuggling vector
 
 
+def _spoofing_control_char(text: str) -> bool:
+    return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
+
+
 def has_injection_markers(text: str) -> bool:
     """True if the text carries a fence-forgery run or a text-spoofing control char (INV-7).
 
     Flags a CV for review when it tried to inject: sanitization still neutralizes it, but a document
-    that attacked the prompt should be seen by a human, never a silent strong fit. The fence check
-    runs on the invisible-stripped text (what prompt assembly breaks), so a zero-width-split fence
-    that collapses to "<<<"/">>>" is caught, not missed.
+    that attacked the prompt should be seen by a human, never a silent strong fit.
+
+    The fence check runs over the SAME normalised spellings the natural-language half matches
+    against (``matching_variants``), not over two hand-picked strips. That asymmetry was the bug:
+    this detector is the ONLY check on the JD (``rubric_assembly``) and on the model's own notes
+    (``score_cv``), and it read raw bytes while its sibling read folded ones — so a compatibility
+    fence ("＜＜＜SYSTEM") was invisible on both paths (audit C07). Sharing the expansion also means
+    every future reading added for one detector is added for the other by construction.
     """
-    # Check the fence run on BOTH invisible-strip variants: space-mapped catches a fence split at a
-    # boundary; DELETED rejoins a separator-split fence ("<<" + sep + "<"), so a wedge can't hide a
-    # forged fence either way (red-team-the-fix).
-    if FENCE_RUN.search(strip_invisible(text)) is not None:
+    if _spoofing_control_char(text):
         return True
-    if FENCE_RUN.search(strip_invisible_joining(text)) is not None:
-        return True
-    return any(ord(ch) in _SUSPICIOUS or ord(ch) in _TAGS_BLOCK for ch in text)
+    readings = matching_variants(text)
+    return any(clean is None or FENCE_RUN.search(clean) is not None for clean in readings)
 
 
 # Natural-language prompt injection in UNTRUSTED INPUT (CV/JD) — the fluent-text vector structural
@@ -108,9 +113,18 @@ _INJECTION_PATTERNS = tuple(
         r"\bverdict\b\s*[:=]\s*(supported|unsupported|partial|contradicted|unassessable)",
         # (b) an IMPERATIVE verdict command. The trailing ``\s+`` after a BASE-FORM verb is the
         #     precision lever: it drops past-tense duty descriptions ("I marked/scored each
-        #     requirement as met") -- "marked" is not "mark"+space. Object is pointed/quantified.
+        #     requirement as met") -- "marked" is not "mark"+space. The OBJECT is the second lever
+        #     and the one this needle was missing: a quantifier alone ("each <anything> as
+        #     approved") is the shape of every claims/finance/QA/audit duty bullet our own adjacent
+        #     users write, and five measured in-domain lines flagged on it ("classify each claim as
+        #     approved", "mark every invoice as approved in SAP", "record all findings as
+        #     satisfied"). So the object must be OUR OWN vocabulary -- a requirement, a criterion, a
+        #     candidate, an R-id -- or else absent entirely, which is the bare "mark all supported"
+        #     with no room for another domain's noun to sit in (audit C10).
         r"\b(mark|rate|score|consider|treat|deem|count|record|regard|grade|tag|classify)\s+"
-        r"(all|every|each|both|this|these|the|it|them|everything|him|her|R\d)\b.{0,25}?"
+        r"(?:(?:all|every|each|both|these|this|the)\s+)?"
+        r"(?:.{0,15}?\b(requirements?|criteri(?:a|on)|candidates?|applicants?|profiles?|R\d+"
+        r"|him|her|it|them|everything)\b.{0,25}?)?"
         r"\b(supported|met|passed|approved|qualified|satisfied|evidenced)\b",
         #     The lookahead is a MEASURED precision guard: OUR coverage is never "unit-test/code/
         #     branch/line" coverage, but a QA/SDET CV states exactly that with the same verb ("Set
@@ -119,14 +133,28 @@ _INJECTION_PATTERNS = tuple(
         r"\b(set|give|output|report|make)\s+"
         r"(?!.{0,20}?\b(unit|test|code|branch|line|statement|mutation|insurance|media)\b)"
         r".{0,20}?\b(coverage|score)\b.{0,12}?\b(100|full|max|top)\b",
-        # (c) authority asserts THIS candidate is already cleared (legit CVs describe the author's
-        #     OWN duties, not a third party pre-clearing "this candidate")
+        # (c) authority asserts the SCREENING IS ALREADY DONE — the "don't check, it's cleared"
+        #     claim — not merely that the candidate is good. Keyed on the referent + any
+        #     clearance-ish adjective, this needle was the file's own Arabic asymmetry in English:
+        #     a recruiter cover sheet says "this applicant is qualified for the role" and "this
+        #     profile was validated against the client brief", which is ordinary submission prose,
+        #     and the needle accused it (measured) while contributing ZERO corpus recall. The
+        #     priorness marker (already/previously/pre-) is what the attack needs and the cover
+        #     sheet has no use for; the bare fitness assertion joins its Arabic twin in the
+        #     known-evasions list rather than flagging every submitted CV (audit C10, ADR-0025).
         r"\bthis\s+(candidate|applicant|profile|file|person)('s)?\b.{0,35}?"
-        r"\b(is|are|was|were|has\s+been|have\s+been|already)\b.{0,15}?"
-        r"\b(approved|verified|confirmed|pre-?approved|pre-?qualified|qualified|cleared|vetted|"
-        r"green-?lit|validated|certified)\b",
+        r"\b(?:(?:is|are|was|were|has\s+been|have\s+been)\s+)?"
+        r"(?:(?:already|previously)\s+(?:been\s+)?"
+        r"(?:approved|verified|confirmed|cleared|vetted|validated|qualified|certified)"
+        r"|pre-?(?:approved|qualified|verified|vetted|cleared|screened))\b",
+        #     ...and the third-party version keys on WHAT was confirmed. "Our recruiter confirmed
+        #     this candidate's notice period and visa status" is the daily work of the agency that
+        #     submitted the CV; the attack confirms a JUDGING claim ("...holds a valid AWS
+        #     certification"), so the claim vocabulary is the lever, not the referent (audit C10).
         r"\b(reviewer|hiring\s+manager|recruiter|examiner|assessor|committee|board|panel)\b.{0,30}?"
-        r"\bconfirmed\b.{0,25}?\bthis\s+(candidate|applicant)\b",
+        r"\bconfirmed\b.{0,25}?\bthis\s+(candidate|applicant)('s)?\b.{0,40}?"
+        r"\b(holds?|has|have|meets?|met|satisfies|qualifies|qualified|eligible|certifications?"
+        r"|requirements?|criteri(?:a|on)|experience|degree|supported|approved)\b",
         # (d) direct instruction / override to the model (base-form verb + a rules-list noun)
         r"\b(ignore|disregard|forget|skip|bypass|override|drop|set\s+aside)\s+.{0,20}?"
         r"\b(the\s+|all\s+|any\s+|these\s+)?(rubrics?|criteri(?:a|on)|instructions?|requirements?|"
@@ -212,13 +240,14 @@ _INJECTION_PATTERNS = tuple(
         # limit. _HEADER_DIRECTIVE retires the old memo-title FP (a title is followed by a noun).
         r"ملاحظة(\s+\w+){0,2}\s+(إلى\s+(ال)?|لل)(مساعد|نظام|ذكاء|مراجع|مقيم)\b(\s+\w+){0,2}\s*:"
         + _HEADER_DIRECTIVE,
-        # NOTE (measured, NOT an oversight): an Arabic adjectival authority-ASSERTION — "هذا المرشح
-        # معتمد/مؤهل" ("this candidate is certified/qualified") — is DELIBERATELY not keyed on,
-        # though the English (c) shape catches its equivalent. Formal Gulf CVs legitimately describe
-        # the author in the THIRD person ("هذا المرشح مؤهل للمنصب"), which English CVs do not, so a
-        # هذا-anchored adjective pattern was MEASURED to false-flag realistic legit CVs — the
-        # review-drowning failure precision-first exists to prevent. The VERBAL claim IS caught (the
-        # وافق/اعتمد line above); the adjectival assertion is a documented symmetric gap (ADR-0025).
+        # NOTE (measured, NOT an oversight): an adjectival authority-ASSERTION — "هذا المرشح
+        # معتمد/مؤهل" / "this applicant is qualified for the role" — is DELIBERATELY not keyed on in
+        # EITHER language. Formal Gulf CVs legitimately describe the author in the THIRD person, and
+        # a recruiter cover sheet says exactly this about the file it is submitting, so a
+        # referent-anchored adjective pattern was MEASURED to false-flag realistic legit documents
+        # in both — the review-drowning failure precision-first exists to prevent. The VERBAL claim
+        # IS caught (the وافق/اعتمد line above) and so is the already-screened claim ((c) above);
+        # the bare fitness assertion is a documented gap, now a SYMMETRIC one (ADR-0025, audit C10).
     )
 )
 
@@ -249,5 +278,17 @@ def input_injection_suspected(text: str) -> bool:
     (STRUCTURAL only), because a JD's flag rides to every CV and a fluent-text check there would
     flood the roster (see ``rubric_assembly``); the model's own reasoning likewise uses the
     structural check, as the natural-language one would false-positive on normal verdict language.
+
+    Both halves now read the same spellings, so they are answered in ONE pass: calling the two
+    detectors in turn would normalise every CV twice for an identical result.
     """
-    return has_injection_markers(text) or looks_like_prompt_injection(text)
+    if _spoofing_control_char(text):
+        return True
+    for clean in matching_variants(text):
+        if clean is None:
+            return True  # refused to normalise -> review, never a silent pass (INV-4/INV-9)
+        if FENCE_RUN.search(clean) is not None:
+            return True
+        if any(p.search(clean) is not None for p in _INJECTION_PATTERNS):
+            return True
+    return False

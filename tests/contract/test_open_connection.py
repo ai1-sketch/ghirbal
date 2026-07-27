@@ -26,6 +26,7 @@ import pytest
 from ghirbal.adapters.outbound.persistence import connection as C
 from ghirbal.adapters.outbound.persistence import migrations as M
 from ghirbal.adapters.outbound.persistence.connection import MigrationError, open_connection
+from ghirbal.adapters.outbound.persistence.database import Database
 
 
 def test_the_wal_switch_rides_out_a_racing_conversion_lock(tmp_path: Path) -> None:
@@ -68,14 +69,14 @@ def test_refuses_to_open_a_schema_newer_than_this_build(tmp_path: Path) -> None:
     # corrupt real scorecard data — the app must refuse. This was the ONLY refusal path with zero
     # coverage; freeze a valid, fully-migrated DB, then bump its recorded version past this build.
     db = tmp_path / "newer.db"
-    open_connection(db).close()  # a real DB: every migration applied, checksums valid
+    open_connection(Database(db)).close()  # a real DB: every migration applied, checksums valid
     forged = sqlite3.connect(db)
     forged.execute("UPDATE schema_meta SET version = ? WHERE id = 0", (M.SCHEMA_VERSION + 1,))
     forged.commit()
     forged.close()
 
     with pytest.raises(MigrationError, match="newer than this build"):
-        open_connection(db)
+        open_connection(Database(db))
 
     # The refusal touches nothing: the recorded version is left exactly as forged, not downgraded.
     after = sqlite3.connect(db)
@@ -91,7 +92,7 @@ def test_the_open_policy_pins_every_pragma_it_declares(tmp_path: Path) -> None:
     # whole justification is "so a build/env change can't silently weaken it" was protected by
     # nothing. Pin the policy, not a third of it: durability (R-DATA-3), contention, and the
     # PII pragmas that make DELETE /scorecard an erasure rather than a hide (R-PII-1).
-    conn = open_connection(tmp_path / "policy.db")
+    conn = open_connection(Database(tmp_path / "policy.db"))
     pragmas = {
         "journal_mode": "wal",
         "synchronous": 2,  # FULL — fsync per commit
@@ -125,7 +126,7 @@ def test_every_refusal_names_the_wal_siblings_not_just_the_db_file(tmp_path: Pat
     conn.close()
 
     with pytest.raises(MigrationError) as error:
-        open_connection(db)
+        open_connection(Database(db))
     assert "-wal" in str(error.value)
 
 
@@ -135,7 +136,7 @@ def test_a_damaged_database_at_the_current_version_is_refused_on_open(tmp_path: 
     # at an arbitrary later read (red-team). Damage a DATA page — the schema still reads perfectly,
     # which is exactly why this shape used to sail through — so the open must now refuse (INV-4).
     db = tmp_path / "malformed.db"
-    conn = open_connection(db)
+    conn = open_connection(Database(db))
     for index in range(200):
         conn.execute(
             "INSERT INTO scorecards VALUES (?, ?, 'now', 1, 0, 50.0, ?, 'local')",
@@ -153,7 +154,7 @@ def test_a_damaged_database_at_the_current_version_is_refused_on_open(tmp_path: 
     reader.close()
 
     with pytest.raises(MigrationError, match="quick check failed"):
-        open_connection(db)
+        open_connection(Database(db))
 
 
 def test_a_database_that_cannot_be_opened_at_all_is_a_typed_refusal(tmp_path: Path) -> None:
@@ -163,13 +164,13 @@ def test_a_database_that_cannot_be_opened_at_all_is_a_typed_refusal(tmp_path: Pa
     as_directory = tmp_path / "ghirbal.db"
     as_directory.mkdir()
     with pytest.raises(MigrationError, match="could not open the database"):
-        open_connection(as_directory)
+        open_connection(Database(as_directory))
 
 
 @pytest.fixture
 def read_only_database(tmp_path: Path) -> Iterator[Path]:
     db = tmp_path / "readonly.db"
-    open_connection(db).close()
+    open_connection(Database(db)).close()
     os.chmod(db, stat.S_IREAD)
     yield db
     os.chmod(db, stat.S_IWRITE | stat.S_IREAD)  # or tmp_path cleanup fails on Windows
@@ -182,7 +183,7 @@ def test_a_read_only_database_is_refused_before_a_batch_is_wasted(read_only_data
     # batch, and only discovered at save that nothing could be stored (red-team). Fail at second
     # zero instead, with the one thing the operator needs to know (INV-4).
     with pytest.raises(MigrationError, match="read-only"):
-        open_connection(read_only_database)
+        open_connection(Database(read_only_database))
 
 
 def test_a_rival_write_lock_during_the_upgrade_is_a_typed_refusal(tmp_path: Path) -> None:
@@ -191,7 +192,7 @@ def test_a_rival_write_lock_during_the_upgrade_is_a_typed_refusal(tmp_path: Path
     # no guidance — one call after _switch_to_wal was hardened for the SAME condition (red-team,
     # two-process). A caller must be able to catch a single MigrationError (R-ARCH-2, R-CODE-3).
     db = tmp_path / "contended.db"
-    open_connection(db).close()
+    open_connection(Database(db)).close()
     forge = sqlite3.connect(db)  # roll the recorded version back so an upgrade is genuinely pending
     checksums = "\n".join(M._checksum(m) for m in M._MIGRATIONS[: M.SCHEMA_VERSION - 1])
     forge.execute(
@@ -224,14 +225,14 @@ def test_an_invalid_stored_schema_version_is_a_typed_refusal(
     # verify nothing at all and then bricked the DB with a permanent raw "duplicate column name"
     # (red-team). Validate, never coerce (R-DATA-1, INV-9).
     db = tmp_path / f"forged-{forged}.db"
-    open_connection(db).close()
+    open_connection(Database(db)).close()
     forge = sqlite3.connect(db)
     forge.execute("UPDATE schema_meta SET version = ? WHERE id = 0", (forged,))
     forge.commit()
     forge.close()
 
     with pytest.raises(MigrationError, match="invalid schema version"):
-        open_connection(db)
+        open_connection(Database(db))
 
 
 def test_ghirbal_tables_with_no_recorded_version_are_refused_not_re_migrated(
@@ -241,11 +242,11 @@ def test_ghirbal_tables_with_no_recorded_version_are_refused_not_re_migrated(
     # non-idempotent ALTER TABLE ADD COLUMN raised "duplicate column name" on this and every future
     # open, forever, with no guidance. Refuse ONCE, actionably (R-DATA-1).
     db = tmp_path / "zeroed.db"
-    open_connection(db).close()
+    open_connection(Database(db)).close()
     forge = sqlite3.connect(db)
     forge.execute("DROP TABLE schema_meta")
     forge.commit()
     forge.close()
 
     with pytest.raises(MigrationError, match="records no schema version"):
-        open_connection(db)
+        open_connection(Database(db))

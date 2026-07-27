@@ -22,6 +22,7 @@ from ghirbal.adapters.outbound.persistence.connection import (
     MigrationError,
     open_connection,
 )
+from ghirbal.adapters.outbound.persistence.database import Database
 from ghirbal.adapters.outbound.persistence.rubric_serde import requirements_to_dict
 from ghirbal.adapters.outbound.persistence.sqlite_rubric_store import SqliteRubricStore
 from ghirbal.application.use_cases.rubric_inputs import must_have_drafts
@@ -106,7 +107,7 @@ def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None
     db = tmp_path / "old.db"
     _freeze_at_v2(db)
 
-    conn = open_connection(db)  # runs apply_migrations
+    conn = open_connection(Database(db))  # runs apply_migrations
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
     assert version == M.SCHEMA_VERSION == 6
@@ -121,7 +122,7 @@ def test_v2_database_upgrades_to_latest_with_rows_intact(tmp_path: Path) -> None
 
 
 def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
-    conn = open_connection(tmp_path / "fresh-v4.db")
+    conn = open_connection(Database(tmp_path / "fresh-v4.db"))
 
     version = conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0]
     assert version == M.SCHEMA_VERSION == 6
@@ -139,7 +140,7 @@ def test_a_fresh_database_has_the_v4_owner_columns(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("bad_approval", [-1, 2])
 def test_v6_approval_check_accepts_only_zero_or_one(tmp_path: Path, bad_approval: int) -> None:
-    conn = open_connection(tmp_path / f"approval-{bad_approval}.db")
+    conn = open_connection(Database(tmp_path / f"approval-{bad_approval}.db"))
     insert = (
         "INSERT INTO rubrics "
         "(version, approved, created_at, payload_json, jd_context, injection_suspected, owner_key) "
@@ -187,7 +188,7 @@ def test_v3_rows_are_backfilled_with_the_local_owner(tmp_path: Path) -> None:
     db = tmp_path / "v3.db"
     _freeze_at_v3(db)
 
-    conn = open_connection(db)
+    conn = open_connection(Database(db))
 
     assert conn.execute("SELECT owner_key FROM scorecards WHERE id = 'card-1'").fetchone() == (
         LOCAL_OWNER,
@@ -269,7 +270,7 @@ def test_a_crash_mid_upgrade_rolls_back_so_the_database_is_never_bricked(
     )
     rolled_back.close()
 
-    conn = open_connection(db)
+    conn = open_connection(Database(db))
     assert conn.execute("SELECT version FROM schema_meta WHERE id = 0").fetchone()[0] == 6
     assert conn.execute(
         "SELECT approved FROM rubrics WHERE version = ?", (rubric.version,)
@@ -311,7 +312,7 @@ def test_a_versioned_db_missing_its_checksums_is_refused_not_upgraded_blindly(
     # Every refuse-to-open path raises the one typed MigrationError, not a bare RuntimeError, so a
     # caller catches ONE category (R-CODE-3, R-ARCH-2).
     with pytest.raises(MigrationError, match="checksums are missing"):
-        open_connection(db)
+        open_connection(Database(db))
 
 
 def test_a_failed_open_does_not_leak_a_lock_on_the_database_file(
@@ -331,7 +332,7 @@ def test_a_failed_open_does_not_leak_a_lock_on_the_database_file(
     monkeypatch.setattr(shutil, "disk_usage", _no_free_space)
 
     with pytest.raises(MigrationError) as excinfo:
-        open_connection(db)
+        open_connection(Database(db))
     assert "free disk space and retry" in str(excinfo.value)
 
     # PLATFORM-INDEPENDENT proof (red-team): the unlink below only detects the leak on Windows

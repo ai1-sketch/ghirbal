@@ -15,7 +15,6 @@ against the declared fields before Pydantic resolves their values.
 
 from __future__ import annotations
 
-import math
 import os
 from collections.abc import Mapping
 from contextlib import suppress
@@ -25,7 +24,7 @@ from urllib.parse import urlparse
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from ghirbal.bootstrap import _winnet
+from ghirbal.bootstrap import _winnet, cross_limits
 from ghirbal.domain.limits import LOOPBACK_HOSTS, MAX_BATCH_DECODED_BYTES, MAX_CV_BYTES
 from ghirbal.domain.value_objects import ZERO_SHA256
 
@@ -38,16 +37,16 @@ _LOOPBACK = frozenset(LOOPBACK_HOSTS)
 _MAX_PORT = 65535
 _SHA256_HEX_LEN = 64  # a SHA-256 digest is 64 hex chars
 _MAX_MODEL_ID_LEN = 128
-# Real ranges, not sign tests — both ends MEASURED: 1e-300 clamps to a 1 ns socket timeout so every
-# inference 503s in 15 ms; >= 1e7 s makes socket.settimeout raise an UNTYPED OverflowError (escaping
-# the typed fail-closed contract, INV-4), and a Windows Popen.wait timeout at a multiple of 2**32 ms
-# wraps to ZERO so every parse "times out" instantly.
-_SECONDS_FLOOR = 0.5
-_SECONDS_CEILING = 3600.0
 # max_cv_bytes over the aggregate batch budget is unreachable config that also lets ONE legal CV 413
 # a whole batch; under ~4 KB every upload becomes a review row. `-c 1` starts cleanly, answers
 # /health 200, and truncates every prompt — ADR-0022 §9 measured 32768.
-_BOUNDS = {"max_cv_bytes": (4096, MAX_BATCH_DECODED_BYTES), "model_context_size": (2048, 131072)}
+# min_gpu_free_mib: 0 would offload to any device that reports itself (including a 0-MiB stub);
+# 1 TiB is past any consumer GPU, so a fat-fingered value can't silently mean "never use the GPU".
+_BOUNDS = {
+    "max_cv_bytes": (4096, MAX_BATCH_DECODED_BYTES),
+    "model_context_size": (2048, 131072),
+    "min_gpu_free_mib": (256, 1_048_576),
+}
 # GHIRBAL_ names the APP does not own — see _reject_unknown_ghirbal_env.
 _RESERVED_ENV_PREFIX = "GHIRBAL_DEV_"  # reserved for test tooling; never read by the app
 _TOOLING_ENV_VARS = frozenset({"GHIRBAL_CLASSIFIER_SET"})  # tests/classifier_eval + WIZARD plan
@@ -116,6 +115,15 @@ class Settings(BaseSettings):
     model_port: int = 18080  # loopback port for the managed llama-server (distinct from `port`)
     gpu_policy: str = "auto"  # auto | cpu | gpu — CPU-first, auto-offload to a GPU (R-RUN-2)
     gpu_device: str = ""  # optional device-name substring to force (e.g. "RTX") when auto mispicks
+    # Free-VRAM a device must have before `auto` will offload to it. A SETTINGS field, because it
+    # lived only as a supervisor constructor default while `_reject_unknown_ghirbal_env` actively
+    # REFUSED `GHIRBAL_MIN_GPU_FREE_MIB` — an operator whose 4 GB default mispicks (a 2 GB iGPU
+    # beside a busy dGPU, a model larger than the budget assumes) had a knob named nowhere and
+    # settable nowhere (red-team). HONEST CEILING, not a silent gap: 4096 is still not DERIVED from
+    # the model file size + the KV cache `model_context_size` sizes; deriving it needs a measured
+    # bytes-per-token figure this repo does not have, and inventing one would be a number nobody
+    # could defend (H-3). The operator override is the answer until it is measured.
+    min_gpu_free_mib: int = 4096
     # 32768: measured to hold the JD context + 84 CV blocks + the reasoning pass with room to spare,
     # at +170 MB of KV cache over 8192 — a rounding error on a laptop (ADR-0022 §9; _BOUNDS).
     model_context_size: int = 32768
@@ -164,7 +172,7 @@ class Settings(BaseSettings):
             raise ValueError(f"data_dir is on a network drive (INV-1, R-DATA-3); got {value!r}")
         return value  # remaining ceiling: remote-AFTER-validation, and non-Windows remote mounts
 
-    @field_validator("max_cv_bytes", "model_context_size")
+    @field_validator("max_cv_bytes", "model_context_size", "min_gpu_free_mib")
     @classmethod
     def _bounded_int(cls, value: int, info: ValidationInfo) -> int:
         # One RANGE check for both budgets (see _BOUNDS); info.field_name keeps each message
@@ -181,14 +189,9 @@ class Settings(BaseSettings):
     )
     @classmethod
     def _bounded_seconds(cls, value: float, info: ValidationInfo) -> float:
-        # One body for all three time budgets. Zero/negative/NaN/inf were already refused; so are
-        # the positive values one epsilon either side of usable (see _SECONDS_FLOOR/_CEILING).
-        if not math.isfinite(value) or not _SECONDS_FLOOR <= value <= _SECONDS_CEILING:
-            raise ValueError(
-                f"{info.field_name} must be {_SECONDS_FLOOR}..{_SECONDS_CEILING} seconds "
-                f"(R-CFG-1, R-SEC-2); got {value!r}"
-            )
-        return value
+        # One body for all three time budgets; the range lives in cross_limits beside the queueing
+        # relationship that reads the same floor, so the two can never disagree.
+        return cross_limits.bounded_seconds(value, str(info.field_name))
 
     @field_validator("inference_model_id")
     @classmethod
@@ -290,62 +293,22 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _distinct_ports(self) -> Settings:
-        # `model_port` is BOUND only when the managed llama-server runs (model_path set); it then
-        # collides with the web server's `port` at bind time (the second server fails to start).
-        # Catch that as a clean startup error, not a confusing late crash (R-CFG-1, R-RUN-2). With
-        # no managed server model_port is never bound, so an equal value is harmless — a config
-        # using the fake backend or a bring-your-own inference_url must NOT be false-rejected.
-        if self.model_path and self.port == self.model_port:
-            raise ValueError(f"port and model_port must differ (R-CFG-1); both are {self.port}")
-        # The same hazard through the OTHER inference path, left open: GET /health calls
-        # backend.health(), which GETs {inference_url}/health — aimed at our OWN port that RECURSES,
-        # each nested call parking an anyio worker for the full inference wall (measured: ~31 nested
-        # self-requests per probe). /health is credential-exempt, so any open page can fire it.
-        if self.inference_url and urlparse(self.inference_url).port == self.port:
-            raise ValueError(
-                f"inference_url must not point at the web port {self.port}: /health would "
-                f"recurse into itself (R-CFG-1, R-SEC-2)"
-            )
-        return self
+    def _cross_limits(self) -> Settings:
+        """ONE validator holding EVERY relationship between two settings (R-CFG-1, C39).
 
-    @model_validator(mode="after")
-    def _managed_runtime_needs_llama_dir(self) -> Settings:
-        """A managed model runtime set without its llama-server builds is half-configured.
+        The relationships themselves live in ``cross_limits.CROSS_LIMITS`` as a named list, not as
+        four hand-written validators here: a knob checked only against a predicate of its own can
+        still be guaranteed-broken in combination, and each of those breaks was found separately.
+        The list is the artifact — the drift test enumerates it, so adding a limit without adding
+        its relationship is a CI failure rather than the next report.
 
-        `model_path` is what __main__ uses to start + supervise a local llama-server; the supervisor
-        then finds the executable at `llama_dir / <backend> / llama-server.exe`. With `llama_dir`
-        empty that resolves to a CWD-relative `<backend>/llama-server.exe`, and the miss surfaces
-        only deep inside start() -- after it has probed the port and hashed the multi-GB GGUF -- as
-        a FileNotFoundError naming neither variable. Reject at startup instead (R-CFG-1, ADR-0021).
-
-        Directional, not both-or-neither (unlike _entailment_both_or_neither): `model_path` alone
-        gates the whole managed runtime, so a lone `llama_dir` starts no server and changes no
-        behaviour -- it is inert config, not the silent-wrong-behaviour shape INV-4 guards against.
+        ALL violations are reported, not the first: a half-configured install usually breaks more
+        than one relationship, and fixing them one restart at a time is the experience R-CFG-1 is
+        trying to prevent.
         """
-        if self.model_path and not self.llama_dir:
-            raise ValueError(
-                "model_path is set but llama_dir is empty: the managed llama-server needs both "
-                "(GHIRBAL_MODEL_PATH + GHIRBAL_LLAMA_DIR); set llama_dir to the directory holding "
-                "the cpu/ and vulkan/ llama-server.exe builds (R-CFG-1, ADR-0021)"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _entailment_both_or_neither(self) -> Settings:
-        """Half-configuring the grounding check is an error, never a silent no-op (ADR-0027).
-
-        Both empty is a legitimate choice: no checker, and the check is a pure no-op. But setting
-        ONE of the two states an intent to enable it, and honouring that with silence is the exact
-        failure INV-4 exists to forbid: a typo in one variable name would leave the app running,
-        looking healthy, scoring CVs, with the defense quietly off and nothing anywhere saying so.
-        Fail at startup, where a human is watching.
-        """
-        if bool(self.entailment_model_path) != bool(self.entailment_tokenizer_path):
-            raise ValueError(
-                "entailment_model_path and entailment_tokenizer_path must be set together "
-                "(ADR-0027); set both to enable the grounding check, or neither to disable it"
-            )
+        failures = cross_limits.violations(self)
+        if failures:
+            raise ValueError("; ".join(failures))
         return self
 
     @property

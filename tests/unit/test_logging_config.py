@@ -202,7 +202,7 @@ def test_rotation_survives_a_reader_lock_without_destroying_history(
 
 
 def test_a_dead_log_file_is_reported_not_swallowed(
-    tmp_path: Path, _isolate_root_logging: None
+    tmp_path: Path, _isolate_root_logging: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # delay=True defers the first open to the first record, so an unopenable sink (a directory
     # squatting the path, a deny-write ACL, a full disk) surfaced NOWHERE: configure_logging
@@ -212,6 +212,28 @@ def test_a_dead_log_file_is_reported_not_swallowed(
     (tmp_path / "logs" / "ghirbal.log").mkdir()  # a directory squats on the log FILE path
     configure_logging(Settings(data_dir=tmp_path))
     assert logging.getLogger().handlers  # stderr logging still installed
+    # ...and the REPORT this test is named for. Asserting only that handlers exist passed with the
+    # report deleted (mutation audit P53) — the test checked everything except its own subject.
+    assert "log_file_unavailable" in capsys.readouterr().err
+
+
+def test_an_emit_failure_reaches_stderr_instead_of_being_dropped(
+    tmp_path: Path, _isolate_root_logging: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # raiseExceptions=False makes the stdlib's handleError a NO-OP, which is how 485 of 500 records
+    # were dropped in total silence (red-team, MEASURED). The rotate() half of the fix is covered
+    # above; the emit half was covered nowhere, so gutting handleError back to a no-op was green.
+    configure_logging(Settings(data_dir=tmp_path))
+    handler = next(
+        h for h in logging.getLogger().handlers if isinstance(h, ResilientRotatingFileHandler)
+    )
+    log = logging.getLogger("ghirbal.emit")
+    log.warning("event=open_the_sink")  # delay=True: the first record is what opens the file
+    assert handler.stream is not None
+    handler.stream.close()  # the handle dies under us — an ejected data_dir, an AV quarantine
+    capsys.readouterr()
+    log.warning("event=after_the_handle_died")
+    assert "log_sink_degraded" in capsys.readouterr().err
 
 
 def test_the_sink_self_heals_a_vanished_log_directory(

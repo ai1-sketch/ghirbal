@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Callable
 from typing import Any, cast
 
 from ghirbal.domain.errors import CorruptScorecard
@@ -103,6 +104,43 @@ def scorecard_from_json(raw: str) -> Scorecard:
     return scorecard_from_dict(cast(dict[str, Any], data))
 
 
+class UnsupportedScorecardVersion(CorruptScorecard):
+    """A stored row is from ANOTHER ERA — intact, but not readable by this build (R-DATA-2, INV-4).
+
+    A SUBCLASS of CorruptScorecard on purpose: every existing handler keeps working (the row is
+    still unservable, and fail-closed is still the outcome), while the two cases stop sharing one
+    word. They are not the same event — damage means the operator's record is gone, an unsupported
+    version means the record is fine and the BUILD is wrong — and the product told the operator the
+    first thing when the second was true (audit C22).
+    """
+
+
+# Every payload era this build can read, keyed by the number the row declares. One entry today —
+# the point is that a second one is an ADDITION here, next to the era it parses.
+_PARSERS: dict[int, Callable[[str], Scorecard]] = {SERDE_SCHEMA_VERSION: scorecard_from_json}
+
+
+def scorecard_reader(schema_version: object) -> Callable[[str], Scorecard]:
+    """Pick the parser for a stored payload's DECLARED era — dispatch, not an equality gate.
+
+    ``if schema_version != SERDE_SCHEMA_VERSION: raise`` reads a version and then refuses to use it
+    for the one thing a version is for. Registering eras in ``_PARSERS`` means a future non-additive
+    shape is ADDED (R-ARCH-5, open/closed) rather than edited in, and the honest outcome for a
+    number this build does not know falls out of the lookup instead of being a second branch someone
+    must remember to write (audit C22).
+    """
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise CorruptScorecard(f"stored schema_version must be an integer, not {schema_version!r}")
+    reader = _PARSERS.get(schema_version)
+    if reader is None:
+        raise UnsupportedScorecardVersion(
+            f"this build reads scorecard payload version(s) {sorted(_PARSERS)}, and this row "
+            f"declares {schema_version}; the record is intact — open it with the build that "
+            "wrote it"
+        )
+    return reader
+
+
 def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
     try:
         return _parse(data)
@@ -111,6 +149,17 @@ def scorecard_from_dict(data: dict[str, Any]) -> Scorecard:
 
 
 def _parse(data: dict[str, Any]) -> Scorecard:
+    """Read a stored payload. RECORDED LIMIT: ``provenance.rubric_version`` is not RESOLVED here.
+
+    It is the whole of INV-6 comparability — "these two candidates were judged against the same
+    approved rubric" — and this boundary only proves it is a well-formed string. A card may
+    therefore name a rubric that no longer exists (or never did), and be served without a word
+    (audit C25). Resolving it means reading the rubrics table from the SCORECARD store, which is a
+    cross-aggregate read this serde has no connection for and the port has no seam for; the honest
+    move until that seam exists is to say so here rather than let the silence imply otherwise
+    (INV-4). What IS re-derived on every read: the coverage percent's reachability from the stored
+    verdicts, the counts, and the promoted columns (sqlite_repo._check_promoted_columns).
+    """
     cov = _req_object(data, "coverage")
     prov = _req_object(data, "provenance")
     scored = tuple(

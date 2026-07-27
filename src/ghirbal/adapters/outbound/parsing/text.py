@@ -11,12 +11,11 @@ from __future__ import annotations
 import codecs
 import re
 
+from ghirbal.application.ports.document import ExtractionAccounting
 from ghirbal.domain.cv import ParseResult, segment_blocks
 from ghirbal.domain.errors import ExtractionError, ResourceLimitExceeded, UnsupportedFormat
 from ghirbal.domain.limits import MAX_CV_BYTES, MAX_CV_TEXT_CHARS
 from ghirbal.domain.untrusted_text import input_injection_suspected
-
-_SUPPORTED = (".txt", ".md")
 
 _EXTRACTOR = "text/1"
 
@@ -95,6 +94,8 @@ def _decode(data: bytes, filename: str) -> str:
 
 
 class TextDocumentParser:
+    SUPPORTED_SUFFIXES: frozenset[str] = frozenset({".txt", ".md"})
+
     def __init__(
         self, max_bytes: int = MAX_CV_BYTES, *, max_text_chars: int = MAX_CV_TEXT_CHARS
     ) -> None:
@@ -106,9 +107,24 @@ class TextDocumentParser:
             raise ResourceLimitExceeded(
                 f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
             )
-        if not filename.lower().endswith(_SUPPORTED):
+        if not filename.lower().endswith(tuple(self.SUPPORTED_SUFFIXES)):
             raise UnsupportedFormat(filename)
         text = _decode(data, filename)
+        # A .txt is ONE story with no container that could hold a second one -- the decode IS the
+        # whole file -- so this ledger is balanced by construction. It is stated anyway, and pinned
+        # by the port's contract suite, because "this format cannot hide a channel" is a claim that
+        # has to be MADE somewhere: the two adapters that also thought so each turned out to be
+        # wrong, and the one that never filed a ledger is the one nobody re-checked (audit C03).
+        ExtractionAccounting(
+            source="text",
+            unit="files",
+            units_total=1,
+            units_with_content=1 if text else 0,
+            units_with_ink=1 if text else 0,
+            chars_extracted=len(text),
+            chars_present=len(text),
+            chars_inspected=len(text),  # plain text has no PAINT to be blind to
+        ).verify()
         # The byte budget does NOT bound the char count (single-byte decodes ~1 char/byte,
         # so a 2 MB .txt is ~2 M chars — 10x the ceiling). Cap it like pdf/docx so a valid-but-huge
         # CV can't explode segmentation (INV-7, R-SEC-2); over budget -> a review row (INV-4).

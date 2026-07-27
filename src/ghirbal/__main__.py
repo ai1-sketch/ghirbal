@@ -13,6 +13,7 @@ import uvicorn
 from ghirbal.bootstrap.composition import Application, build_application
 from ghirbal.bootstrap.logging_config import configure_logging
 from ghirbal.bootstrap.model_server import LlamaServerSupervisor
+from ghirbal.bootstrap.runtime_facts import NO_RUNTIME
 from ghirbal.bootstrap.settings import Settings, load_settings
 
 # A fixed "ghirbal.*" name, NOT __name__: run as `python -m ghirbal` this module's __name__ is
@@ -29,6 +30,7 @@ def _supervisor(settings: Settings) -> LlamaServerSupervisor:
         port=settings.model_port,
         gpu_policy=settings.gpu_policy,
         gpu_device=settings.gpu_device,
+        min_gpu_free_mib=settings.min_gpu_free_mib,  # operator knob, not a ctor default (R-CFG-1)
         context_size=settings.model_context_size,
         # The FIRST wall a slow CPU box hits is the model LOAD, not an inference: a 2.6 GB Q4 GGUF
         # off a cold disk can exceed 180 s and the app then refuses to launch with no knob to widen
@@ -79,17 +81,19 @@ def main() -> None:
                     "inference_model_sha256": supervisor.model_sha256,
                 }
             )
-        # supervisor_hashed is the ONLY source of VERIFIED provenance: we hashed the served bytes
-        # ourselves. It's an argument, never a setting, so env can't forge it (INV-6, red-team).
-        # The launch plan, the MEASURED llama.cpp build (from the binary's own --version, not the
-        # operator-controlled GHIRBAL_LLAMA_DIR name) and the child's per-launch credential all ride
-        # the same in-process seam, for the same reason: env must not be able to forge any of them.
+        # ONE typed seam carries every measured runtime fact — the model digest we took ourselves,
+        # the llama.cpp build read from the binary's own --version (not the operator-controlled
+        # GHIRBAL_LLAMA_DIR name), the compute plan, the child's per-launch credential, and whether
+        # the OS could PROVE our child owns the model port. They are arguments, never settings, so
+        # env cannot forge any of them (INV-6, red-team).
+        #
+        # RE-DERIVED here rather than reusing what start() returned: ownership is a fact with a
+        # lifetime, and the child can die between the health probe and this line. runtime_facts()
+        # re-measures, so a dead/stolen port degrades model_trust to ASSERTED instead of every
+        # scorecard of the run inheriting VERIFIED from a constructor.
         app = build_application(
             settings,
-            supervisor_hashed=supervisor is not None,
-            runtime=supervisor.launch_plan if supervisor is not None else None,
-            llama_build=supervisor.llama_build if supervisor is not None else "",
-            api_key=supervisor.api_key if supervisor is not None else "",
+            runtime=supervisor.runtime_facts() if supervisor is not None else NO_RUNTIME,
         )
         uvicorn.run(
             app.api,

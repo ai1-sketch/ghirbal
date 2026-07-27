@@ -20,10 +20,15 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
+from ghirbal.adapters.outbound.persistence.connection import (
+    LOCAL_OWNER,
+    close_connection,
+    open_connection,
+)
+from ghirbal.adapters.outbound.persistence.database import Database
 from ghirbal.adapters.outbound.persistence.serde import (
     SERDE_SCHEMA_VERSION,
-    scorecard_from_json,
+    scorecard_reader,
     scorecard_to_dict,
 )
 from ghirbal.domain.errors import CorruptScorecard, PersistenceError
@@ -40,6 +45,11 @@ _INSERT = (
 # Owner-scoped like get: a session can only erase what it owns (R-ARCH-12), so a shared store stays
 # isolated. rowcount>0 tells the caller a row actually existed (True) vs. nothing to delete (False).
 _DELETE = "DELETE FROM scorecards WHERE id = ? AND owner_key = ?"
+_CV_OF = "SELECT cv_id FROM scorecards WHERE id = ? AND owner_key = ?"
+# The reader idx_scorecards_cv_id was created for and had never had: how much of this candidate the
+# erasure did NOT reach. Owner-scoped like the DELETE it reports on — the port erases within one
+# owner, so it may only speak for that owner (R-ARCH-12).
+_SIBLINGS_OF = "SELECT COUNT(*) FROM scorecards WHERE cv_id = ? AND owner_key = ?"
 # How long the post-delete PII scrub may wait on a lock. Deliberately far below the connection's
 # write budget: a contended scrub is already an accepted, reported no-op (see _checkpoint_truncate).
 _SCRUB_TIMEOUT_MS = 250
@@ -47,8 +57,13 @@ _SCRUB_TIMEOUT_MS = 250
 
 class SqliteScorecardRepository:
     def __init__(self, db_path: Path, *, owner_key: str = LOCAL_OWNER) -> None:
+        # One of the two DECLARED places a bare path becomes the file set it names (audit C17).
+        # Every operation below addresses ``self._database``, so an erasure or a measurement gets
+        # the -wal,
+        # the -shm and the rollback copies by construction rather than by remembering.
         self._lock = threading.Lock()
-        self._conn = open_connection(db_path)
+        self._database = Database(db_path)
+        self._conn = open_connection(self._database)
         self._owner = owner_key
 
     def save(self, scorecard: Scorecard) -> ScorecardId:
@@ -97,12 +112,12 @@ class SqliteScorecardRepository:
         if row is None:
             return None
         schema_version, payload_json = row[0], row[1]
-        # The version column exists to GATE payload semantics; the old code selected only the
-        # payload and read it under v1 rules regardless. A future/tampered version must fail closed
-        # to a typed corruption, not be silently misinterpreted (R-DATA-2, R-ARCH-9, INV-9).
-        if schema_version != SERDE_SCHEMA_VERSION:
-            raise CorruptScorecard(f"unsupported scorecard schema_version {schema_version!r}")
-        card = scorecard_from_json(payload_json)
+        # DISPATCH on the stored version, never an equality gate: the column exists to select the
+        # rules a payload is read under, and "the number is not mine" was answered with the same
+        # word ("corrupt") the product uses for damage — so a row written by a NEWER build, or read
+        # after a rollback, was reported to the operator as a destroyed record when it was merely
+        # from another era (audit C22, R-DATA-2, R-ARCH-9, INV-4/9).
+        card = scorecard_reader(schema_version)(payload_json)
         _check_promoted_columns(card, needs_review=row[2], coverage_percent=row[3])
         return card
 
@@ -113,6 +128,10 @@ class SqliteScorecardRepository:
         # transaction (R-DATA-3). rowcount>0 iff a row existed.
         with self._lock:
             try:
+                # Read the CV this row belongs to BEFORE erasing it: afterwards nothing can say what
+                # else on disk holds the same candidate, and an erasure that cannot say what it
+                # missed can only claim more than it did (audit C08, INV-4).
+                owned = self._conn.execute(_CV_OF, (scorecard_id, self._owner)).fetchone()
                 with self._conn:
                     cursor = self._conn.execute(_DELETE, (scorecard_id, self._owner))
                 deleted = cursor.rowcount > 0
@@ -127,7 +146,29 @@ class SqliteScorecardRepository:
                 # deleted", and the operator's retry then answered 404 (red-team). _erase_freed
                 # reports its own faults instead of raising them (INV-4).
                 self._erase_freed()
+                self._report_residue(str(owned[0]) if owned else "")
         return deleted
+
+    def _report_residue(self, cv_id: str) -> None:
+        """Say what the erasure did NOT reach — the claim may never exceed the bytes (audit C08).
+
+        A DELETE erases ONE row from ONE database. Two kinds of the same candidate's data survive it
+        and both used to survive SILENTLY. (1) The OTHER scorecards for that CV: every /analyze run
+        stores a new row, the port can only address the one id the operator happens to hold, and
+        there is no list-by-candidate endpoint — so the survivors were unreachable AND undeletable
+        (audit C08 / R524). (2) The ``.pre-vN.bak`` rollback copies this adapter itself wrote: live,
+        queryable databases holding the payload verbatim, which nothing in the product listed, aged
+        or removed. Neither can be erased from here — deleting rows this session does not own would
+        break the owner seam (R-ARCH-12), and deleting a rollback artifact would destroy the only
+        way back from a failed upgrade — so they are REPORTED, which is the honest half the code can
+        keep. Counts only ever reach the log: never an id, never a path (R-PII-1).
+        """
+        siblings = int(self._conn.execute(_SIBLINGS_OF, (cv_id, self._owner)).fetchone()[0])
+        if siblings:
+            logger.warning("event=erasure_left_sibling_rows count=%d", siblings)
+        copies = len(self._database.backups())
+        if copies:
+            logger.warning("event=erasure_left_rollback_copies count=%d", copies)
 
     def _erase_freed(self) -> None:
         """Finish the erasure the DELETE only started — best-effort, never silent (R-PII-1, INV-1).
@@ -179,8 +220,12 @@ class SqliteScorecardRepository:
             self._conn.execute(f"PRAGMA busy_timeout = {budget}")
 
     def close(self) -> None:
+        # Through the shared policy, not a bare conn.close(): a clean stop must TRUNCATE the WAL, or
+        # a deferred erasure stays deferred on disk forever and the database at rest is still a
+        # multi-file set (audit C08/C17). It is also where a raw driver failure on close stops being
+        # a leak out of the port (audit C42, R-ARCH-2).
         with self._lock:
-            self._conn.close()
+            close_connection(self._conn)
 
 
 def _check_promoted_columns(

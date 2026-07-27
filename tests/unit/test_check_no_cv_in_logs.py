@@ -208,6 +208,28 @@ def test_a_logger_bound_to_any_name_is_still_inspected() -> None:
         assert scan_source(bad, "x.py"), f"should flag: {bad!r}"
 
 
+@pytest.mark.parametrize("kwarg", ["extra", "detail", "context", "payload", "msg", "note"])
+def test_a_keyword_argument_is_judged_exactly_like_a_positional_one(kwarg: str) -> None:
+    # Mutation audit (UNGUARDED): dropping the keywords from `value_args` left ALL 20 tests green,
+    # because every one of them used positional args and the only kwarg cases in the suite were the
+    # two the sink strips. The mutant let `logger.info("x", extra=scorecard)` through — the whole
+    # scorecard repr, i.e. the applicant's own words, a name and a phone number (R-PII-1).
+    # Parametrized over ARBITRARY kwarg names on purpose: the rule is "a value is a value, however
+    # it is passed", not "these particular keywords are watched".
+    assert scan_source(f'logger.info("x=%s", {kwarg}=scorecard)', "x.py"), f"{kwarg}= is a value"
+    assert scan_source(f'logger.info("x=%s", {kwarg}=cv.data)', "x.py")
+    handler = f'try:\n    f()\nexcept ValueError as e:\n    logger.error("x", {kwarg}=str(e))'
+    assert scan_source(handler, "x.py"), f"a bounded exception under {kwarg}= must be judged"
+
+
+@pytest.mark.parametrize("kwarg", sorted(_MOD._SINK_STRIPPED_KWARGS))
+def test_the_kwargs_the_sink_strips_stay_exempt(kwarg: str) -> None:
+    # The other half of the same split, enumerated from the guard's own set so the two cannot
+    # drift: these ARE neutralised by SafeFormatter/NamespaceFilter, so flagging them would make
+    # the guard noisy and get it disarmed (ADR-0020, ADR-0025 precision-first).
+    assert scan_source(f'logger.exception("boom", {kwarg}=exc)', "x.py") == []
+
+
 def test_main_fails_closed_when_it_recognised_no_log_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -218,6 +240,21 @@ def test_main_fails_closed_when_it_recognised_no_log_call(
     (src / "quiet.py").write_text("x = 1\n", encoding="utf-8")
     monkeypatch.setattr(_MOD, "SRC", src)
     assert _MOD.main() == 1
+
+
+def test_main_fails_closed_on_a_PARTIAL_collapse_not_only_a_total_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # `log_calls == 0` closed the total case and left the partial one wide open: a rename of MOST
+    # receivers (74 recognised calls down to 3) read exactly like a healthy run. The committed floor
+    # is what makes a shrunken scope loud (INV-4).
+    src = tmp_path / "ghirbal"
+    src.mkdir()
+    (src / "one.py").write_text('logger.info("event=x id=%s", sid)\n', encoding="utf-8")
+    monkeypatch.setattr(_MOD, "SRC", src)
+    assert _MOD.main() == 1
+    monkeypatch.setattr(_MOD, "SCOPE_FLOOR", 1)
+    assert _MOD.main() == 0  # ...and it is the FLOOR that fired, not a leak in the sample above
 
 
 def test_main_fails_closed_when_it_scans_nothing(

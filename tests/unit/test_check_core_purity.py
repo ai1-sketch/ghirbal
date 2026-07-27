@@ -142,6 +142,52 @@ def test_the_private_and_async_stdlib_network_surface_is_forbidden() -> None:
         assert forbidden_core_imports(banned) != set(), f"should forbid: {banned!r}"
 
 
+@pytest.mark.parametrize("path", sorted(_MOD._FORBIDDEN_PATHS))
+def test_the_leaf_of_a_two_token_from_import_is_judged_for_every_forbidden_path(path: str) -> None:
+    # Mutation audit (UNGUARDED): reverting the generalised `else` branch to
+    # `elif node.module == "urllib"` left all 13 tests green, while the mutant returned set() for
+    # `from logging import handlers` — HTTPHandler/SocketHandler ship log records over the network
+    # (INV-1, R-PII-1). Only the SINGLE-token spelling (`from logging.handlers import HTTPHandler`)
+    # was ever tested, and it takes the other branch. Enumerated over every forbidden path, so the
+    # next one added is covered on the day it is added, in both spellings.
+    root, leaf = path.rsplit(".", 1)
+    assert forbidden_core_imports(f"from {root} import {leaf}\n") == {path}
+    assert forbidden_core_imports(f"from {path} import something\n") == {path}
+    assert forbidden_core_imports(f"from {root} import {leaf} as alias\n") == {path}
+
+
+@pytest.mark.parametrize("path", sorted(_MOD._FORBIDDEN_PATHS))
+def test_binding_the_root_of_any_forbidden_path_is_refused(path: str) -> None:
+    # THE class test for C24 on the static axis. The rule "a plain `import X` that binds a root
+    # whose submodules are I/O is forbidden" had been written for exactly ONE root: `urllib` was
+    # listed, `logging` was not, though both have I/O submodules in _FORBIDDEN_PATHS. The set is
+    # now DERIVED from those paths, so declaring a submodule forbidden forbids binding its root —
+    # and this test enumerates the derivation, so a hand-written set cannot come back.
+    root = path.split(".", maxsplit=1)[0]
+    assert root in _MOD._ROOT_IMPORT_FORBIDDEN, f"{root!r} owns {path!r} but is bindable"
+    assert forbidden_core_imports(f"import {root}\n") == {root}
+    assert forbidden_core_imports(f"import {root} as alias\n") == {root}
+    assert forbidden_core_imports(f"import {path}\n") == {path}
+
+
+def test_the_grandfathered_root_binding_debt_is_exact_and_can_only_fall() -> None:
+    # The honest residual: 7 core modules still `import logging`, and migrating them also moves the
+    # shape scripts/check_no_cv_in_logs.py derives its logger receivers from — so it is its own
+    # reviewed diff, not a side effect of this guard. The count is asserted EXACT, so paying the
+    # debt down forces the constant down with it and the allowance cannot rot upward (INV-4).
+    counted = sum(
+        1
+        for path in _MOD._core_files()
+        if "logging" in forbidden_core_imports(path.read_text(encoding="utf-8"), str(path))
+    )
+    assert counted == _MOD._ROOT_BINDING_DEBT["logging"], (
+        f"{counted} core modules bind `logging`; gates say {_MOD._ROOT_BINDING_DEBT['logging']}. "
+        "Lower it in the commit that migrates a module to `from logging import getLogger`."
+    )
+    assert _MOD._debt_offenses({"logging": counted}) == []
+    assert _MOD._debt_offenses({"logging": counted + 1})  # the next binding is a red gate
+
+
 def test_an_interpreter_only_stdlib_module_is_not_silently_blessed() -> None:
     # Red-team (PROVEN): the allowlist used to be `sys.stdlib_module_names`, a property of the
     # RUNNING interpreter — so `import compression.zstd` (3.14-only) passed on the founder's box and
@@ -183,6 +229,11 @@ def test_a_module_at_the_PACKAGE_ROOT_is_scanned_as_core(
     monkeypatch.setattr(
         _MOD, "_REQUIRED_CORE_DIRS", (tmp_path / "domain", tmp_path / "application")
     )
+    # The scope floor is lowered for this two-file fixture ONLY, and only for the assertions that
+    # expect a GREEN: without it a 0 would be indistinguishable from a 1, and a 1 would be the
+    # floor firing rather than the import being flagged — the "green for the wrong reason" shape
+    # the mutation audit found next door in test_check_file_length.py.
+    monkeypatch.setattr(_MOD, "SCOPE_FLOOR", 1)
     assert _MOD.main() == 1
     # ...while the entry point, which legitimately wires uvicorn, stays out of the core scan.
     (tmp_path / "shared.py").unlink()
@@ -192,3 +243,19 @@ def test_a_module_at_the_PACKAGE_ROOT_is_scanned_as_core(
 
 def test_the_real_core_tree_passes() -> None:
     assert _MOD.main() == 0  # the shipped core (domain + application + package root) is pure
+
+
+def test_a_shrunken_core_scan_fails_closed_even_when_every_file_is_pure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The other half of C32: scanning ONE pure file out of 36 used to print "core is pure" and exit
+    # 0. Purity over a scope nobody checked is not evidence of anything (INV-4).
+    for name in ("domain", "application"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "domain" / "pure.py").write_text("import json\n", encoding="utf-8")
+    monkeypatch.setattr(_MOD, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(_MOD, "_PACKAGE", tmp_path)
+    monkeypatch.setattr(
+        _MOD, "_REQUIRED_CORE_DIRS", (tmp_path / "domain", tmp_path / "application")
+    )
+    assert _MOD.main() == 1

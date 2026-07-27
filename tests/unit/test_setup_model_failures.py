@@ -15,7 +15,7 @@ import pytest
 from test_setup_model import _fake_download, _load_setup, _zip_bytes
 
 from ghirbal.bootstrap.composition import _model_quantization
-from ghirbal.bootstrap.settings import Settings
+from ghirbal.bootstrap.runtime_facts import RuntimeFacts
 
 # --- Red-team: the failure TAXONOMY. Every local failure was reported as a network one (after five
 # pointless retries and a false "it resumes" promise), or escaped as a raw Windows traceback at a
@@ -209,5 +209,7 @@ def test_the_pinned_quantization_string_matches_what_the_app_stamps() -> None:
     # provenance field with a green suite. Asserted through the function the app actually calls, so
     # an internal rename of the map cannot quietly unlink the two copies again.
     setup = _load_setup()
-    settings = Settings(inference_model_sha256=str(setup.MANIFEST["sha256"]))
-    assert _model_quantization(settings) == setup.MANIFEST["quant"]
+    # The label is a fact about MEASURED bytes now, so ask it the way the app does: as the digest
+    # the supervisor took off the file it served (composition._model_quantization).
+    measured = RuntimeFacts(hashed=True, model_sha256=str(setup.MANIFEST["sha256"]))
+    assert _model_quantization(measured) == setup.MANIFEST["quant"]

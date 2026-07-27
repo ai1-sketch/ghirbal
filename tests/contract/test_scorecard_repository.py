@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from ghirbal.adapters.outbound.persistence import connection as C
 from ghirbal.adapters.outbound.persistence.memory import InMemoryScorecardRepository
 from ghirbal.adapters.outbound.persistence.serde import SERDE_SCHEMA_VERSION
 from ghirbal.adapters.outbound.persistence.sqlite_repo import SqliteScorecardRepository
@@ -193,31 +191,6 @@ def test_sqlite_delete_wraps_and_rolls_back_an_unexpected_sqlite_error(tmp_path:
     repo.close()
 
 
-def test_delete_erases_the_evidence_bytes_from_every_file_on_disk(tmp_path: Path) -> None:
-    # THE erasure contract (R-PII-1, F004/F037). Every existing delete test asserted only LOGICAL
-    # absence (get -> None), so nobody noticed that the candidate's verbatim CV quotes stayed
-    # byte-recoverable from ghirbal.db forever: SQLite frees a deleted row's pages without zeroing
-    # them, and in WAL mode the main file still held the ORIGINAL page until a checkpoint. This
-    # looks at the BYTES — the only assertion that can tell "erased" from "hidden".
-    marker = "ZZ-CANARY-Fatima-Al-Marri-784199012345678-+971501234567"
-    db_path = tmp_path / "erasure.db"
-    repo = SqliteScorecardRepository(db_path)
-    card = replace(
-        _sample(),
-        scored=(
-            ScoredRequirement(RequirementId("r1"), Verdict.SUPPORTED, (BlockId("B1"),), (marker,)),
-            ScoredRequirement(RequirementId("r2"), Verdict.UNASSESSABLE, (), ()),
-        ),
-    )
-    scorecard_id = repo.save(card)
-    assert _marker_hits(db_path, marker) > 0  # it really was stored, so absence below means erased
-
-    assert repo.delete(scorecard_id) is True
-    assert _marker_hits(db_path, marker) == 0  # gone WHILE the app is still running
-    repo.close()
-    assert _marker_hits(db_path, marker) == 0  # and gone after a clean shutdown
-
-
 def test_a_failed_post_commit_scrub_never_relabels_a_completed_delete(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -238,39 +211,6 @@ def test_a_failed_post_commit_scrub_never_relabels_a_completed_delete(
     assert "event=erasure_checkpoint_failed" in caplog.text  # never silent (INV-4)
     assert repo._conn.execute("SELECT COUNT(*) FROM scorecards").fetchone() == (0,)
     repo.close()
-
-
-def test_a_parked_reader_does_not_make_delete_wait_out_the_write_budget(tmp_path: Path) -> None:
-    # wal_checkpoint(TRUNCATE) invokes the busy handler, so on the connection's 5 s WRITE budget one
-    # parked read snapshot — DB Browser open on ghirbal.db, a backup tool, the sibling rubric
-    # store — froze delete() and, through this store's lock, every scorecard read behind it, for
-    # 5.5 s (measured) to reach the SAME deferred outcome. The scrub gets its own short budget.
-    db_path = tmp_path / "contended.db"
-    repo = SqliteScorecardRepository(db_path)
-    scorecard_id = repo.save(_sample())
-    sibling = sqlite3.connect(db_path, check_same_thread=False)
-    sibling.isolation_level = None  # the BEGIN/COMMIT boundary is ours, not the driver's
-    sibling.execute("BEGIN")
-    sibling.execute("SELECT COUNT(*) FROM scorecards").fetchone()  # snapshot parked until ROLLBACK
-
-    start = time.monotonic()
-    assert repo.delete(scorecard_id) is True  # erased regardless — the scrub is deferred, not lost
-    elapsed_ms = (time.monotonic() - start) * 1000
-
-    assert elapsed_ms < C._BUSY_TIMEOUT_MS / 2, f"delete blocked for {elapsed_ms:.0f} ms"
-    sibling.execute("ROLLBACK")
-    sibling.close()
-    repo.close()
-
-
-def _marker_hits(db_path: Path, marker: str) -> int:
-    """Occurrences of the marker across the whole database — .db, -wal and -shm are ONE database."""
-    needle = marker.encode()
-    return sum(
-        path.read_bytes().count(needle)
-        for path in db_path.parent.iterdir()
-        if path.name.startswith(db_path.name)
-    )
 
 
 def test_a_percent_the_stored_verdicts_cannot_reach_fails_closed(tmp_path: Path) -> None:
@@ -305,19 +245,28 @@ def test_a_percent_the_stored_verdicts_cannot_reach_fails_closed(tmp_path: Path)
     repo.close()
 
 
-def test_promoted_columns_that_disagree_with_the_payload_fail_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("column", "forged"),
+    [("needs_review", 0), ("coverage_percent", 12.5)],  # the payload says True and 100.0
+)
+def test_promoted_columns_that_disagree_with_the_payload_fail_closed(
+    tmp_path: Path, column: str, forged: object
+) -> None:
     # needs_review and coverage_percent are written from the SAME card as the payload, so on an
     # honest row they agree by construction — which makes them a free integrity check, and gives
     # those columns their first reader. A payload edited on disk now has to be edited consistently
-    # in two places, and a writer bug that let them drift can never be served (INV-9).
-    repo = SqliteScorecardRepository(tmp_path / "columns.db")
+    # in two places, and a writer bug that let them drift can never be served (INV-9). BOTH halves
+    # are driven: only needs_review was tampered with before, so dropping the coverage_percent
+    # clause of the cross-check left half of the INV-9 guard unprotected (mutation audit).
+    repo = SqliteScorecardRepository(tmp_path / f"columns-{column}.db")
     scorecard_id = repo.save(_sample())
-    repo._conn.execute(
-        "UPDATE scorecards SET needs_review = 0 WHERE id = ?", (scorecard_id,)
-    )  # the payload still says review
+    repo._conn.execute(  # no bind for an identifier; `column` is one of the two literals above
+        f"UPDATE scorecards SET {column} = ? WHERE id = ?",  # noqa: S608 — a parametrized literal
+        (forged, scorecard_id),
+    )
     repo._conn.commit()
 
-    with pytest.raises(CorruptScorecard):
+    with pytest.raises(CorruptScorecard, match="columns disagree"):
         repo.get(scorecard_id)
     repo.close()
 

@@ -14,6 +14,7 @@ and a released migration is never edited — an edit is detected as a checksum m
 from __future__ import annotations
 
 import hashlib
+import secrets
 import sqlite3
 from typing import NoReturn
 
@@ -21,10 +22,10 @@ _MIGRATIONS: tuple[str, ...] = (
     # v1 — the scorecards table (append-only; the full card is a schema-versioned JSON payload).
     # needs_review/coverage_percent DO have a reader: SqliteScorecardRepository.get selects them and
     # cross-checks them against the payload they were written from (_check_promoted_columns, INV-9).
-    # cv_id/created_at and idx_scorecards_cv_id are the ones still promoted only for operator
-    # inspection (sqlite CLI) and an anticipated per-CV scorecard-history view — no code path
-    # queries them at HEAD (the reader is the id-PK lookup): a recorded, low-cost seam, not silent
-    # freight (H-6). Removal would cost a fresh migration, so they stay until a reader lands.
+    # cv_id and idx_scorecards_cv_id got theirs in the erasure audit: delete() counts the OTHER rows
+    # holding the same CV so it can report what it did not reach (_report_residue, audit C08).
+    # created_at is the one still promoted only for operator inspection (sqlite CLI) — a recorded,
+    # low-cost seam, not silent freight (H-6); removal would cost a fresh migration, so it stays.
     """
     CREATE TABLE IF NOT EXISTS scorecards (
         id               TEXT PRIMARY KEY,
@@ -170,6 +171,30 @@ def is_busy_error(exc: sqlite3.Error) -> bool:
     """
     errorcode = getattr(exc, "sqlite_errorcode", None)
     return errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or "locked" in str(exc)
+
+
+def database_identity(conn: sqlite3.Connection) -> int:
+    """This database's own identity token — ``0`` means it has none (R-DATA-1, audit C17).
+
+    Kept in the one header field SQLite reserves for the application and never uses itself, so it
+    costs no column and no migration — and ``conn.backup`` copies the header verbatim, which is
+    precisely what makes it usable as proof of ORIGIN for a rollback copy. It is an operational
+    nonce, not a secret: nothing authenticates with it and nothing is hidden by it.
+    """
+    return int(conn.execute("PRAGMA application_id").fetchone()[0])
+
+
+def _stamp_identity(conn: sqlite3.Connection) -> None:
+    """Give a database its identity ONCE, inside the caller's migration transaction (R-DATA-1).
+
+    Every database that is built or upgraded by this build gets a token, and never a second one: an
+    identity that changed would prove nothing about a copy taken before it changed. Written under
+    the same BEGIN IMMEDIATE as the schema itself, so it lands with the schema or not at all.
+    """
+    if database_identity(conn) == 0:
+        # No bind parameters in a PRAGMA, so the only value safe to splice into one is a number this
+        # line produced itself (INV-9, "parameterized SQL only"). Non-zero: 0 means "no identity".
+        conn.execute(f"PRAGMA application_id = {secrets.randbits(31) or 1}")
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -326,6 +351,7 @@ def _apply_pending(conn: sqlite3.Connection, current: int) -> None:
             )
         for statement in pending:
             conn.execute(statement)
+        _stamp_identity(conn)
         conn.execute(
             "INSERT INTO schema_meta (id, version, checksums) VALUES (0, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET version = excluded.version, "

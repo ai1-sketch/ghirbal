@@ -14,7 +14,12 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghirbal.adapters.outbound.persistence.connection import LOCAL_OWNER, open_connection
+from ghirbal.adapters.outbound.persistence.connection import (
+    LOCAL_OWNER,
+    close_connection,
+    open_connection,
+)
+from ghirbal.adapters.outbound.persistence.database import Database
 from ghirbal.adapters.outbound.persistence.rubric_serde import (
     requirements_to_dict,
     rubric_from_stored,
@@ -26,8 +31,10 @@ from ghirbal.domain.value_objects import RubricVersion
 
 class SqliteRubricStore:
     def __init__(self, db_path: Path, *, owner_key: str = LOCAL_OWNER) -> None:
+        # The sibling of SqliteScorecardRepository.__init__: the SECOND and last declared place a
+        # bare path becomes the file set it names (audit C17).
         self._lock = threading.Lock()
-        self._conn = open_connection(db_path)
+        self._conn = open_connection(Database(db_path))
         self._owner = owner_key
 
     def save(self, rubric: Rubric) -> RubricVersion:
@@ -107,8 +114,12 @@ class SqliteRubricStore:
             raise RubricNotFound(version)  # not-found is a domain outcome, not a persistence fault
 
     def close(self) -> None:
+        # Through the shared policy, exactly like the sibling repo: this connection is usually the
+        # LAST one open, so it is the one whose checkpoint decides whether the database at rest is
+        # one file or three (audit C17), and jd_context — the operator's pasted JD — is in those
+        # frames (R-PII-1).
         with self._lock:
-            self._conn.close()
+            close_connection(self._conn)
 
 
 def _stored_approval(raw: object) -> bool:

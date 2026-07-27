@@ -9,7 +9,14 @@
 #
 # Every `uv run` below is `uv run --locked`: bare `uv run` SILENTLY REWRITES uv.lock to match a
 # drifted pyproject.toml, which would repair R-CI-4's evidence in the working tree and push an
-# inconsistent pair (red-team). `--locked` asserts the lock instead of fixing it.
+# inconsistent pair (red-team). `--locked` asserts the lock instead of fixing it. EVERY entry goes
+# through it: three guards used to run as bare `entry: python <script>`, i.e. on whatever CPython is
+# first on PATH (measured: 3.14.4 here, while ruff, pyright and ci.yml all say 3.12) and without the
+# project installed — an external input addressed by a mutable NAME instead of the locked one.
+#
+# BYPASSES, both real: `--no-verify` skips every hook, and `SKIP=<ids>` skips individual ones while
+# the rest still report green. The `skip-guard` pre-push hook below makes the second one loud.
+# tests/meta/test_gate_config.py asserts these properties so gutting this file is not invisible.
 default_install_hook_types: [pre-commit, pre-push]
 repos:
   # TODO (build-release): freeze this rev to a full commit SHA (`pre-commit autoupdate --freeze`)
@@ -56,15 +63,21 @@ repos:
         stages: [pre-commit]
       - id: file-length
         name: file length <= 400 (CON-SIZE)
-        entry: python scripts/check_file_length.py
+        entry: uv run --locked python scripts/check_file_length.py
         language: system
         pass_filenames: false
       - id: no-score-prompts
         name: no score/percentage in prompts (INV-2)
-        entry: python scripts/check_no_score_prompts.py
+        entry: uv run --locked python scripts/check_no_score_prompts.py
         language: system
         pass_filenames: false
       # --- pre-push stage (the heavier gate — mirrors ci.yml so a push can't outrun CI, R-CI-7) ---
+      - id: skip-guard
+        name: no hook disabled by SKIP= (R-CI-7)
+        entry: uv run --locked python scripts/check_no_skipped_hooks.py
+        language: system
+        pass_filenames: false
+        stages: [pre-push]  # FIRST: `SKIP=core-purity,pytest git push` was the silent half-gate
       - id: uv-lock-check
         name: uv.lock matches pyproject.toml (R-CI-4)
         entry: uv lock --check
@@ -115,7 +128,7 @@ repos:
         stages: [pre-push]
       - id: js-test-discovery
         name: the JS glob matches test files (fail closed, ADR-0018)
-        entry: python scripts/check_js_tests.py
+        entry: uv run --locked python scripts/check_js_tests.py
         language: system
         pass_filenames: false
         stages: [pre-push]  # `node --test <glob>` exits 0 on ZERO matches — a silent green

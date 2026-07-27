@@ -162,6 +162,53 @@ def test_a_trailing_blank_page_is_not_a_partial_read() -> None:
     )
 
 
+def test_a_page_we_cannot_inspect_counts_as_unread(monkeypatch) -> None:
+    # The fail-closed half of the ink test, which survived being inverted to `return 0` with all 61
+    # PDF tests green. A page whose contents cannot be rasterised is UNKNOWN -- we do not know
+    # whether the candidate's certificate is on it -- and UNKNOWN is a review row, never "an
+    # ordinary blank page" (INV-4). Fail OPEN here and a crafted page that reliably breaks the
+    # renderer becomes a way to drop half a CV silently.
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 90), "Ahmad Ali - Python developer", fontsize=11)
+    doc.new_page()  # a blank page: without the raise below it is correctly NOT a partial read
+    data = doc.tobytes()
+    doc.close()
+
+    def _unreadable(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003 — a stand-in for MuPDF
+        raise RuntimeError("simulated MuPDF render fault")
+
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", _unreadable)
+    with pytest.raises(ExtractionError, match="no text layer"):
+        PdfDocumentParser().parse(data, "cv.pdf")
+
+
+def test_a_page_too_large_to_raster_counts_as_unread() -> None:
+    # The other half of "we could not inspect it": a ~KB PDF can declare a MediaBox that would
+    # rasterise to gigabytes, so the ink test refuses to render it -- and refusing to LOOK is not
+    # the same as looking and seeing nothing. Returning "blank" there would hand an attacker a
+    # one-line way to drop a page: declare it enormous and it is silently dropped (INV-4/7).
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 90), "Ahmad Ali - Python developer", fontsize=11)
+    doc.new_page(width=20000, height=20000)  # over the sample-pixel budget, and textless
+    data = doc.tobytes()
+    doc.close()
+    with pytest.raises(ExtractionError, match="no text layer"):
+        PdfDocumentParser().parse(data, "cv.pdf")
+
+
+def test_an_encrypted_pdf_names_its_own_cause() -> None:
+    # A user-password PDF OPENS and reports a plausible page_count, then raises on the first page --
+    # so it used to be reported as "could not read PDF". The candidate need only resend it unlocked;
+    # a cause the recruiter cannot act on throws the CV away for a reason nobody can fix.
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 90), "Ahmad Ali - Python developer", fontsize=11)
+    aes_256 = 5  # pymupdf.PDF_ENCRYPT_AES_256, which the shipped stubs do not declare
+    data = doc.tobytes(encryption=aes_256, user_pw="s3cret", owner_pw="own")
+    doc.close()
+    with pytest.raises(ExtractionError, match="password-protected"):
+        PdfDocumentParser().parse(data, "cv.pdf")
+
+
 def test_oversized_page_pdf_still_parses_without_oom() -> None:
     doc = pymupdf.open()
     page = doc.new_page(width=20000, height=20000)

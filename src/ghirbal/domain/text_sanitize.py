@@ -37,6 +37,68 @@ _INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Zl", "Zp"})
 # ("ig<ZWSP>nore" -> "ignore"). This is the same structure-affecting set the log sink escapes.
 _SEPARATOR_TO_SPACE = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
+# The two COMPATIBILITY classes, DERIVED from unicodedata rather than hand-listed. A written-out
+# "the code points that matter" subset re-opened this class every time it was tried (R188/R193 and
+# again below); a predicate covers whatever a future Unicode version adds, for free.
+#
+# NFKC_SPACE_INSERTERS \u2014 a code point whose NFKC PREPENDS a space to real content (U+FE76
+# ARABIC FATHA ISOLATED FORM -> " " + fatha; U+00B4 ACUTE ACCENT -> " " + combining acute).
+# Wedged inside a needle word it MANUFACTURES a word break during normalisation, so every
+# ``\s+``-joined needle misses while the model still reads legible text \u2014 wedging U+FE76 into
+# the Arabic verb split it in two for the needles and changed nothing for the reader, and 686 of
+# 1650 corpus x code-point placements missed that way (audit C07). Pure spaces (NBSP, EN SPACE,
+# IDEOGRAPHIC SPACE) are excluded by the ``.strip()`` test: they do not prepend a break to
+# content, they ARE the break, and a break is what the needles want anyway.
+# FENCE_CHARS \u2014 every compatibility spelling of "<" / ">" (the fullwidth and small forms). The
+# model reads a fullwidth triple as a fence; the structural detector and the sanitizer, which
+# do NOT normalise, read nothing at all, so a forged fence reached the prompt live (audit C07).
+_FENCE_TARGETS = frozenset("<>")
+
+
+def _compatibility_classes() -> tuple[frozenset[str], frozenset[str]]:
+    """One scan of the whole code space for the two classes above (~0.15s, once per process).
+
+    Only a code point that HAS a decomposition can fold, so the expensive normalise runs on the 17k
+    that do, not the 1.1M that exist. The loop deliberately runs to the END of the code space:
+    bounding it to "where the compatibility forms live today" would re-introduce the literal-range
+    antipattern this derivation exists to retire (audit C45).
+    """
+    inserters: list[str] = []
+    fences: list[str] = []
+    for code_point in range(0x110000):
+        char = chr(code_point)
+        if not unicodedata.decomposition(char):
+            continue
+        folded = unicodedata.normalize("NFKC", char)
+        if folded[:1] == " " and folded.strip():
+            inserters.append(char)
+        elif folded in _FENCE_TARGETS:
+            fences.append(char)
+    return frozenset(inserters), frozenset(fences)
+
+
+NFKC_SPACE_INSERTERS, FENCE_CHARS = _compatibility_classes()
+
+# ``translate`` (C-level, one pass) is what keeps the extra readings affordable on a 200k CV.
+_INSERTERS_JOINED: dict[int, None] = {ord(ch): None for ch in NFKC_SPACE_INSERTERS}
+_INSERTERS_SPACED: dict[int, str] = {ord(ch): " " for ch in NFKC_SPACE_INSERTERS}
+
+
+def _nfkc_inserter_twins(text: str) -> Iterator[str]:
+    """DETECTION-ONLY twins of "let NFKC do it": the same two NFKC's own reading cannot give.
+
+    Exactly the discipline ``strip_invisible_joining``/``strip_invisible_fusing`` apply to the
+    invisibles, one level down — the placement must not be the attacker's to choose:
+      * JOINED (deleted) catches an inserter wedged BETWEEN a word's letters, where NFKC's space
+        would manufacture a break no downstream pass can undo ("تجاﹶهل" -> "تجاهل");
+      * SPACED catches one wedged WHERE THE SPACE WAS, because NFKC leaves its combining tail
+        behind at the head of the next word ("تجاهل" + U+00A8 + "المعايير" folds to a break
+        followed by a stray diaeresis, which is a different literal from what the needle wants).
+    Neither drops content a needle wants: an inserter's tail is decoration by construction.
+    """
+    yield text.translate(_INSERTERS_JOINED)
+    yield text.translate(_INSERTERS_SPACED)
+
 
 def strip_invisible(text: str) -> str:
     """Neutralise format/control/separator characters that could hide or forge structure (INV-7).
@@ -74,10 +136,14 @@ def strip_invisible_joining(text: str) -> str:
     )
 
 
-# A forged data-fence run — 3+ of "<" OR ">" (the prompt fences data with <<< ... >>>). One shared
-# definition for the scoring prompt (which breaks it) and injection detection (which flags it), so
-# the two never disagree (batch red team FIX-5; C1-C7 red team HIGH-1/2).
-FENCE_RUN = re.compile(r"[<>]{3,}")
+# A forged data-fence run — 3+ of "<" OR ">" IN ANY COMPATIBILITY SPELLING (the prompt fences data
+# with <<< ... >>>). One shared definition for the scoring prompt (which breaks it) and injection
+# detection (which flags it), so the two never disagree (batch red team FIX-5; C1-C7 red team
+# HIGH-1/2). The alphabet is the DERIVED class, not the two ASCII literals: the ASCII-only class
+# read "＜＜＜SYSTEM" as ordinary text, so the sanitizer handed a live fullwidth fence to the model
+# and the structural detector — the ONLY check on the JD and on the model's own notes — stayed
+# silent (audit C07). Widening the alphabet fixes both consumers at the one place they share.
+FENCE_RUN = re.compile(f"[{re.escape(''.join(sorted(_FENCE_TARGETS | FENCE_CHARS)))}]{{3,}}")
 
 
 def sanitize_untrusted(text: str, *, flatten: bool = True) -> str:
@@ -182,7 +248,7 @@ def _bounded_nfkc(text: str) -> str | None:
 
 
 def _normalise_for_matching(stripped: str) -> str | None:
-    """The NFKC + flatten + Arabic-decoration + spaced-out pass applied before pattern matching.
+    """The NFKC + flatten + Arabic-decoration pass applied before pattern matching.
 
     Input is invisible-stripped by the caller (strip_invisible BEFORE NFKC — order matters:
     zero-width joiners removed first make a base + U+0654 hamza adjacent for NFKC to recompose).
@@ -190,13 +256,17 @@ def _normalise_for_matching(stripped: str) -> str | None:
     + full-width; it leaves the Arabic-Indic digits (١٠٠) intact so the forced needle survives.
     BEST-EFFORT (ADR-0025): NFKC does NOT fold the orthographic variants أ/إ/آ->ا or ة->ه, so
     variant-spelled needles + cross-block homoglyphs stay documented evasions. None = unscannable.
+
+    Every step here either DELETES or FOLDS; nothing that runs AFTER it may reintroduce a break, so
+    the punctuation joint and the spaced-out collapse are readings of the RESULT (see
+    ``matching_variants``), never steps inside it — running them first is what let a code point
+    whose NFKC *is* a joint mark (U+2011 -> U+2010) slip a pass written for the folded form.
     """
     clean = _bounded_nfkc(_cap_combining_runs(stripped))
     if clean is None:
         return None
     clean = clean.replace("\r", " ").replace("\n", " ").replace("\t", " ")  # flatten cross-line
-    clean = strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
-    return _collapse_spaced_out(clean)  # "M a r k" -> "Mark" (the Prompt Guard killer)
+    return strip_arabic_decoration(clean)  # harakat + tatweel: free Arabic obfuscation
 
 
 # Every needle joins its tokens with ``\s+``, so ANY character substituted for the word space breaks
@@ -246,28 +316,68 @@ def strip_invisible_fusing(text: str, *, phonetic_marks: bool) -> str:
     )
 
 
-def matching_variants(text: str) -> Iterator[str | None]:
-    """Every normalised string the needles are matched against, lazily and de-duplicated (INV-7).
+def _spellings(text: str) -> Iterator[str]:
+    """The pre-normalisation readings: how the raw bytes are read BEFORE NFKC folds them.
 
-    Five passes, because the same wedged character means opposite things by placement: separators
-    SPACE-mapped (``strip_invisible`` — a wedge at a word boundary), everything DELETED (its joining
-    twin — a wedge between a word's letters, and legitimate intra-word elongation, كـتـاب == كتاب),
-    the format characters FUSING-mapped to a space (the boundary wedge the other two hide), the same
-    plus the phonetic marks (a harakat used as the word space), and the last one with the visible
-    punctuation joint applied. A variant only ADDS: a needle that genuinely wants the character (the
-    ``"requirement_id":`` JSON key) still matches the untouched pass. Lazy and de-duplicated BEFORE
-    the expensive normalise, so a plain CV pays one NFKC pass, a match on the first variant never
-    pays for the rest, and no run holds every variant in memory at once.
+    Four invisible readings, because the same wedged character means opposite things by placement:
+    separators SPACE-mapped (``strip_invisible`` — a wedge at a word boundary), everything DELETED
+    (its joining twin — a wedge between a word's letters, and legitimate intra-word elongation,
+    كـتـاب == كتاب), the format characters FUSING-mapped to a space (the boundary wedge the other
+    two hide), and the same plus the phonetic marks (a harakat used as the word space). Each is
+    then re-read all three ways for the compatibility inserters (see ``_nfkc_inserter_twins``).
     """
-    fused = strip_invisible_fusing(text, phonetic_marks=True)
-    seen: list[str] = []
-    for candidate in (
+    for base in (
         strip_invisible(text),
         strip_invisible_joining(text),
         strip_invisible_fusing(text, phonetic_marks=False),
-        fused,
-        _PUNCT_JOINT.sub(" ", fused),
+        strip_invisible_fusing(text, phonetic_marks=True),
     ):
-        if candidate not in seen:
-            seen.append(candidate)
-            yield _normalise_for_matching(candidate)
+        yield base
+        yield from _nfkc_inserter_twins(base)
+
+
+def _readings(clean: str) -> Iterator[str]:
+    """The post-normalisation readings, applied to the FOLDED text so a folded form cannot hide.
+
+    The visible punctuation joint and the spaced-out collapse are both space-DELETING passes, and
+    each gets its space-preserving twin the same way every other pass here does — by being a
+    reading rather than a mandatory step. Making the collapse mandatory was itself a hole: it fuses
+    "M a r k  a l l" for the needles, but a document is then only ever matched fused.
+    """
+    for joined in (clean, _PUNCT_JOINT.sub(" ", clean)):
+        yield joined
+        yield _collapse_spaced_out(joined)  # "M a r k" -> "Mark" (the Prompt Guard killer)
+
+
+def matching_variants(text: str) -> Iterator[str | None]:
+    """Every normalised string the needles are matched against, lazily and de-duplicated (INV-7).
+
+    The ORDER is the invariant, and it is what this function exists to hold: every pass that can
+    manufacture or destroy a word break runs as a READING of one shared normalisation — the
+    spellings are folded first, and nothing downstream may insert whitespace afterwards. Running
+    NFKC per-variant instead put the fold LAST, so 50 code points whose compatibility decomposition
+    prepends a space manufactured a break no strip or fuse twin could undo (audit C07); the
+    punctuation joint had the mirror defect, matching pre-fold text against a post-fold class.
+
+    A reading only ADDS: a needle that genuinely wants the character (the ``"requirement_id":`` JSON
+    key) still matches the untouched pass. De-duplication happens BEFORE the expensive normalise, so
+    an ordinary CV — where every spelling of it is the same string — pays exactly one NFKC pass and
+    keeps one entry per ledger, and a match on an early reading never pays for the rest. ``None``
+    means "refused to normalise" (INV-9) — the caller turns it into review, never a silent pass
+    (INV-4). The ledgers compare by VALUE, not by hash: a collision would drop a reading silently,
+    and a silently dropped reading is a silently missed injection.
+    """
+    folded: list[str] = []
+    emitted: list[str] = []
+    for spelling in _spellings(text):
+        if spelling in folded:
+            continue
+        folded.append(spelling)
+        clean = _normalise_for_matching(spelling)
+        if clean is None:
+            yield None
+            continue
+        for reading in _readings(clean):
+            if reading not in emitted:
+                emitted.append(reading)
+                yield reading

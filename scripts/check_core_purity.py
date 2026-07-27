@@ -34,6 +34,10 @@ import ast
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/ is not a package (see _gate)
+
+from _gate import report  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _PACKAGE = REPO_ROOT / "src" / "ghirbal"
 # The layers that own I/O (adapters, bootstrap) plus the entry point — everything else is core.
@@ -149,7 +153,25 @@ _FORBIDDEN_PATHS = frozenset(
 # `import urllib.parse as up`, `from urllib import parse` and `from urllib.parse import quote` bind
 # only the leaf and cannot. So the allowed forms are the ``from``-imports (or a dotted alias) —
 # never a plain ``import urllib[.parse]`` (see _binds_forbidden_root).
-_ROOT_IMPORT_FORBIDDEN = frozenset({"urllib"})
+#
+# DERIVED from _FORBIDDEN_PATHS, never hand-listed: declaring a submodule forbidden now forbids
+# binding its root automatically. Hand-listing was the bug — the rule was written for exactly one
+# root while ``logging.handlers``/``logging.config`` sat in _FORBIDDEN_PATHS and plain
+# ``import logging`` stayed legal. MEASURED: after `import logging` alone `logging.handlers` is
+# absent, but once ANY module in the process imports uvicorn it appears, and
+# ``logging.handlers.HTTPHandler``/``SocketHandler`` ship log records over the network (INV-1,
+# R-PII-1). Same class, same fix, one token wide.
+_ROOT_IMPORT_FORBIDDEN = frozenset(path.split(".")[0] for path in _FORBIDDEN_PATHS)
+
+# The one root carrying EXISTING debt, ratcheted rather than grandfathered. `from logging import
+# getLogger` binds the LEAF and cannot reach `.handlers`; until the core modules are migrated the
+# count may only FALL, and the next binding is a red gate. The migration is deliberately NOT done
+# in the same change as this guard: it also moves the shape that
+# scripts/check_no_cv_in_logs.py derives its logger receivers from, so it is its own reviewed diff.
+# tests/unit/test_check_core_purity.py asserts the count is EXACT, so paying the debt down forces
+# the number down with it and the allowance cannot rot upward.
+_ROOT_BINDING_DEBT: dict[str, int] = {"logging": 7}
+SCOPE_FLOOR = 30  # measured 36 core .py 2026-07-26 — a collapsed scope must be loud (INV-4)
 
 
 def _import_roots(tree: ast.Module) -> set[str]:
@@ -227,6 +249,46 @@ def _missing_core_dirs() -> list[Path]:
     return [d for d in _REQUIRED_CORE_DIRS if not d.is_dir()]
 
 
+def _debt_offenses(found: dict[str, int]) -> list[str]:
+    """The ratchet on the grandfathered root bindings: the count may fall, never rise."""
+    offenses: list[str] = []
+    for root, allowed in _ROOT_BINDING_DEBT.items():
+        count = found.get(root, 0)
+        print(f"root-binding debt: {count}/{allowed} core modules still bind {root!r}")
+        if count > allowed:
+            offenses.append(
+                f"{count} core modules bind the root {root!r} but only {allowed} are grandfathered "
+                f"— write `from {root} import <leaf>`, which cannot reach its I/O submodules "
+                "(R-ARCH-1, INV-1)"
+            )
+    return offenses
+
+
+def _scan_core() -> tuple[list[str], list[str], int]:
+    """(allowlist offenders, forbidden-I/O offenders, files scanned) over every core module."""
+    offenders: list[str] = []
+    forbidden_offenders: list[str] = []
+    debt: dict[str, int] = {}
+    scanned = 0
+    for path in _core_files():
+        scanned += 1
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        source = path.read_text(encoding="utf-8")
+        offenders.extend(
+            f"{rel} imports {root!r}" for root in sorted(foreign_imports(source, str(path)))
+        )
+        for module in sorted(forbidden_core_imports(source, str(path))):
+            if module in _ROOT_BINDING_DEBT:
+                debt[module] = debt.get(module, 0) + 1
+                continue
+            forbidden_offenders.append(
+                f"{rel} imports the network/process surface {module!r} — "
+                "I/O belongs in an adapter (R-ARCH-1, INV-1)"
+            )
+    forbidden_offenders.extend(_debt_offenses(debt))
+    return offenders, forbidden_offenders, scanned
+
+
 def main() -> int:
     print(f"scanning core purity: {_PACKAGE} minus {', '.join(sorted(_NON_CORE_DIRS))}/")
     # Fail CLOSED on a PARTIAL scan too, never a silent green: renaming domain/ left the guard
@@ -237,21 +299,7 @@ def main() -> int:
             print(f"core dir not found: {path} — did it move? (refusing a partial scan)")
         return 1
 
-    offenders: list[str] = []
-    forbidden_offenders: list[str] = []
-    scanned = 0
-    for path in _core_files():
-        scanned += 1
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        source = path.read_text(encoding="utf-8")
-        offenders.extend(
-            f"{rel} imports {root!r}" for root in sorted(foreign_imports(source, str(path)))
-        )
-        forbidden_offenders.extend(
-            f"{rel} imports the network/process surface {module!r} — "
-            "I/O belongs in an adapter (R-ARCH-1, INV-1)"
-            for module in sorted(forbidden_core_imports(source, str(path)))
-        )
+    offenders, forbidden_offenders, scanned = _scan_core()
 
     if scanned == 0:
         print(f"no core .py found under {_PACKAGE} — did the package move?")
@@ -266,8 +314,7 @@ def main() -> int:
             print(f"  {offender}")
     if offenders or forbidden_offenders:
         return 1
-    print(f"core is pure: {scanned} files import only the allowlisted stdlib + ghirbal")
-    return 0
+    return report(scanned, SCOPE_FLOOR, "core files importing only allowlisted stdlib+ghirbal")
 
 
 if __name__ == "__main__":

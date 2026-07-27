@@ -16,8 +16,11 @@ Two rules keep the detector honest about WHAT it inspected (red-team): the backg
 SAME composite the text was extracted from (annotations included), and every character the model
 will read must appear in the span walk -- a shortfall means the page could not be inspected, which
 is UNKNOWN, never "clean" (INV-4). A partly-read document is the same UNKNOWN: a repaired (damaged)
-file, or a page with no text layer beside pages that have one, fails closed to a review row rather
-than scoring the fragment that survived.
+file, a password-protected one, or a page carrying ink but no text beside pages that have text,
+fails closed to a review row rather than scoring the fragment that survived. That ledger is the
+port's ``ExtractionAccounting``, not this adapter's private arithmetic, and the page dimension is
+MEASURED from the rendered page -- asking a resource dict which mechanisms painted it named exactly
+one of them and missed vector ink entirely (audit C03).
 
 CEILING (ADR-0026): the paint check asks "did ANYTHING paint the glyphs?" and measures it from the
 composited raster, which cannot separate one span's ink from another's. It catches a cover, an
@@ -35,6 +38,7 @@ from typing import Any, cast
 
 import pymupdf
 
+from ghirbal.application.ports.document import ExtractionAccounting
 from ghirbal.domain.cv import ParseResult, segment_blocks
 from ghirbal.domain.errors import (
     ExtractionError,
@@ -64,6 +68,9 @@ _MIN_CONTRAST = 24  # summed RGB distance, 0..765; ~10% of one channel
 # dot -- the evasion that defeats a plain "the whole box is one flat colour" test).
 _MIN_GLYPH_INK = 0.03
 _BG_SAMPLE_DPI = 72  # one small raster per page, only to sample what is behind each span
+# The ink test needs to see THAT something is painted, not what: ~7k pixels for A4 is enough for any
+# mark a human could read and cheap enough to run on every page that yielded no text.
+_INK_SAMPLE_DPI = 24
 _RGB = 3
 # Bound the bg-sample raster (~120 MB): a ~KB PDF can declare a MediaBox that would rasterise to
 # gigabytes. Far above any real CV page (an A4 is ~0.5 M px); a page over it fails CLOSED to review.
@@ -146,37 +153,30 @@ def _is_hidden(span: dict[str, Any], pix: Any, page: Any) -> bool:
 
 
 def _page_carries_ink(page: Any) -> int:
-    """1 if a page with NO text layer still has an image on it — a scanned certificate or ID page
-    appended to a typed CV, the common Gulf shape. Reads only the page's image RESOURCES (a dict
-    lookup); never ``get_drawings()``, which materialises every vector op and is an op-count bomb on
-    a decorated page (INV-7). A page with neither text nor an image is an ordinary trailing blank
-    page (Word emits them) and loses nothing. CEILING: an image reached only through a Form XObject
-    is not listed, so that page reads as blank."""
+    """1 if a page with NO text layer still carries content we did not read.
+
+    MEASURED, never enumerated. The old test asked the page's image RESOURCE dict, which names ONE
+    paint mechanism: a page whose ink is VECTOR — text a designer tool flattened to outlines
+    (Canva/Illustrator/InDesign "Create Outlines"), a drawn banner, a skills infographic — listed
+    zero images, so a 25%-inked page of the candidate's CV was scored as an ordinary trailing blank
+    (audit C03). Rasterising the page tiny and asking "is every pixel the same?" is total over every
+    mechanism at once — raster, vector, Form XObject, annotation appearance — instead of one of
+    them, and it is the same question a human answers by looking at the page. A page with nothing on
+    it is an ordinary blank page (Word emits them) and loses nothing. ``get_drawings()`` is still
+    never called: it materialises every vector op and is an op-count bomb on a decorated page.
+    """
+    rect = page.rect
+    if rect.width * rect.height * (_INK_SAMPLE_DPI / 72.0) ** 2 > _MAX_SAMPLE_PIXELS:
+        return 1  # too big to raster: we cannot say it is blank, so it is unread (INV-4)
     try:
-        return 1 if page.get_images(full=False) else 0
+        return 0 if page.get_pixmap(dpi=_INK_SAMPLE_DPI).is_unicolor else 1
     except (ValueError, RuntimeError):
         return 1  # cannot tell what is on the page -> count it as unread (fail closed, INV-4)
 
 
-def _guard_partial_read(repaired: bool, scans: int, pages: int) -> None:
-    """A document we read only PART of is UNKNOWN, never a shorter CV (INV-4/5).
-
-    Two silent partials, both measured: (1) MuPDF SILENTLY rebuilds a broken cross-reference table
-    and hands back whatever it could recover — a CV truncated to 55% opened with page_count=3 and
-    yielded ONE page of text, ``is_repaired`` True, nothing raised; (2) a typed page plus an
-    image-only page parsed as a whole CV, so a must-have proven on the scan came back "unsupported"
-    (scored 0.0, in the denominator) instead of unassessable, pointing the recruiter at the wrong
-    conclusion. Both become a review row here, never a confident lower coverage %. A document that
-    is scans ALL the way through is not partial: it falls through to parse()'s "scanned PDF not yet
-    supported" (ADR-0006), which keeps that error's own honest cause.
-    """
-    if repaired:
-        raise ExtractionError("pdf: the file is damaged, so part of the text may be missing")
-    if scans and scans < pages:
-        raise ExtractionError(f"pdf: {scans} of {pages} pages have no text layer")
-
-
 class PdfDocumentParser:
+    SUPPORTED_SUFFIXES: frozenset[str] = frozenset({".pdf"})
+
     def __init__(
         self,
         max_bytes: int = MAX_CV_BYTES,
@@ -193,7 +193,7 @@ class PdfDocumentParser:
             raise ResourceLimitExceeded(
                 f"{filename}: {len(data)} bytes exceeds the {self._max_bytes}-byte budget"
             )
-        if not filename.lower().endswith(".pdf"):
+        if not filename.lower().endswith(tuple(self.SUPPORTED_SUFFIXES)):
             raise UnsupportedFormat(filename)
         try:
             text, hidden = self._read(data)
@@ -216,8 +216,15 @@ class PdfDocumentParser:
             parts: list[str] = []
             hidden = False
             total = 0
-            scans = 0
-            for page in doc:
+            typed = 0
+            inked = 0
+            inspected = 0
+            # An encrypted PDF OPENS, reports a plausible page_count, and only raises once a page is
+            # touched -- so without this the recruiter is told the file is corrupt when the
+            # candidate need only resend it unlocked. The outcome was already fail-closed; the CAUSE
+            # was wrong, and a cause the reader cannot act on is its own defect (INV-4).
+            protected = bool(doc.needs_pass)
+            for page in doc if not protected else ():
                 chunk = cast(str, page.get_text("text"))
                 parts.append(chunk)
                 total += len(chunk)
@@ -225,16 +232,33 @@ class PdfDocumentParser:
                     raise ResourceLimitExceeded("PDF text over the char budget")
                 # Hand the detector the EXACT text the model will read, so it can prove it inspected
                 # all of it (and so the page is extracted once, not twice).
-                hidden = hidden or self._page_hides_text(page, chunk)
-                if not chunk.strip():
-                    scans += _page_carries_ink(page)
-            _guard_partial_read(doc.is_repaired, scans, len(parts))
-            return "\n\n".join(parts), hidden
+                page_hidden, page_inspected = self._page_hides_text(page, chunk)
+                hidden = hidden or page_hidden
+                inspected += page_inspected
+                typed += 1 if chunk.strip() else 0
+                inked += 1 if chunk.strip() else _page_carries_ink(page)
+            accounting = ExtractionAccounting(
+                source="pdf",
+                unit="pages",
+                units_total=len(parts),
+                units_with_content=typed,
+                units_with_ink=inked,
+                # A PDF has no character-level oracle -- the text layer IS the only statement of
+                # what typed text the file holds -- so PAGES are this format's yardstick and the
+                # character dimension is deliberately a no-op here (see the port's docstring).
+                chars_extracted=sum(_nonspace(part) for part in parts),
+                chars_present=sum(_nonspace(part) for part in parts),
+                chars_inspected=inspected,
+                repaired=doc.is_repaired,
+                protected=protected,
+            )
+            accounting.verify()
+            return "\n\n".join(parts), hidden or accounting.inspection_incomplete
         finally:
             doc.close()
 
-    def _page_hides_text(self, page: Any, text: str) -> bool:
-        """True if this page paints text no human can read (best-effort; fails CLOSED to review).
+    def _page_hides_text(self, page: Any, text: str) -> tuple[bool, int]:
+        """(does this page paint text no human can read, how much of it we could inspect).
 
         Reads the TEXT spans only (never ``get_bboxlog``, which materialises every drawing op and is
         a cheap op-count bomb on a vector-fill page). Each span carries ``alpha`` -- 0 for the
@@ -244,12 +268,13 @@ class PdfDocumentParser:
         suppressing it would blind the >90% hidden-content attack for the price of one image. A
         precise OCR-match check waits on vision support (INV-4/5 flag-not-reject; ADR-0026).
 
-        ``text`` is what the MODEL will read. The span walk and ``get_text("text")`` are two
-        projections of one page, and they can disagree: degenerate glyph geometry (``0 Tz``, a
-        zero-box Type3 font) yields blocks with no lines at all, so characters reach the model with
-        NO span for the detector to judge (measured: 28 span chars vs 167 text chars). Text we could
-        not inspect is UNKNOWN, not clean, so a shortfall fails closed (INV-4) -- this also covers
-        the no-spans-but-text case, where returning False would certify the page blind.
+        ``text`` is what the MODEL will read; the count returned beside the verdict is how much of
+        it carried a span to judge. The span walk and ``get_text("text")`` are two projections of
+        one page and they can disagree: degenerate glyph geometry (``0 Tz``, a zero-box Type3 font)
+        yields blocks with no lines at all, so characters reach the model with NO span for the
+        detector to judge (measured: 28 span chars vs 167 text chars). Text we could not inspect is
+        UNKNOWN, not clean, so the caller's ledger turns that shortfall into the flag (INV-4) --
+        which also covers the no-spans-but-text case, where a bare False would certify a page blind.
         """
         try:
             spans = [
@@ -258,14 +283,14 @@ class PdfDocumentParser:
                 for line in block.get("lines", [])
                 for span in line.get("spans", [])
             ]
-            if _nonspace(text) > sum(_nonspace(span.get("text", "")) for span in spans):
-                return True
+            inspected = sum(_nonspace(span.get("text", "")) for span in spans)
             if not spans:
-                return False  # no text on the page (an image-only scan) -> no text to hide
+                return False, inspected  # no span on the page (an image-only scan) -> nothing to
+                # judge here; whether TEXT nonetheless reached the model is the ledger's question
             pix = self._sample(page)  # None if the page is too big to raster -> _is_hidden flags it
-            return any(_is_hidden(span, pix, page) for span in spans)
+            return any(_is_hidden(span, pix, page) for span in spans), inspected
         except Exception:  # noqa: BLE001 -- a detector fault must not certify a page clean; flag it
-            return True
+            return True, 0
 
     def _sample(self, page: Any) -> Any:
         rect = page.rect

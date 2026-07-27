@@ -20,6 +20,7 @@ import multiprocessing as mp
 import pickle
 from typing import TYPE_CHECKING
 
+from ghirbal.application.ports.document import RoutableParser
 from ghirbal.domain.cv import ParseResult
 from ghirbal.domain.errors import ExtractionError, GhirbalError, ResourceLimitExceeded
 
@@ -98,6 +99,17 @@ class SubprocessDocumentParser:
             ) from exc
         self._inner = inner
         self._timeout = timeout_seconds
+
+    @property
+    def SUPPORTED_SUFFIXES(self) -> frozenset[str]:
+        """A wrapper owns no format: it accepts exactly what it wraps, so the registry can be built
+        from the DEPLOYED parsers rather than from the bare ones (R-ARCH-5). A parser that declares
+        none cannot be routed at all, so this says so loudly instead of answering "no extensions" --
+        a wrapper that quietly claimed an empty set would drop its format out of the routing table
+        and every CV of that format would come back "unsupported file type" (INV-4)."""
+        if not isinstance(self._inner, RoutableParser):
+            raise TypeError(f"{type(self._inner).__name__} declares no SUPPORTED_SUFFIXES")
+        return self._inner.SUPPORTED_SUFFIXES
 
     def parse(self, data: bytes, filename: str) -> ParseResult:
         parent_conn, child_conn = _CTX.Pipe(duplex=False)

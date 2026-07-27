@@ -33,8 +33,12 @@ import ast
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/ is not a package (see _gate)
+from _gate import report  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC = REPO_ROOT / "src" / "ghirbal"
+SCOPE_FLOOR = 60  # measured 74 log calls (2026-07-26); a PARTIAL receiver rename must be loud too
 
 _LOG_METHODS = frozenset(
     {"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
@@ -385,13 +389,10 @@ def main() -> int:
             f"\nR-PII-1: {len(offenders)} log-safety issue(s) — no CV/rubric/model content in logs."
         )
         return 1
-    if log_calls == 0:
-        # A FILE counter cannot tell "inspected 54 log calls" from "recognised none of them": a
-        # rename of every receiver reported the same confident green (red-team). Fail closed.
-        print(f"scanned {scanned} files but recognised ZERO log calls — did the receivers change?")
-        return 1
-    print(f"inspected {log_calls} log calls across {scanned} files — no CV-in-log risk")
-    return 0
+    # A FILE counter cannot tell "inspected 54 log calls" from "recognised none of them" (red-team),
+    # and NON-ZERO cannot tell 74 from 3 — a rename of MOST receivers reads the same. Ratchet both.
+    print(f"scanned {scanned} files for CV-in-log risk")
+    return report(log_calls, SCOPE_FLOOR, "log calls")
 
 
 if __name__ == "__main__":

@@ -51,11 +51,17 @@ def test_a_renamed_convention_fails_closed(monkeypatch: pytest.MonkeyPatch, tmp_
 
 
 def test_nested_test_files_are_discovered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Asserts the `**/` glob, which is what this test is named for. It deliberately does NOT assert
+    # main() == 0: the guard now ratchets the discovered count against a committed floor, so a
+    # one-file tmp tree is (correctly) a COLLAPSED scope, and an exit-code assertion here would
+    # pass for whichever reason happened to fire — the "green for the wrong reason" shape the
+    # mutation audit found next door in test_check_file_length.py.
     js = tmp_path / "js"
     (js / "wizard").mkdir(parents=True)
-    (js / "wizard" / "reducer.test.mjs").write_text("// tests\n", encoding="utf-8")
+    (js / "wizard" / "reducer.test.mjs").write_text("test('x', () => {});\n", encoding="utf-8")
     monkeypatch.setattr(_MOD, "JS_TESTS_DIR", js)
-    assert _MOD.main() == 0
+    assert [p.name for p in _MOD.discovered()] == ["reducer.test.mjs"]
+    assert _MOD.declared_tests(_MOD.discovered()) == 1
 
 
 def test_the_real_js_suite_is_discovered() -> None:

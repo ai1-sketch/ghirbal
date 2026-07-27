@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -26,7 +28,7 @@ from ghirbal.application.ports.entailment import (
     EntailmentRequest,
     EntailmentResult,
 )
-from ghirbal.domain.untrusted_text import strip_arabic_decoration
+from ghirbal.domain.untrusted_text import matching_variants
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +77,35 @@ _QUANTITY = re.compile(
 def _is_duration(hypothesis: str) -> bool:
     """True if the rubric line asks for a time DURATION, which NLI cannot compare (see _QUANTITY).
 
-    Normalizes harakat/tatweel first so accusative/dual forms still match (see _QUANTITY).
+    Matched over EVERY normalised spelling the injection detector uses, not over a bare decoration
+    strip. This guard is the SECOND consumer of that shared normalisation and it was left on the
+    old one-strip call, so the identical boundary destruction that blinded the detector disabled
+    this abstention and it FAILED OPEN — NLI was handed the duration question this adapter's own
+    docstring says it cannot answer. No attacker is needed: the hypothesis is the human's rubric
+    line, and kashida elongation is simply what justified Arabic Word text contains ("5 سنـوات"),
+    as is a presentation form out of a PDF-pasted JD (audit C07).
+
+    An unscannable spelling (``None``, INV-9) is skipped rather than treated as a duration: that is
+    the direction that ADDS a check, because grounding can only ever ADD a review. Abstaining on it
+    would silently drop the ADR-0027 defence for that line (INV-4).
     """
-    return _QUANTITY.search(strip_arabic_decoration(hypothesis)) is not None
+    readings = matching_variants(hypothesis)
+    return any(_QUANTITY.search(v) is not None for v in readings if v is not None)
 
 
-_ARABIC_LETTER = re.compile(r"[؀-ۿ]")
+@lru_cache(maxsize=4096)
+def _is_arabic_letter(char: str) -> bool:
+    """A LETTER of the Arabic script, by predicate — never a literal range (audit C45).
+
+    The range this replaced, ``[؀-ۿ]``, was wrong in both directions: it held 103 NON-letters, so a
+    single Arabic comma or Arabic-Indic digit in a bilingual Gulf rubric line ("AWS certification,
+    PMP، ITIL") picked the Arabic frame for English text — quietly penalising exactly the
+    applicants this frame exists to serve, per ``_as_hypothesis`` below; and it stopped at U+06FF,
+    so Arabic Supplement, Extended-A and the presentation forms a PDF-pasted JD carries were read
+    as non-Arabic. Category + name is the definition itself, and a future Unicode block is covered
+    on the day it is added. Cached: a rubric line is short and the same letters repeat.
+    """
+    return unicodedata.category(char) in ("Lo", "Lm") and "ARABIC" in unicodedata.name(char, "")
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -97,7 +122,7 @@ def _as_hypothesis(requirement: str) -> str:
     needs. Arabic requirements get an Arabic frame; an English frame around Arabic text scores
     worse and is the kind of thing that quietly penalises the applicants we exist to serve.
     """
-    if _ARABIC_LETTER.search(requirement):
+    if any(_is_arabic_letter(char) for char in requirement):
         return f"المرشح لديه {requirement}."
     return f"The candidate has {requirement}."
 
