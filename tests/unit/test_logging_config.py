@@ -168,6 +168,7 @@ def test_a_long_argument_cannot_push_the_fields_after_it_off_the_line() -> None:
     assert len(out) < 400
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a POSIX reader does not block rename")
 def test_rotation_survives_a_reader_lock_without_destroying_history(
     tmp_path: Path, _isolate_root_logging: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

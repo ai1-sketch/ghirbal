@@ -85,6 +85,8 @@ RESOLVER_NAMES: tuple[str, ...] = (
 # test fails on any public callable that is in neither set, so a new name must be classified by a
 # human before the suite goes green again.
 NO_EGRESS: dict[str, str] = {
+    "CMSG_LEN": "pure ancillary-data buffer length calculation",
+    "CMSG_SPACE": "pure ancillary-data buffer alignment calculation",
     "close": "closes a file descriptor",
     "dup": "duplicates a file descriptor",
     "fromfd": "wraps an EXISTING descriptor — the guarded connect is still the only way out",
@@ -96,6 +98,7 @@ NO_EGRESS: dict[str, str] = {
     "gethostname": "reads the LOCAL host name; no query leaves the machine",
     "getdefaulttimeout": "reads a process-wide setting",
     "setdefaulttimeout": "writes a process-wide setting",
+    "sethostname": "changes the local kernel hostname; it opens no connection",
     "getprotobyname": "local /etc/protocols table",
     "getservbyname": "local /etc/services table",
     "getservbyport": "local /etc/services table",
@@ -122,7 +125,12 @@ _CONNECTED = object()
 
 # ``socket.socket`` methods that can name a DESTINATION, with where that destination sits in the
 # call. Same-shaped table, same reason: a method guarded by one spelling leaves its siblings open.
-_SEND_WITHOUT_ADDRESS = ("send", "sendall", "sendfile")  # need a connected socket; connect gates it
+_SEND_WITHOUT_ADDRESS = (
+    "send",
+    "sendall",
+    "sendfile",
+    "sendmsg_afalg",  # Linux AF_ALG kernel crypto; its operation socket has no network destination
+)
 
 
 def _connect_address(args: tuple[object, ...]) -> object:

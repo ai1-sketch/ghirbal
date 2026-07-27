@@ -262,13 +262,13 @@ def test_project_owned_tooling_env_vars_do_not_brick_startup(
 
 
 def test_data_dir_default_follows_the_environment_per_instantiation(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # The default used to be computed ONCE in the class body at import, so Settings().data_dir and
     # _default_data_dir() could disagree — and an unresolvable home killed the whole import, even
     # when GHIRBAL_DATA_DIR was set to recover from exactly that (red-team).
-    monkeypatch.setenv("LOCALAPPDATA", str(Path("C:/SECOND")))
-    assert Settings().data_dir == _default_data_dir() == Path("C:/SECOND/Ghirbal")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert Settings().data_dir == _default_data_dir() == tmp_path / "Ghirbal"
 
 
 def test_an_unresolvable_home_is_a_typed_config_error_naming_the_escape_hatch(

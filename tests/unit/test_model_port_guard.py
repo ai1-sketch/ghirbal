@@ -104,7 +104,10 @@ def _rst_squatter(port_holder: socket.socket) -> None:
         served += 1
         with conn:
             if served == 1:  # SO_LINGER(on, 0) -> a hard reset instead of a graceful close
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+                # Windows uses two shorts; POSIX exposes struct linger as two ints.
+                linger_shape = "hh" if os.name == "nt" else "ii"
+                reset_linger = struct.pack(linger_shape, 1, 0)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, reset_linger)
             else:
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 
